@@ -24,6 +24,7 @@ import {
   type ContentGapOverview,
   type ContentGapStatus,
 } from "@/lib/keyword-content-gap"
+import { opportunitiesHref } from "@/lib/keyword-opportunities"
 
 export type ContentGapViewProps = {
   customerId: string
@@ -299,12 +300,12 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
               <ChevronDown aria-hidden="true" />
             </Button>
           </span>
-          <span title="Binnenkort">
-            <Button disabled className="font-semibold">
-              Selectie naar Zoekwoordkansen
+          <Button asChild className="font-semibold">
+            <Link href={opportunitiesHref(customerId)}>
+              Naar Zoekwoordkansen
               <ArrowRight aria-hidden="true" />
-            </Button>
-          </span>
+            </Link>
+          </Button>
         </div>
       </header>
 
@@ -424,6 +425,7 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
                   </p>
                 ) : (
                   <GapTable
+                    customerId={customerId}
                     keywords={overview.keywords}
                     competitors={overview.competitors}
                     customerName={customerName}

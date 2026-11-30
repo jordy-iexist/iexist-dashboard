@@ -1,6 +1,6 @@
 "use client"
 
-import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import { ChartTooltip } from "./ChartTooltip"
 import { AXIS_TICK, AXIS_TICK_COUNT, CHART, niceAxisMax } from "./theme"
@@ -19,7 +19,15 @@ export type StackedBarChartProps = {
   /** Verticale markering aan het begin van de staaf met `x` (bijv. regelset-wissel). */
   markers?: ChartMarker[]
   description?: string
+  /**
+   * Kleur per staaf: staven waarvoor dit `false` geeft, krijgen een lichte tint van hun
+   * reekskleur (bijv. alleen de piekmaanden vol). Zonder deze optie zijn alle staven vol.
+   */
+  highlight?: (datum: ChartDatum) => boolean
 }
+
+/** Dekking van een staaf die niet uitgelicht is. */
+const DIMMED_OPACITY = 0.3
 
 /**
  * Kolommen per meting, gestapeld of gegroepeerd. Max. 24px breed, 4px afgerond
@@ -36,6 +44,7 @@ export default function StackedBarChart({
   integerTicks = false,
   markers = [],
   description,
+  highlight,
 }: StackedBarChartProps) {
   const labels = new Map(data.map((d) => [d.x, d.xLabel]))
   const r = CHART.barRadius
@@ -89,7 +98,12 @@ export default function StackedBarChart({
               maxBarSize={CHART.maxBarSize}
               radius={isTop ? [r, r, 0, 0] : 0}
               isAnimationActive={false}
-            />
+            >
+              {highlight &&
+                data.map((d) => (
+                  <Cell key={d.x} fill={s.color} fillOpacity={highlight(d) ? 1 : DIMMED_OPACITY} />
+                ))}
+            </Bar>
           )
         })}
         {markers.map((m) => (

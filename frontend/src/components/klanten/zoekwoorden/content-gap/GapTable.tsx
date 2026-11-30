@@ -1,6 +1,9 @@
+import Link from "next/link"
+
 import { formatInt } from "@/components/klanten/analyses/result-parts"
-import { Pill, type Tone } from "@/components/livegang/shared"
-import { domainLabel, intentLabel, type GapKeyword, type IntentLabel } from "@/lib/keyword-content-gap"
+import { IntentPill } from "@/components/klanten/zoekwoorden/IntentPill"
+import { domainLabel, type GapKeyword } from "@/lib/keyword-content-gap"
+import { keywordDetailHref } from "@/lib/keyword-detail"
 import { cn } from "@/lib/utils"
 
 // Kolombreedtes in px (inclusief de opvulling van de cel); het zoekwoord krijgt de rest.
@@ -10,13 +13,6 @@ const KD_WIDTH = 60
 const INTENT_WIDTH = 126
 const DOMAIN_WIDTH = 86
 const CUSTOMER_WIDTH = 80
-
-const INTENT_PILL: Record<IntentLabel, { tone: Tone; className?: string }> = {
-  Commercieel: { tone: "blue" },
-  Informatief: { tone: "muted" },
-  Lokaal: { tone: "green" },
-  Navigatie: { tone: "muted", className: "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300" },
-}
 
 const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
 const td = "px-2 py-[11px] align-middle"
@@ -46,17 +42,6 @@ function Position({ value, own = false }: { value: number | null; own?: boolean 
   return <span className={cn("tabular-nums", className)}>#{rank}</span>
 }
 
-function IntentBadge({ intents }: { intents: string[] }) {
-  const label = intentLabel(intents)
-  if (!label) return <span className="text-muted-foreground">—</span>
-  const pill = INTENT_PILL[label]
-  return (
-    <Pill tone={pill.tone} className={pill.className}>
-      {label}
-    </Pill>
-  )
-}
-
 /** Kop met het domein zonder "www." en extensie; het volledige domein staat in de `title`. */
 function DomainHeader({ domain, label }: { domain: string; label?: string }) {
   return (
@@ -68,11 +53,13 @@ function DomainHeader({ domain, label }: { domain: string; label?: string }) {
 
 /** Tabel "Gap-zoekwoorden": één kolom per concurrent en de klant als laatste kolom. */
 export function GapTable({
+  customerId,
   keywords,
   competitors,
   customerName,
   customerDomain,
 }: {
+  customerId: string
   keywords: GapKeyword[]
   /** Domeinen in kolomvolgorde. */
   competitors: string[]
@@ -119,12 +106,18 @@ export function GapTable({
           {keywords.map((row) => (
             <tr key={row.keyword} className="border-b">
               <th scope="row" className={cn(td, "text-left font-semibold break-words")}>
-                {row.keyword}
+                <Link
+                  href={keywordDetailHref(customerId, row.keyword)}
+                  className="underline-offset-2 hover:underline"
+                  title="Naar Zoekwoorddetail"
+                >
+                  {row.keyword}
+                </Link>
               </th>
               <td className={num}>{formatInt(row.volume)}</td>
               <td className={num}>{formatInt(row.kd)}</td>
               <td className={td}>
-                <IntentBadge intents={row.intents} />
+                <IntentPill intents={row.intents} />
               </td>
               {competitors.map((domain) => (
                 <td key={domain} className={td}>

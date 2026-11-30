@@ -386,6 +386,32 @@ class Settings(BaseSettings):
     ahrefs_content_gap_max_units: int = Field(
         default=5000, ge=500, le=100_000, validation_alias="AHREFS_CONTENT_GAP_MAX_UNITS"
     )
+    # Zoekwoorden › Zoekwoordkansen: unit-plafond per run, het aantal rijen uit organic-keywords
+    # (positie 1–50, 24 units per rij) en de koers voor de CPC (Ahrefs geeft dollarcent).
+    ahrefs_opportunities_max_units: int = Field(
+        default=5000, ge=500, le=100_000, validation_alias="AHREFS_OPPORTUNITIES_MAX_UNITS"
+    )
+    ahrefs_opportunities_keyword_limit: int = Field(
+        default=100, ge=10, le=1000, validation_alias="AHREFS_OPPORTUNITIES_KEYWORD_LIMIT"
+    )
+    ahrefs_usd_eur_rate: float = Field(
+        default=0.92, gt=0, le=10, validation_alias="AHREFS_USD_EUR_RATE"
+    )
+    # Zoekwoorden › Zoekwoorddetail: unit-plafond per opgehaald zoekwoord (overview met
+    # maandhistorie ±92, SERP ±25 per rij, zo nodig de DR van de klant 50).
+    ahrefs_keyword_detail_max_units: int = Field(
+        default=1500, ge=200, le=20_000, validation_alias="AHREFS_KEYWORD_DETAIL_MAX_UNITS"
+    )
+    # Zoekwoorden › Zoekwoordonderzoek: unit-plafond per run (diensten-ideeën hoogstens de helft,
+    # daarna DR, posities en volume/KD/intentie van zoekwoorden zonder cijfers).
+    ahrefs_research_max_units: int = Field(
+        default=6000, ge=500, le=100_000, validation_alias="AHREFS_RESEARCH_MAX_UNITS"
+    )
+    # Zoekwoorden › Themakaart: unit-plafond per run (klant + vijf concurrenten × 150 zoekwoorden
+    # × 14 units = 12.600).
+    ahrefs_theme_map_max_units: int = Field(
+        default=13500, ge=500, le=100_000, validation_alias="AHREFS_THEME_MAP_MAX_UNITS"
+    )
 
     # Claude (Anthropic) voor de concurrentieanalyse: één bureausleutel. Zonder sleutel loopt
     # de analyse door en krijgen de AI-kaarten "niet ingesteld"; daarom niet verplicht.
@@ -404,6 +430,14 @@ class Settings(BaseSettings):
     # Model van Zoekwoorden › Concurrenten (domeinen indelen, zoekwoorden indelen, samenvatting).
     competitor_overview_model: str = Field(
         default="claude-sonnet-5-5", validation_alias="COMPETITOR_OVERVIEW_MODEL"
+    )
+    # Model van Zoekwoorden › Zoekwoorddetail (GEO-kans, advies en interne links; één aanroep).
+    keyword_detail_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="KEYWORD_DETAIL_MODEL"
+    )
+    # Model van Zoekwoorden › Zoekwoordonderzoek (groepen, intentie en relevantie; één aanroep).
+    research_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="RESEARCH_MODEL"
     )
     # Model van "Aanvullen vanuit website (AI)" op het klantprofiel (één aanroep per klik).
     customer_profile_model: str = Field(

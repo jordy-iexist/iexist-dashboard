@@ -7,8 +7,13 @@ from app.features.competitor_analysis.brief_router import router as competitor_a
 from app.features.competitor_analysis.router import router as competitor_analysis_router
 from app.features.customers.router import router as customers_router
 from app.features.customers.sheet_router import router as customer_sheet_router
+from app.features.keywords.client_router import router as keywords_client_router
+from app.features.keywords.detail_router import router as keywords_detail_router
 from app.features.keywords.gap_router import router as keywords_gap_router
+from app.features.keywords.opportunity_router import router as keywords_opportunity_router
+from app.features.keywords.research_router import router as keywords_research_router
 from app.features.keywords.router import router as keywords_router
+from app.features.keywords.theme_router import router as keywords_theme_router
 from app.features.landing_pages.router import router as landing_pages_router
 from app.features.launch_checklist.analytics_router import router as launch_checklist_analytics_router
 from app.features.launch_checklist.fix_prompt_router import router as launch_checklist_fix_prompt_router
@@ -44,3 +49,8 @@ router.include_router(work_queue_router)
 router.include_router(agency_overview_router)
 router.include_router(keywords_router)
 router.include_router(keywords_gap_router)
+router.include_router(keywords_opportunity_router)
+router.include_router(keywords_detail_router)
+router.include_router(keywords_research_router)
+router.include_router(keywords_client_router)
+router.include_router(keywords_theme_router)

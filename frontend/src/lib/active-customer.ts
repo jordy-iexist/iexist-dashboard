@@ -18,7 +18,11 @@ export type CustomerSection =
   | "searchConsole"
   | "maandrapport"
   | "zoekwoordConcurrenten"
+  | "zoekwoordThemakaart"
   | "zoekwoordContentGap"
+  | "zoekwoordKansen"
+  | "zoekwoordDetail"
+  | "zoekwoordOnderzoek"
   | "seoGeo"
   | "oplevering"
   | "analytics"
@@ -100,8 +104,16 @@ export function customerHref(
       return `/dashboard/klanten/${id}/maandrapport`
     case "zoekwoordConcurrenten":
       return `/dashboard/klanten/${id}/zoekwoorden/concurrenten`
+    case "zoekwoordThemakaart":
+      return `/dashboard/klanten/${id}/zoekwoorden/themakaart`
     case "zoekwoordContentGap":
       return `/dashboard/klanten/${id}/zoekwoorden/content-gap`
+    case "zoekwoordKansen":
+      return `/dashboard/klanten/${id}/zoekwoorden/kansen`
+    case "zoekwoordDetail":
+      return `/dashboard/klanten/${id}/zoekwoorden/detail`
+    case "zoekwoordOnderzoek":
+      return `/dashboard/klanten/${id}/zoekwoorden/onderzoek`
     case "seoGeo":
       return `/dashboard/livegang/seo-geo/${id}`
     case "oplevering":
@@ -131,10 +143,17 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "maandrapport") return "maandrapport"
     // Klantprofiel (het oude adres /bewerken stuurt door); klant wisselen blijft op het profiel.
     if (second === "profiel" || second === "bewerken") return "profiel"
-    // Zoekwoorden: elk scherm (Concurrenten, Content gap) is een eigen onderdeel; klant
-    // wisselen blijft op hetzelfde scherm. Een onbekend of leeg subpad telt als Concurrenten.
+    // Zoekwoorden: elk scherm (Concurrenten, Themakaart, Content gap, Zoekwoordkansen, Zoekwoorddetail,
+    // Zoekwoordonderzoek) is een eigen onderdeel; klant wisselen blijft op hetzelfde scherm (bij
+    // Zoekwoorddetail zonder zoekwoord, dus op het zoekveld; vanaf de printpagina van het
+    // onderzoek op het onderzoek zelf). Een onbekend of leeg subpad telt als Concurrenten.
     if (second === "zoekwoorden") {
-      return third === "content-gap" ? "zoekwoordContentGap" : "zoekwoordConcurrenten"
+      if (third === "themakaart") return "zoekwoordThemakaart"
+      if (third === "content-gap") return "zoekwoordContentGap"
+      if (third === "kansen") return "zoekwoordKansen"
+      if (third === "detail") return "zoekwoordDetail"
+      if (third === "onderzoek") return "zoekwoordOnderzoek"
+      return "zoekwoordConcurrenten"
     }
     // Concurrentieanalyse (lijst, wizard en resultaat); klant wisselen gaat naar de lijst.
     return second === "analyses" ? "analyses" : "home"

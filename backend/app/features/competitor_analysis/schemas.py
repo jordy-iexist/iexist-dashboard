@@ -330,6 +330,8 @@ class AnalysisCreateRequest(BaseModel):
     top_n: TopN = 10
     exclude_aggregators: bool = True
     modules: list[Module] = Field(default_factory=lambda: list(ALL_MODULES), min_length=1)
+    # Na afloop automatisch een content brief per voltooid zoekwoord (alleen met Claude).
+    auto_brief: bool = False
 
     @field_validator("country")
     @classmethod

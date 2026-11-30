@@ -213,6 +213,16 @@ class StartAnalysisTest(_Base):
             self.assertEqual([(r.sort_order, r.keyword_key, r.own_position_source) for r in rows],
                              [(0, "seo bureau", "prt"), (1, "linkbuilding", "ahrefs"), (2, "webdesign", None)])
 
+    def test_auto_brief_is_stored(self):
+        with self.Session() as db:
+            body = self.client.post(self.url(), json=self.payload()).json()
+            self.assertFalse(db.get(CompetitorAnalysis, body["id"]).auto_brief)  # standaard uit
+            db.query(CompetitorAnalysis).update({"status": "completed"})
+            db.commit()
+            body = self.client.post(self.url(), json=self.payload(auto_brief=True)).json()
+            db.expire_all()
+            self.assertTrue(db.get(CompetitorAnalysis, body["id"]).auto_brief)
+
     def test_estimate_without_claude(self):
         self.claude_configured.return_value = False
         body = self.client.post(self.url(), json=self.payload()).json()

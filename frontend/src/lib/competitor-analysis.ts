@@ -42,7 +42,16 @@ export type AiState = "ok" | "not_configured" | "error" | "skipped"
 /** Uitkomst van het ophalen van één pagina; `null` = nog niet opgehaald. */
 export type FetchStatus = "ok" | "blocked" | "not_html" | "error"
 
-export type PageType = "dienst" | "product" | "categorie" | "blog" | "vergelijker" | "homepage" | "overig"
+/** `gids` = Ahrefs-paginatype Article/Guide/HowTo (alleen bij Zoekwoorddetail). */
+export type PageType =
+  | "gids"
+  | "dienst"
+  | "product"
+  | "categorie"
+  | "blog"
+  | "vergelijker"
+  | "homepage"
+  | "overig"
 
 /** Waarom een pagina niet meetelt in de medianen. */
 export type ExcludeReason = "aggregator" | "own_site"
@@ -201,6 +210,8 @@ export type AnalysisCreateRequest = {
   top_n: TopN
   exclude_aggregators: boolean
   modules: Module[]
+  /** Start na afloop voor elk voltooid zoekwoord automatisch een content brief (Zoekwoordkansen). */
+  auto_brief?: boolean
 }
 
 // --- Lijst ----------------------------------------------------------------------------------
@@ -448,6 +459,7 @@ export const FETCH_STATUS_LABELS: Record<FetchStatus, string> = {
 }
 
 export const PAGE_TYPE_LABELS: Record<PageType, string> = {
+  gids: "Gids",
   dienst: "Dienstpagina",
   product: "Productpagina",
   categorie: "Categoriepagina",

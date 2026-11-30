@@ -20,7 +20,12 @@ from app.features.launch_checklist.worker.sitemap_monitor import (
     run_sitemap_monitor_task,
 )
 from app.features.keywords.worker.gap import run_content_gap_task
+from app.features.keywords.worker.keyword_detail import run_keyword_detail_task
+from app.features.keywords.worker.opportunities import run_keyword_opportunities_task
 from app.features.keywords.worker.refresh import refresh_keyword_competitors_task
+from app.features.keywords.worker.research import run_keyword_research_task
+from app.features.keywords.worker.research_client import write_research_client_texts_task
+from app.features.keywords.worker.theme_map import run_keyword_theme_map_task
 from app.features.landing_pages.worker.landing_page_generation import generate_landing_page_task
 from app.features.monthly_report.worker.report import run_monthly_report_task
 from app.features.seo_meta.worker.seo_meta import run_website_meta_optimization_task
@@ -46,6 +51,10 @@ __all__ = [
     "run_content_scan_task",
     "run_geo_scan_task",
     "run_golive_scan_task",
+    "run_keyword_detail_task",
+    "run_keyword_opportunities_task",
+    "run_keyword_research_task",
+    "run_keyword_theme_map_task",
     "run_launch_scan_task",
     "run_monthly_report_task",
     "run_quarterly_scan_task",
@@ -56,4 +65,5 @@ __all__ = [
     "run_work_queue_gsc_dispatch_task",
     "run_work_queue_gsc_task",
     "scan_website_keywords_task",
+    "write_research_client_texts_task",
 ]

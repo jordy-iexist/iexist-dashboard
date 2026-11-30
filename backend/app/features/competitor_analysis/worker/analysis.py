@@ -14,6 +14,9 @@ Stappen (status op `competitor_analyses`): serp → fetching → analyzing → c
 5. `analyzing`: aanroep A (pagina-indeling, aggregators uitsluiten) en aanroep B per
    zoekwoord (drie tegelijk).
 6. Afronden: wachten op PageSpeed binnen het resterende budget en `completed`.
+7. Met `auto_brief` (Zoekwoordkansen, "Briefs maken") en Claude ingesteld: daarna een content
+   brief per voltooid zoekwoord zonder brief (`services/brief_start.py`). Een fout daarin wordt
+   een waarschuwing; de analyse blijft `completed`.
 
 De stappen zelf staan in `services/pipeline.py`; dit bestand is de regie en de enige plek die
 de database schrijft. Achtergrondthreads (ophalen, Claude) raken de database niet; de
@@ -56,6 +59,7 @@ from app.features.competitor_analysis.schemas import (
     TopicCoverage,
 )
 from app.features.competitor_analysis.services import pipeline
+from app.features.competitor_analysis.services.brief_start import BriefStartError, create_and_enqueue_brief
 from app.features.competitor_analysis.services.estimate import runs_analysis
 from app.features.competitor_analysis.services.google_serp import BrowserSession
 from app.features.competitor_analysis.services.insights import (
@@ -87,6 +91,10 @@ NO_AGGREGATOR_EXCLUSION_WARNING = (
     "grofweg uit Ahrefs."
 )
 PAGESPEED_NOT_CONFIGURED = "PAGESPEED_API_KEY ontbreekt: laadtijd (LCP) is niet gemeten."
+AUTO_BRIEF_FAILED_WARNING = "Content brief voor \"{keyword}\" niet automatisch gestart: {detail}"
+AUTO_BRIEF_NOT_CONFIGURED_WARNING = (
+    "Claude is niet ingesteld: de content briefs zijn niet automatisch gestart."
+)
 
 
 class _Stopped(Exception):
@@ -124,6 +132,8 @@ class _Run:
     keywords: list[_Keyword]
     sources: Sources
     warnings: list[str]
+    auto_brief: bool = False
+    created_by: str = ""
     units: int = 0
     usage: AiUsage | None = None
     done_keywords: int = 0
@@ -273,6 +283,8 @@ def _load(analysis_id: str) -> _Run | None:
             ],
             sources=sources,
             warnings=[str(w) for w in (analysis.warnings or [])],
+            auto_brief=bool(getattr(analysis, "auto_brief", False)),
+            created_by=str(analysis.created_by or ""),
         )
 
 
@@ -797,6 +809,55 @@ def _complete(run: _Run, beat: Callable[[], None]) -> None:
             f"{len(failed)} van de {len(run.keywords)} zoekwoorden mislukt: {', '.join(failed)}."
         )
     _update(run.analysis_id, status="completed", completed_at=_now(), error_message=None, **run.state_fields())
+    if run.auto_brief:
+        _start_auto_briefs(run)
+
+
+def _start_auto_briefs(run: _Run) -> None:
+    """Een content brief per voltooid zoekwoord zonder brief; fouten worden waarschuwingen.
+
+    Draait na `completed`, dus de waarschuwingen gaan met een eigen update op een voltooide
+    run (`_update` werkt alleen op actieve runs). Gooit nooit.
+    """
+    warnings: list[str] = []
+    if not claude.is_configured():
+        warnings.append(AUTO_BRIEF_NOT_CONFIGURED_WARNING)
+    else:
+        try:
+            with SessionLocal() as db:
+                analysis = db.get(CompetitorAnalysis, run.analysis_id)
+                if analysis is None or analysis.status != "completed":
+                    return
+                keywords = (
+                    db.query(CompetitorAnalysisKeyword)
+                    .filter(CompetitorAnalysisKeyword.analysis_id == run.analysis_id,
+                            CompetitorAnalysisKeyword.status == "completed")
+                    .order_by(CompetitorAnalysisKeyword.sort_order, CompetitorAnalysisKeyword.id)
+                    .all()
+                )
+                for keyword in keywords:
+                    try:
+                        create_and_enqueue_brief(db, analysis, keyword, run.created_by or analysis.created_by)
+                    except BriefStartError as exc:
+                        if exc.code in ("exists", "running"):
+                            continue  # er staat of loopt al een brief: niets te doen
+                        logger.warning("Analyse %s: brief niet automatisch gestart (%s)", run.analysis_id, exc.code)
+                        warnings.append(AUTO_BRIEF_FAILED_WARNING.format(keyword=keyword.keyword, detail=exc.message))
+        except Exception as exc:  # noqa: BLE001 - de analyse zelf is gelukt
+            logger.exception("Analyse %s: briefs niet automatisch gestart", run.analysis_id)
+            warnings.append(AUTO_BRIEF_FAILED_WARNING.format(
+                keyword="de zoekwoorden", detail=f"interne fout ({type(exc).__name__})."))
+    if not warnings:
+        return
+    run.warnings.extend(warnings)
+    try:
+        with SessionLocal() as db:
+            db.query(CompetitorAnalysis).filter(
+                CompetitorAnalysis.id == run.analysis_id, CompetitorAnalysis.status == "completed",
+            ).update({"warnings": list(run.warnings), "updated_at": _now()}, synchronize_session=False)
+            db.commit()
+    except Exception:  # noqa: BLE001 - laatste poging; niets meer aan te doen
+        logger.exception("Analyse %s: waarschuwingen over de briefs niet opgeslagen", run.analysis_id)
 
 
 def _fail(run: _Run, message: str) -> None:

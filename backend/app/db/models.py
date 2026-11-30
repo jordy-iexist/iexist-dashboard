@@ -1379,6 +1379,269 @@ class CustomerKeywordGap(Base):
     )
 
 
+class CustomerKeywordOpportunities(Base):
+    """Zoekwoordkansen per klant voor het scherm Zoekwoorden › Zoekwoordkansen.
+
+    Eén rij per klant, geen geschiedenis: opnieuw berekenen vervangt de vorige. `data` is
+    `OpportunitySnapshot` (het laatste geslaagde resultaat; blijft staan als een nieuwe run
+    faalt); de vorm staat in `features/keywords/opportunity_schemas.py`. `weights` zijn de
+    score-gewichten van de klant (`ScoreWeights`; leeg = standaard) en blijven bij een nieuwe
+    run staan. De score zelf wordt bij het lezen berekend.
+    """
+
+    __tablename__ = "customer_keyword_opportunities"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # idle | pending | collecting | enriching | grouping | completed | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="idle", server_default=text("'idle'")
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    target: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    country: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    weights: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Verbruikte Ahrefs-units en Claude-verbruik (`AiUsage`) van de laatste geslaagde run.
+    ahrefs_units: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # `completed_at` van de content gap die de laatste geslaagde run gebruikte; is de content
+    # gap daarna (opnieuw) voltooid, dan zijn de kansen verouderd.
+    source_gap_completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Start van de laatste run en einde van de laatste geslaagde run.
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker: wordt bij elke statuswissel bijgewerkt.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordThemeMap(Base):
+    """Themakaart per klant voor het scherm Zoekwoorden › Themakaart.
+
+    Eén rij per klant, geen geschiedenis: Vernieuwen vervangt de vorige. `data` is
+    `ThemeMapSnapshot` (het laatste geslaagde resultaat; blijft staan als een nieuwe run faalt);
+    de vorm staat in `features/keywords/theme_schemas.py`.
+    """
+
+    __tablename__ = "customer_keyword_theme_maps"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # pending | collecting | grouping | completed | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="idle", server_default=text("'idle'")
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    target: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    country: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Verbruikte Ahrefs-units en Claude-verbruik (`AiUsage`) van de laatste geslaagde run.
+    ahrefs_units: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # `completed_at` van de concurrentenscan die de laatste geslaagde run gebruikte; is de scan
+    # daarna vernieuwd, dan is de themakaart verouderd.
+    source_scan_completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Start van de laatste run en einde van de laatste geslaagde run.
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker: wordt bij elke statuswissel bijgewerkt.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordDetail(Base):
+    """Zoekwoorddetail per klant en zoekwoord (Zoekwoorden › Zoekwoorddetail).
+
+    Eén rij per (klant, `keyword_key`), geen geschiedenis: Vernieuwen vervangt het vorige
+    resultaat pas als de nieuwe run klaar is. `data` is `KeywordDetailData` (het laatste
+    geslaagde resultaat; blijft staan als een nieuwe run faalt); de vorm staat in
+    `features/keywords/detail_schemas.py`.
+    """
+
+    __tablename__ = "customer_keyword_details"
+    __table_args__ = (
+        UniqueConstraint("customer_website_id", "keyword_key", name="uq_customer_keyword_details_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    keyword: Mapped[str] = mapped_column(Text, nullable=False)
+    # `rankings.keyword_key(keyword)`: casefold en samengevoegde witruimte.
+    keyword_key: Mapped[str] = mapped_column(Text, nullable=False)
+    country: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # idle | pending | collecting | crawling | advising | completed | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="idle", server_default=text("'idle'")
+    )
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Verbruikte Ahrefs-units en Claude-verbruik (`AiUsage`) van de laatste geslaagde run.
+    ahrefs_units: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Start van de laatste run en einde van de laatste geslaagde run.
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker: wordt bij elke statuswissel bijgewerkt.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordResearch(Base):
+    """Zoekwoordonderzoek per klant voor het scherm Zoekwoorden › Zoekwoordonderzoek.
+
+    Eén rij per klant, geen geschiedenis: een nieuwe run vervangt de vorige. `data` is
+    `ResearchSnapshot` (het laatste geslaagde resultaat; blijft staan als een nieuwe run
+    faalt); `edits` zijn de keuzes van de medewerker (`ResearchEdits`: vinkjes, prioriteit en
+    verplaatsingen) en worden bij een nieuwe run gewist. De vormen staan in
+    `features/keywords/research_schemas.py`; prioriteit en landingspagina worden bij het lezen
+    berekend.
+    """
+
+    __tablename__ = "customer_keyword_research"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # idle | pending | collecting | enriching | grouping | completed | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="idle", server_default=text("'idle'")
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    edits: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Verbruikte Ahrefs-units en Claude-verbruik (`AiUsage`) van de laatste geslaagde run.
+    ahrefs_units: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # `completed_at` van de content gap en van Zoekwoordkansen die de laatste geslaagde run
+    # gebruikte; is een van beide daarna (opnieuw) voltooid, dan is het onderzoek verouderd.
+    source_gap_completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    source_opportunities_completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Start van de laatste run en einde van de laatste geslaagde run.
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker: wordt bij elke statuswissel bijgewerkt.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordResearchClient(Base):
+    """Klantversie van het zoekwoordonderzoek (Zoekwoordonderzoek › Klantversie).
+
+    Eén rij per klant, geen geschiedenis: "Klantversie maken" vervangt de vorige versie.
+    `content` is `ClientReport` (`features/keywords/client_schemas.py`): een bevroren kopie
+    van de aangevinkte groepen met de teksten van Claude, die de medewerker daarna aanpast. Een
+    aparte tabel, zodat een nieuwe onderzoeksrun (die `edits` wist) de gedeelde versie niet
+    raakt. `share_token` blijft gelijk bij opnieuw maken; de openbare link werkt alleen als
+    `shared_at` gezet is en de status `ready` is. `source_completed_at` en `source_edits` zijn
+    `completed_at` en `edits` van het onderzoek op het moment van de kopie (voor de vlag
+    'verouderd').
+    """
+
+    __tablename__ = "customer_keyword_research_client"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # idle | writing | ready | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="idle", server_default=text("'idle'")
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Melding bij `ready`, bijvoorbeeld als Claude de teksten niet kon schrijven.
+    warning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # `secrets.token_urlsafe(32)`; null = nog nooit gemaakt.
+    share_token: Mapped[Optional[str]] = mapped_column(
+        String(43), nullable=True, unique=True, index=True
+    )
+    # Null = niet gedeeld (de openbare link geeft 404).
+    shared_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    content: Mapped[Any] = mapped_column(JSON, nullable=True)
+    source_completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    source_edits: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Claude-verbruik (`AiUsage`) van het schrijven van de teksten.
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Gebruiker die de versie (opnieuw) maakte.
+    prepared_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    # Moment van de laatste "Klantversie maken".
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker tijdens `writing`; daarna de laatste wijziging.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
 class LaunchContentPage(Base):
     """Pagina-inhoud van een fase-3 scan (eigen rijen, los van fase 1/2)."""
 
@@ -1574,6 +1837,11 @@ class CompetitorAnalysis(Base):
     )
     modules: Mapped[Any] = mapped_column(
         JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    # Na afloop automatisch een content brief per voltooid zoekwoord (Zoekwoordkansen,
+    # "Briefs maken"). Alleen als Claude is ingesteld.
+    auto_brief: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
     # Voortgangstellers.
     total_keywords: Mapped[int] = mapped_column(

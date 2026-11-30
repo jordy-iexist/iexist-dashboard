@@ -215,6 +215,7 @@ def start_analysis(
         top_n=payload.top_n,
         exclude_aggregators=payload.exclude_aggregators,
         modules=modules,
+        auto_brief=payload.auto_brief,
         total_keywords=len(payload.keywords),
         done_keywords=0,
         total_pages=0,

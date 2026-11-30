@@ -39,6 +39,7 @@ import {
   Lightbulb,
   FileSearch,
   Telescope,
+  Map as MapIcon,
   type LucideIcon,
 } from "lucide-react";
 
@@ -113,8 +114,16 @@ const CONTENT_BRIEFS_INACTIVE_URL = "#content-briefs";
 const MONTHLY_REPORT_INACTIVE_URL = "#maandrapport";
 // Past op geen enkel pad: het menu-item "Concurrenten" (Zoekwoorden) is dan niet actief.
 const KEYWORD_COMPETITORS_INACTIVE_URL = "#zoekwoorden-concurrenten";
+// Past op geen enkel pad: het menu-item "Themakaart" (Zoekwoorden) is dan niet actief.
+const KEYWORD_THEME_MAP_INACTIVE_URL = "#zoekwoorden-themakaart";
 // Past op geen enkel pad: het menu-item "Content gap" (Zoekwoorden) is dan niet actief.
 const KEYWORD_CONTENT_GAP_INACTIVE_URL = "#zoekwoorden-content-gap";
+// Past op geen enkel pad: het menu-item "Zoekwoordkansen" (Zoekwoorden) is dan niet actief.
+const KEYWORD_OPPORTUNITIES_INACTIVE_URL = "#zoekwoorden-kansen";
+// Past op geen enkel pad: het menu-item "Zoekwoorddetail" (Zoekwoorden) is dan niet actief.
+const KEYWORD_DETAIL_INACTIVE_URL = "#zoekwoorden-detail";
+// Past op geen enkel pad: het menu-item "Zoekwoordonderzoek" (Zoekwoorden) is dan niet actief.
+const KEYWORD_RESEARCH_INACTIVE_URL = "#zoekwoorden-onderzoek";
 const SETTINGS_URL = "/dashboard/settings";
 // Past op geen enkel pad: zonder actieve klant is "Klantprofiel" nooit actief.
 const CUSTOMER_PROFILE_INACTIVE_URL = "#klantprofiel";
@@ -446,8 +455,16 @@ export function AppSidebar({
   const onMonthlyReport = pathSection === "maandrapport";
   // Zoekwoorden › Concurrenten staat onder de klantpagina, maar heeft een eigen groep in het menu.
   const onKeywordCompetitors = pathSection === "zoekwoordConcurrenten";
+  // Zoekwoorden › Themakaart: idem, met een eigen item in die groep.
+  const onKeywordThemeMap = pathSection === "zoekwoordThemakaart";
   // Zoekwoorden › Content gap: idem, met een eigen item in die groep.
   const onKeywordContentGap = pathSection === "zoekwoordContentGap";
+  // Zoekwoorden › Zoekwoordkansen: idem.
+  const onKeywordOpportunities = pathSection === "zoekwoordKansen";
+  // Zoekwoorden › Zoekwoorddetail: idem.
+  const onKeywordDetail = pathSection === "zoekwoordDetail";
+  // Zoekwoorden › Zoekwoordonderzoek: idem.
+  const onKeywordResearch = pathSection === "zoekwoordOnderzoek";
   // Het klantprofiel staat onder de klantpagina, maar hoort in het menu bij Instellingen.
   const onProfile = pathSection === "profiel";
   const onSettings = pathname.startsWith(SETTINGS_URL) || onProfile;
@@ -461,7 +478,11 @@ export function AppSidebar({
           !onContentBriefs &&
           !onMonthlyReport &&
           !onKeywordCompetitors &&
+          !onKeywordThemeMap &&
           !onKeywordContentGap &&
+          !onKeywordOpportunities &&
+          !onKeywordDetail &&
+          !onKeywordResearch &&
           !onProfile &&
           (pathname === customerHomePath ||
             pathname.startsWith(`${customerHomePath}/`)))
@@ -485,6 +506,13 @@ export function AppSidebar({
           icon: Users,
         },
         {
+          title: "Themakaart",
+          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
+          url: onKeywordThemeMap ? pathname : KEYWORD_THEME_MAP_INACTIVE_URL,
+          href: hrefFor("zoekwoordThemakaart", CUSTOMERS_URL),
+          icon: MapIcon,
+        },
+        {
           title: "Content gap",
           // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
           url: onKeywordContentGap ? pathname : KEYWORD_CONTENT_GAP_INACTIVE_URL,
@@ -493,24 +521,24 @@ export function AppSidebar({
         },
         {
           title: "Zoekwoordkansen",
-          url: "#zoekwoorden-kansen",
-          href: "#zoekwoorden-kansen",
+          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
+          url: onKeywordOpportunities ? pathname : KEYWORD_OPPORTUNITIES_INACTIVE_URL,
+          href: hrefFor("zoekwoordKansen", CUSTOMERS_URL),
           icon: Lightbulb,
-          soon: true,
         },
         {
           title: "Zoekwoorddetail",
-          url: "#zoekwoorden-detail",
-          href: "#zoekwoorden-detail",
+          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
+          url: onKeywordDetail ? pathname : KEYWORD_DETAIL_INACTIVE_URL,
+          href: hrefFor("zoekwoordDetail", CUSTOMERS_URL),
           icon: FileSearch,
-          soon: true,
         },
         {
           title: "Zoekwoordonderzoek",
-          url: "#zoekwoorden-onderzoek",
-          href: "#zoekwoorden-onderzoek",
+          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
+          url: onKeywordResearch ? pathname : KEYWORD_RESEARCH_INACTIVE_URL,
+          href: hrefFor("zoekwoordOnderzoek", CUSTOMERS_URL),
           icon: Telescope,
-          soon: true,
         },
       ],
     },

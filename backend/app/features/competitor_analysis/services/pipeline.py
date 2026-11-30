@@ -297,10 +297,22 @@ _AHREFS_TYPE_RULES: tuple[tuple[str, str], ...] = (
 )
 
 
-def page_type_from_ahrefs(value: Any) -> str:
-    """Grove eigen indeling uit het Ahrefs-paginatype; onbekend wordt `overig`."""
+# Alleen met `guides=True` (Zoekwoorddetail): uitleg- en how-to-artikelen worden `gids`, vóór
+# de blogregels. Ahrefs geeft bv. "/Article/How_to" of "/Article/Guide". De concurrentieanalyse
+# kent `gids` niet (zie `PageType` in schemas.py) en blijft dus `blog` krijgen.
+_AHREFS_GUIDE_NEEDLES: tuple[str, ...] = ("how_to", "howto", "how-to", "guide", "tutorial")
+
+
+def page_type_from_ahrefs(value: Any, *, guides: bool = False) -> str:
+    """Grove eigen indeling uit het Ahrefs-paginatype; onbekend wordt `overig`.
+
+    `guides`: herken ook `gids` (Article/How_to, Article/Guide e.d.); dienst-, product-,
+    vergelijkings- en categorieregels gaan voor.
+    """
     text = str(value or "").lower()
     for needle, page_type in _AHREFS_TYPE_RULES:
+        if guides and page_type == "blog" and any(n in text for n in _AHREFS_GUIDE_NEEDLES):
+            return "gids"
         if needle in text:
             return page_type
     return "overig"

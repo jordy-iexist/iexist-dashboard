@@ -50,7 +50,7 @@ DOMAIN_FIELDS = (
 #   + 6 ai_overview_sitelink, 3 vier keer question, 4-10 organic. Haal dus ruimer op
 #   (`SERP_EXTRA_POSITIONS`) en gebruik `organic_rows()`. Kosten: 15 units per rij
 #   (refdomains 5 + tien velden van 1), dus 315 voor deze aanroep; feature-rijen tellen mee.
-#   `traffic` (10 units) laten we weg, we tonen het niet.
+#   `traffic` (10 units) laten we hier weg; alleen Zoekwoorddetail vraagt het op.
 #   - ai_overview: één rij zonder url/title.
 #   - ai_overview_sitelink: url + title gevuld, metrieken leeg. Dit zijn de bronnen die
 #     Google in de AI Overview citeert (`ai_overview_sources()`).
@@ -71,6 +71,25 @@ SERP_FIELDS = (
 )
 SERP_EXTRA_POSITIONS = 5
 KEYWORDS_OVERVIEW_FIELDS = ("keyword", "volume", "difficulty", "intents")
+# Zoekwoordkansen: zonder intents, met CPC (dollarcent), traffic potential en parent topic.
+# De kosten per zoekwoord zijn nog niet gemeten (zie OPPORTUNITY_UNITS_PER_KEYWORD in
+# features/keywords/opportunity_schemas.py).
+OPPORTUNITY_OVERVIEW_FIELDS = ("keyword", "volume", "difficulty", "cpc", "traffic_potential", "parent_topic")
+# Zoekwoorddetail (één zoekwoord): alles uit de overview plus de maandhistorie. Units per rij
+# volgens de spec: keyword 1, volume 10, difficulty 10, cpc 1, traffic_potential 10,
+# parent_topic 1, intents 10, serp_features 1 (= 44) en volume_monthly_history 2 per maand
+# (24 maanden = 48), samen ±92. De historie vraagt `volume_monthly_date_from`/`_to`.
+KEYWORD_DETAIL_OVERVIEW_FIELDS = (
+    "keyword", "volume", "difficulty", "cpc", "traffic_potential", "parent_topic", "intents",
+    "serp_features", "volume_monthly_history",
+)
+# Zoekwoorddetail: de SERP met het geschatte verkeer per resultaat (`traffic` kost 10 units per
+# rij, dus 25 per rij samen met `SERP_FIELDS`).
+KEYWORD_DETAIL_SERP_FIELDS = SERP_FIELDS + ("traffic",)
+# Typenamen voor advertenties bovenaan en het local pack (enum van `type` in de OpenAPI-spec van
+# serp-overview; ook `serp_features` van keywords-explorer/overview gebruikt deze namen).
+PAID_TOP_TYPE = "paid_top"
+LOCAL_PACK_TYPES = frozenset({"local_pack", "local_teaser"})
 URL_METRICS_FIELDS = ("index", "url", "domain_rating", "url_rating", "refdomains")
 BATCH_MAX_TARGETS = 100
 
@@ -97,6 +116,26 @@ DOMAIN_METRICS_FIELDS = (
 )
 HISTORY_FIELDS = ("date", "org_traffic")
 TOP10_KEYWORD_FIELDS = ("keyword", "best_position")
+# Zoekwoordonderzoek: de positie van de klant mét de rankende pagina. `best_position_url` kost
+# volgens de metingen bij Zoekwoordkansen circa 1 unit per rij extra (zes velden = 24 units,
+# waarvan volume en keyword_difficulty 10 elk), dus ±3 per rij.
+TOP10_KEYWORD_URL_FIELDS = ("keyword", "best_position", "best_position_url")
+# Themakaart: per domein de zoekwoorden met het meeste verkeer, met pagina, verkeer en merkvlag.
+# Gemeten op het testdomein ahrefs.com (country nl, 2026-11-30), zonder order_by (de
+# standaardvolgorde is dan verkeer aflopend): keyword + best_position + best_position_url +
+# sum_traffic kost 13 units per rij, met is_branded erbij 14 per rij; minimaal 50 per aanvraag.
+# Bij ahrefs.com was ±49% van het verkeer het merkzoekwoord; daarom selecteren we is_branded en
+# sluiten we merkzoekwoorden uit van de themakaart.
+THEME_KEYWORD_FIELDS = ("keyword", "best_position", "best_position_url", "sum_traffic", "is_branded")
+
+# keywords-explorer/matching-terms (Zoekwoordonderzoek: ideeën op basis van de diensten): rijen
+# onder `keywords`. Params: select, country, keywords (komma-gescheiden), limit, match_mode
+# ("terms" = alle woorden in willekeurige volgorde, "phrase" = als woordgroep) en terms ("all"
+# of "questions"). De spec noemt geen kosten per rij; zie UNITS_PER_MATCHING_TERM_ROW in
+# features/keywords/research_schemas.py (voorzichtig geschat op 32, nog te meten). Zonder
+# order_by: de standaardvolgorde van Ahrefs (in de interface op volume aflopend; bij de eerste
+# echte run controleren).
+MATCHING_TERMS_FIELDS = ("keyword", "volume", "difficulty", "intents", "parent_topic")
 
 
 class AhrefsServiceError(Exception):
@@ -372,21 +411,34 @@ def serp_overview(
 
 
 def keywords_overview(
-    keywords: list[str], *, country: str | None = None, client: httpx.Client | None = None
+    keywords: list[str],
+    *,
+    country: str | None = None,
+    fields: tuple[str, ...] | list[str] | None = None,
+    volume_monthly_date_from: date | None = None,
+    volume_monthly_date_to: date | None = None,
+    client: httpx.Client | None = None,
 ) -> AhrefsResult:
     """Volume, moeilijkheid (`difficulty`) en zoekintentie voor een lijst zoekwoorden.
 
     Eén aanroep voor alle zoekwoorden; de API scheidt op komma's, dus zoekwoorden met een
-    komma vallen af. De rijen komen niet in de volgorde van de invoer terug.
+    komma vallen af. De rijen komen niet in de volgorde van de invoer terug. `fields`
+    (standaard `KEYWORDS_OVERVIEW_FIELDS`) maakt een andere selectie mogelijk, bijv.
+    `OPPORTUNITY_OVERVIEW_FIELDS` voor Zoekwoordkansen. `volume_monthly_date_from`/`_to`
+    zijn nodig voor het veld `volume_monthly_history` (2 units per maand per rij).
     """
     cleaned = list(dict.fromkeys(k.strip() for k in keywords if k and k.strip() and "," not in k))
     if not cleaned:
         return AhrefsResult()
     params: dict[str, Any] = {
-        "select": ",".join(KEYWORDS_OVERVIEW_FIELDS),
+        "select": ",".join(fields or KEYWORDS_OVERVIEW_FIELDS),
         "country": country or settings.ahrefs_country,
         "keywords": ",".join(cleaned),
     }
+    if volume_monthly_date_from is not None:
+        params["volume_monthly_date_from"] = volume_monthly_date_from.isoformat()
+    if volume_monthly_date_to is not None:
+        params["volume_monthly_date_to"] = volume_monthly_date_to.isoformat()
     payload, response = _request("GET", "/keywords-explorer/overview", params=params, client=client)
     return _result(payload, response, "keywords")
 
@@ -516,6 +568,7 @@ def top10_keywords(
     limit: int,
     keywords: list[str] | None = None,
     max_position: int | None = 10,
+    fields: tuple[str, ...] | list[str] | None = None,
     client: httpx.Client | None = None,
 ) -> AhrefsResult:
     """Zoekwoorden waarop het domein in de top 10 staat (`keyword`, `best_position`).
@@ -525,6 +578,8 @@ def top10_keywords(
     wat niet in de top 10 staat komt niet terug. Haalt de lijst `limit` rijen, dan is hij
     vermoedelijk afgekapt. `max_position` (standaard 10) is de positiegrens; `None` laat die
     weg, zodat ook een positie buiten de top 10 terugkomt (bijv. #14 voor de content gap).
+    `fields` (standaard `TOP10_KEYWORD_FIELDS`) maakt een andere selectie mogelijk, bijv.
+    `TOP10_KEYWORD_URL_FIELDS` voor de rankende pagina.
     """
     conditions: list[dict[str, Any]] = []
     if max_position is not None:
@@ -537,7 +592,7 @@ def top10_keywords(
         "mode": "subdomains",
         "protocol": "both",
         "date": date.today().isoformat(),
-        "select": ",".join(TOP10_KEYWORD_FIELDS),
+        "select": ",".join(fields or TOP10_KEYWORD_FIELDS),
         # Bewust geen order_by: die maakt een rij 12 units in plaats van 2 (zie bovenin).
         "limit": limit,
     }
@@ -546,6 +601,37 @@ def top10_keywords(
     if country:
         params["country"] = country
     return _site_explorer("organic-keywords", "keywords", params, client)
+
+
+def matching_terms(
+    keywords: list[str],
+    *,
+    country: str | None = None,
+    limit: int,
+    fields: tuple[str, ...] | list[str] | None = None,
+    match_mode: str = "terms",
+    terms: str = "all",
+    client: httpx.Client | None = None,
+) -> AhrefsResult:
+    """Zoekwoordideeën die de woorden van `keywords` bevatten (keywords-explorer/matching-terms).
+
+    `fields` (standaard `MATCHING_TERMS_FIELDS`: keyword, volume, difficulty, intents,
+    parent_topic). De API scheidt op komma's, dus zoekwoorden met een komma vallen af; zonder
+    zoekwoorden geen aanvraag. Hoogstens `limit` rijen.
+    """
+    cleaned = list(dict.fromkeys(k.strip() for k in keywords if k and k.strip() and "," not in k))
+    if not cleaned:
+        return AhrefsResult()
+    params: dict[str, Any] = {
+        "select": ",".join(fields or MATCHING_TERMS_FIELDS),
+        "country": country or settings.ahrefs_country,
+        "keywords": ",".join(cleaned),
+        "limit": max(1, int(limit)),
+        "match_mode": match_mode,
+        "terms": terms,
+    }
+    payload, response = _request("GET", "/keywords-explorer/matching-terms", params=params, client=client)
+    return _result(payload, response, "keywords")
 
 
 def _types(row: dict[str, Any]) -> list[str]:
@@ -608,6 +694,27 @@ def people_also_ask(result: AhrefsResult) -> list[str]:
         seen.add(title)
         questions.append(title)
     return questions
+
+
+def ads_and_local_pack(result: AhrefsResult) -> tuple[int, bool]:
+    """Aantal advertenties bovenaan (`paid_top`, zonder dubbele URL's en zonder sitelinks van een
+    advertentie) en of er een local pack in de SERP staat."""
+    seen: set[str] = set()
+    ads = 0
+    local_pack = False
+    for row in sorted(result.rows, key=_position):
+        types = _types(row)
+        if LOCAL_PACK_TYPES & set(types):
+            local_pack = True
+        if PAID_TOP_TYPE not in types or "paid_sitelink" in types:
+            continue
+        url = (row.get("url") or "").strip()
+        key = url or f"#{row.get('position')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        ads += 1
+    return ads, local_pack
 
 
 def limits_and_usage(*, client: httpx.Client | None = None) -> dict[str, Any]:
