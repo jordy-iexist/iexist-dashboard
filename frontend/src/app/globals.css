@@ -153,31 +153,3 @@
     @apply bg-background text-foreground;
   }
 }
-
-/* iExist-websitestijl (Figma) */
-@utility hero-iexist {
-  position: relative;
-  overflow: hidden;
-  border-radius: 30px;
-  background-color: var(--card);
-}
-
-/* Randloos paneel met een heel lichte, transparante gele gradient. */
-@utility panel-iexist {
-  border-radius: 24px;
-  /* Witte basis zodat de transparante gradient niet op de grijze pagina valt. */
-  background-color: var(--card);
-  background-image: linear-gradient(
-    135deg,
-    color-mix(in oklab, var(--color-brand-yellow) 6%, transparent),
-    color-mix(in oklab, var(--color-brand-yellow) 2%, transparent)
-  );
-
-  &:is(.dark *) {
-    background-image: linear-gradient(
-      135deg,
-      color-mix(in oklab, var(--color-brand-yellow) 4%, transparent),
-      color-mix(in oklab, var(--color-brand-yellow) 1%, transparent)
-    );
-  }
-}

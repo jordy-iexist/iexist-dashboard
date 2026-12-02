@@ -1,8 +1,13 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { FileText, Loader2, Upload, X } from "lucide-react"
+import { CheckCircle2, FileText, Loader2, Upload, X } from "lucide-react"
 
+import { ErrorNote } from "@/components/analytics/states"
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { selectClass } from "@/components/klanten/analyses/form-controls"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
+import { Pill, ProgressBar, type Tone } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import {
   type ColumnMapping,
@@ -265,10 +270,38 @@ function parseStoredUploadProgress(payload: unknown): UploadProgress | null {
 
 function StepBadge({ step }: { step: number }) {
   return (
-    <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-yellow text-xs font-bold text-brand-blue">
+    <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">
       {step}
     </span>
   )
+}
+
+const textareaClass =
+  "w-full min-w-0 rounded-md border border-input bg-card px-3 py-2 text-sm leading-relaxed shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+
+const errorListClass =
+  "rounded-md border border-red-300 bg-card px-3 py-2 text-sm text-red-700 dark:border-red-500/60 dark:text-red-300"
+
+function StepTitle({ step, children }: { step: number; children: React.ReactNode }) {
+  return (
+    <span className="flex items-center gap-2">
+      <StepBadge step={step} />
+      {children}
+    </span>
+  )
+}
+
+function progressTone(status: UploadFinalStatus): Tone {
+  switch (status) {
+    case "completed":
+      return "green"
+    case "completed_with_errors":
+      return "amber"
+    case "canceled":
+      return "muted"
+    default:
+      return "blue"
+  }
 }
 
 function toFieldId(input: string): string {
@@ -702,61 +735,53 @@ export function CsvUpload() {
     missingMappings.length === 0
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-4">
-      <div className="panel-iexist space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <StepBadge step={1} />
-          <h3 className="text-sm font-semibold">Prompt opbouw</h3>
+    <div className="w-full space-y-4">
+      <ResultCard
+        id="csv-prompt"
+        title={<StepTitle step={1}>Prompt opbouw</StepTitle>}
+        description={
+          <>
+            Maak je eigen prompt. Alles tussen {"{"} en {"}"} wordt een mappingveld. Laat leeg om de
+            standaardprompt te gebruiken.
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <textarea
+            value={promptTemplate}
+            onChange={(event) => setPromptTemplate(event.target.value)}
+            placeholder={DEFAULT_PROMPT_TEMPLATE}
+            disabled={isUploading}
+            rows={6}
+            aria-label="Prompt"
+            className={textareaClass}
+          />
+          {templateError ? (
+            <p className="text-xs text-red-700 dark:text-red-300">{templateError}</p>
+          ) : (
+            <p className="text-xs break-words text-muted-foreground">
+              Placeholders: {templateFieldNames.join(", ")}
+            </p>
+          )}
         </div>
-        <p className="text-xs text-muted-foreground">
-          Maak je eigen prompt. Alles tussen {"{"} en {"}"} wordt een mappingveld.
-          Laat leeg om de standaardprompt te gebruiken.
-        </p>
-        <textarea
-          value={promptTemplate}
-          onChange={(event) => setPromptTemplate(event.target.value)}
-          placeholder={DEFAULT_PROMPT_TEMPLATE}
-          disabled={isUploading}
-          rows={6}
-          className="w-full rounded-md border bg-background px-3 py-2 text-sm leading-relaxed"
-        />
-        {templateError ? (
-          <p className="text-xs text-red-600">{templateError}</p>
-        ) : (
-          <p className="break-words text-xs text-muted-foreground">
-            Placeholders: {templateFieldNames.join(", ")}
-          </p>
-        )}
-      </div>
+      </ResultCard>
 
       {headers.length > 0 && templateFieldNames.length > 0 && (
-        <div className="panel-iexist space-y-4 p-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <StepBadge step={2} />
-              <h3 className="text-sm font-semibold">Placeholder mapping</h3>
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Koppel elke placeholder aan de juiste CSV-kolom.
-            </p>
-          </div>
-
-          <p className="break-words text-xs text-muted-foreground">
+        <ResultCard
+          id="csv-mapping"
+          title={<StepTitle step={2}>Placeholder mapping</StepTitle>}
+          description="Koppel elke placeholder aan de juiste CSV-kolom."
+        >
+          <p className="text-xs break-words text-muted-foreground">
             Gevonden kolommen: {headers.join(", ")}
           </p>
 
           <div className="space-y-3">
             {templateFieldNames.map((field, index) => (
-              <div
-                key={field}
-                className="grid gap-1 md:grid-cols-[1fr_1.5fr] md:items-start"
-              >
-                <label
-                  htmlFor={`mapping-${toFieldId(field)}-${index}`}
-                  className="text-sm font-medium"
-                >
+              <div key={field} className="grid gap-1.5 md:grid-cols-[1fr_1.5fr] md:items-start md:gap-4">
+                <label htmlFor={`mapping-${toFieldId(field)}-${index}`} className="text-sm font-medium">
                   {field}
-                  <span className="mt-1 block text-xs font-normal text-muted-foreground">
+                  <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
                     Placeholder: {"{"}
                     {field}
                     {"}"}
@@ -772,7 +797,7 @@ export function CsvUpload() {
                       [field]: value,
                     }))
                   }}
-                  className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+                  className={selectClass}
                   disabled={isUploading}
                 >
                   <option value="">Kies CSV-kolom</option>
@@ -787,34 +812,24 @@ export function CsvUpload() {
           </div>
 
           {missingMappings.length > 0 && (
-            <p className="text-xs text-amber-700">
-              Nog te koppelen: {missingMappings.join(", ")}
-            </p>
+            <Notice tone="amber">Nog te koppelen: {missingMappings.join(", ")}</Notice>
           )}
-        </div>
+        </ResultCard>
       )}
 
       {headers.length > 0 && (
-        <div className="panel-iexist space-y-3 p-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <StepBadge step={3} />
-              <h3 className="text-sm font-semibold">
-                Afbeelding per rij (optioneel)
-              </h3>
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Kies een CSV-kolom met ja/nee. Leeg of null betekent geen
-              afbeelding voor die rij.
-            </p>
-          </div>
-
+        <ResultCard
+          id="csv-image-column"
+          title={<StepTitle step={3}>Afbeelding per rij (optioneel)</StepTitle>}
+          description="Kies een CSV-kolom met ja/nee. Leeg of null betekent geen afbeelding voor die rij."
+        >
           <select
             id="image-generation-column"
             value={imageGenerationColumn}
             onChange={(event) => setImageGenerationColumn(event.target.value)}
-            className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+            className={selectClass}
             disabled={isUploading}
+            aria-label="Kolom voor afbeeldingen"
           >
             <option value="">Geen kolom gekozen (geen afbeeldingen genereren)</option>
             {headers.map((header) => (
@@ -823,188 +838,138 @@ export function CsvUpload() {
               </option>
             ))}
           </select>
-        </div>
+        </ResultCard>
       )}
 
       {!file ? (
         <div
           onDrop={handleDrop}
           onDragOver={handleDragOver}
-          className="cursor-pointer rounded-3xl border-2 border-dashed border-brand-yellow/50 bg-brand-yellow/5 p-12 transition-colors hover:border-brand-yellow hover:bg-brand-yellow/10"
+          className="cursor-pointer rounded-xl border-2 border-dashed border-border bg-muted/30 p-10 transition-colors hover:border-foreground/30"
           onClick={() => document.getElementById("csv-input")?.click()}
         >
           <div className="flex flex-col items-center justify-center gap-4">
-            <div className="rounded-full bg-brand-yellow/20 p-4">
-              <Upload className="h-8 w-8 text-brand-blue dark:text-brand-yellow" />
+            <div className="rounded-full bg-muted p-4">
+              <Upload className="size-6 text-muted-foreground" aria-hidden="true" />
             </div>
             <div className="text-center">
-              <p className="text-sm font-medium">
+              <p className="text-sm font-medium text-foreground">
                 Sleep een CSV bestand hierheen of klik om te selecteren
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Ondersteunde formaten: .csv
-              </p>
+              <p className="mt-1 text-xs text-muted-foreground">Ondersteunde formaten: .csv</p>
             </div>
-            <input
-              id="csv-input"
-              type="file"
-              accept=".csv"
-              className="hidden"
-              onChange={handleFileChange}
-            />
+            <input id="csv-input" type="file" accept=".csv" className="hidden" onChange={handleFileChange} />
           </div>
         </div>
       ) : (
-        <div className="panel-iexist flex items-center justify-between p-4">
-          <div className="flex min-w-0 items-center gap-4">
-            <div className="shrink-0 rounded-xl bg-brand-yellow/20 p-2">
-              <FileText className="h-6 w-6 text-brand-blue dark:text-brand-yellow" />
+        <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="shrink-0 rounded-lg bg-muted p-2">
+              <FileText className="size-5 text-muted-foreground" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{file.name}</p>
-              <p className="text-xs text-muted-foreground">
-                {(file.size / 1024).toFixed(2)} KB
+              <p className="truncate text-sm font-medium" title={file.name}>
+                {file.name}
               </p>
+              <p className="text-xs text-muted-foreground tabular-nums">{(file.size / 1024).toFixed(2)} KB</p>
             </div>
           </div>
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             onClick={removeFile}
             disabled={isUploading}
+            aria-label="Bestand verwijderen"
+            className="shrink-0 text-muted-foreground"
           >
-            <X className="h-4 w-4" />
+            <X aria-hidden="true" />
           </Button>
         </div>
       )}
 
-      {status.message && (
-        <div
-          className={`rounded-lg border p-4 text-sm ${
-            status.type === "success"
-              ? "border-green-200 bg-green-50 text-green-700"
-              : "border-red-200 bg-red-50 text-red-700"
-          }`}
-        >
-          {status.message}
-        </div>
-      )}
+      {status.message &&
+        (status.type === "success" ? (
+          <Notice
+            tone="neutral"
+            icon={<CheckCircle2 className="size-4 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />}
+          >
+            {status.message}
+          </Notice>
+        ) : (
+          <ErrorNote>{status.message}</ErrorNote>
+        ))}
 
       {uploadProgress && (
-        <div className="panel-iexist space-y-4 p-5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Verwerkingsvoortgang</h3>
+        <ResultCard
+          id="csv-progress"
+          title="Verwerkingsvoortgang"
+          description={
+            <span className="tabular-nums">
+              Verwerkt: {uploadProgress.processed}/{uploadProgress.jobsCreated} jobs
+            </span>
+          }
+          aside={
             <div className="flex items-center gap-2">
-              <span
-                className={`rounded-full px-2 py-1 text-xs font-medium ${
-                  uploadProgress.finalStatus === "completed_with_errors"
-                    ? "bg-amber-100 text-amber-800"
-                    : uploadProgress.finalStatus === "completed"
-                    ? "bg-green-100 text-green-800"
-                    : uploadProgress.finalStatus === "canceled"
-                    ? "bg-red-100 text-red-800"
-                    : "bg-blue-100 text-blue-800"
-                }`}
-              >
-                {progressStateLabel}
-              </span>
+              <Pill tone={progressTone(uploadProgress.finalStatus)}>{progressStateLabel}</Pill>
               {!uploadProgress.isDone && (
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-7 px-2 text-xs"
                   onClick={handleCancelUpload}
                   disabled={isCanceling}
                   aria-label="Annuleer blog-generatie"
                 >
-                  {isCanceling ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    "Annuleer"
-                  )}
+                  {isCanceling ? <Loader2 className="animate-spin" aria-hidden="true" /> : "Annuleer"}
                 </Button>
               )}
               {uploadProgress.isDone && (
                 <Button
                   variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
+                  size="icon-sm"
+                  className="text-muted-foreground"
                   onClick={dismissUploadProgress}
                   aria-label="Sluit verwerkingsvoortgang"
                 >
-                  <X className="h-4 w-4" />
+                  <X aria-hidden="true" />
                 </Button>
               )}
             </div>
+          }
+        >
+          <ProgressBar value={progressPercentage} max={100} />
+
+          <div className="flex flex-wrap gap-1.5 tabular-nums">
+            <Pill tone="blue">Jobs aangemaakt: {uploadProgress.jobsCreated}</Pill>
+            <Pill tone="amber">In behandeling: {uploadProgress.processing}</Pill>
+            <Pill>Nog te verwerken: {uploadProgress.remaining}</Pill>
+            <Pill>
+              Afbeeldingen: {uploadProgress.imagesGenerated}/{uploadProgress.imagesTarget}
+            </Pill>
+            <Pill>Rijen overgeslagen: {uploadProgress.skippedRows}</Pill>
+            {uploadProgress.failed > 0 && <Pill tone="red">Mislukt: {uploadProgress.failed}</Pill>}
           </div>
 
-          <p className="text-sm text-muted-foreground">
-            Verwerkt: {uploadProgress.processed}/{uploadProgress.jobsCreated} jobs
-          </p>
-
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-brand-yellow/15">
-            <div
-              className="h-full rounded-full bg-brand-yellow transition-all duration-300"
-              style={{ width: `${progressPercentage}%` }}
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-2 text-xs">
-            <span className="rounded-full bg-blue-100 px-2.5 py-1 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-              Jobs aangemaakt: {uploadProgress.jobsCreated}
-            </span>
-            <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-              In behandeling: {uploadProgress.processing}
-            </span>
-            <span className="rounded-full bg-muted px-2.5 py-1 text-muted-foreground">
-              Nog te verwerken: {uploadProgress.remaining}
-            </span>
-            <span className="rounded-full bg-violet-100 px-2.5 py-1 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300">
-              Afbeeldingen: {uploadProgress.imagesGenerated}/
-              {uploadProgress.imagesTarget}
-            </span>
-            <span className="rounded-full bg-muted px-2.5 py-1 text-muted-foreground">
-              Rijen overgeslagen: {uploadProgress.skippedRows}
-            </span>
-            {uploadProgress.failed > 0 && (
-              <span className="rounded-full bg-red-100 px-2.5 py-1 text-red-800 dark:bg-red-900/30 dark:text-red-300">
-                Mislukt: {uploadProgress.failed}
-              </span>
-            )}
-          </div>
-
-          {uploadProgress.failed > 0 &&
-            uploadProgress.errorMessages.length > 0 && (
-              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-300">
-                <p className="font-medium">
-                  Foutmeldingen bij mislukte blogs:
-                </p>
-                <ul className="mt-1 list-disc space-y-1 pl-4">
-                  {uploadProgress.errorMessages.map((message) => (
-                    <li key={message} className="break-words">
-                      {message}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-          {progressError && (
-            <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
-              Status update mislukt: {progressError}
-            </p>
+          {uploadProgress.failed > 0 && uploadProgress.errorMessages.length > 0 && (
+            <div role="alert" className={errorListClass}>
+              <p className="font-medium">Foutmeldingen bij mislukte blogs:</p>
+              <ul className="mt-1 list-disc space-y-1 pl-4">
+                {uploadProgress.errorMessages.map((message) => (
+                  <li key={message} className="break-words">
+                    {message}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
-        </div>
+
+          {progressError && <Notice tone="amber">Status update mislukt: {progressError}</Notice>}
+        </ResultCard>
       )}
 
-      <Button
-        className="h-11 w-full"
-        onClick={handleUpload}
-        disabled={!canUpload}
-      >
+      <Button className="w-full font-semibold" onClick={handleUpload} disabled={!canUpload}>
         {isUploading ? (
           <>
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            <Loader2 className="animate-spin" aria-hidden="true" />
             Uploaden...
           </>
         ) : (

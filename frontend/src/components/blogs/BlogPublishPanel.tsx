@@ -2,13 +2,20 @@
 
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react"
+import { CheckCircle2 } from "lucide-react"
 
+import { ErrorNote } from "@/components/analytics/states"
 import {
   WordPressCategoryPicker,
   isFutureLocalDateTime,
   localDateTimeToIso,
 } from "@/components/blogs/WordPressCategoryPicker"
+import { checkboxClass, selectClass } from "@/components/klanten/analyses/form-controls"
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
+import { Pill, type Tone } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import {
   BlogImage,
   PublicationItem,
@@ -75,20 +82,20 @@ function statusLabel(status: PublicationItem["status"]) {
   }
 }
 
-function statusClasses(status: PublicationItem["status"]) {
+function statusTone(status: PublicationItem["status"]): Tone {
   switch (status) {
     case "succeeded":
-      return "bg-green-100 text-green-700"
+      return "green"
     case "failed":
-      return "bg-red-100 text-red-700"
+      return "red"
     case "processing":
-      return "bg-blue-100 text-blue-700"
+      return "blue"
     case "pending":
-      return "bg-zinc-100 text-zinc-700"
+      return "muted"
     case "blocked_duplicate":
-      return "bg-amber-100 text-amber-700"
+      return "amber"
     default:
-      return "bg-zinc-100 text-zinc-700"
+      return "muted"
   }
 }
 
@@ -378,10 +385,11 @@ export function BlogPublishPanel({
   }
 
   return (
-    <section className="space-y-4 p-6 sm:p-8">
-      <div className="space-y-1">
-        <h2 className="text-lg font-semibold">Publiceer naar WordPress</h2>
-        <p className="text-sm text-muted-foreground">
+    <ResultCard
+      id="blog-publiceren"
+      title="Publiceer naar WordPress"
+      description={
+        <>
           Kies één of meerdere sites om deze blog als{" "}
           {wpStatus === "draft"
             ? "concept"
@@ -389,55 +397,64 @@ export function BlogPublishPanel({
               ? "ingeplande post"
               : "gepubliceerd"}{" "}
           te plaatsen.
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {hasPrimaryImage
-            ? "Primaire afbeelding beschikbaar voor featured image."
-            : "Nog geen primaire afbeelding: publicatie gaat door zonder uitgelichte afbeelding."}
-        </p>
-      </div>
+          <span className="mt-1 block text-xs">
+            {hasPrimaryImage
+              ? "Primaire afbeelding beschikbaar voor featured image."
+              : "Nog geen primaire afbeelding: publicatie gaat door zonder uitgelichte afbeelding."}
+          </span>
+        </>
+      }
+    >
+      {feedback.message &&
+        (feedback.type === "success" ? (
+          <Notice
+            tone="neutral"
+            icon={
+              <CheckCircle2
+                className="size-4 shrink-0 text-green-600 dark:text-green-400"
+                aria-hidden="true"
+              />
+            }
+          >
+            {feedback.message}
+          </Notice>
+        ) : (
+          <ErrorNote>{feedback.message}</ErrorNote>
+        ))}
 
-      {feedback.message && (
-        <div
-          className={`rounded-md border px-3 py-2 text-sm ${
-            feedback.type === "success"
-              ? "border-green-200 bg-green-50 text-green-700"
-              : "border-red-200 bg-red-50 text-red-700"
-          }`}
-        >
-          {feedback.message}
-        </div>
-      )}
-
-      <div className="space-y-3">
-        <div className="divide-y border-y">
-          {isLoading ? (
-            <p className="py-2 text-sm text-muted-foreground">WordPress sites laden...</p>
-          ) : sites.length === 0 ? (
-            <p className="py-2 text-sm text-muted-foreground">
-              Geen actieve WordPress sites. Voeg eerst sites toe in{" "}
-              <Link href="/dashboard/settings/wordpress" className="underline underline-offset-2">
-                Instellingen
-              </Link>
-              .
-            </p>
-          ) : (
-            sites.map((site) => (
-              <div key={site.id} className="text-sm">
-                <label className="flex cursor-pointer items-center justify-between gap-3 py-2">
-                  <div className="space-y-0.5">
-                    <p className="font-medium">
-                      {site.name}
+      <div className="space-y-4">
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground">WordPress sites laden...</p>
+        ) : sites.length === 0 ? (
+          <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+            Geen actieve WordPress sites. Voeg eerst sites toe in{" "}
+            <Link
+              href="/dashboard/settings/wordpress"
+              className="font-medium text-foreground underline underline-offset-2"
+            >
+              Instellingen
+            </Link>
+            .
+          </p>
+        ) : (
+          <div className="divide-y rounded-lg border">
+            {sites.map((site) => (
+              <div key={site.id} className="px-3 text-sm">
+                <label className="flex cursor-pointer items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
+                      <span className="min-w-0 break-words">{site.name}</span>
                       {customerSiteIds.has(site.id) && (
-                        <span className="ml-2 text-xs font-normal text-muted-foreground">
-                          Site van deze klant
-                        </span>
+                        <Pill>Site van deze klant</Pill>
                       )}
                     </p>
-                    <p className="text-xs text-muted-foreground">{site.base_url}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {site.base_url}
+                    </p>
                   </div>
                   <input
                     type="checkbox"
+                    className={checkboxClass}
                     checked={selectedSiteIds.includes(site.id)}
                     onChange={(event) => toggleSite(site.id, event.target.checked)}
                     disabled={isPending}
@@ -460,43 +477,53 @@ export function BlogPublishPanel({
                   </div>
                 )}
               </div>
-            ))
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2 text-sm">
-              <span className="text-muted-foreground">Status:</span>
-              <select
-                value={wpStatus}
-                onChange={(event) =>
-                  setWpStatus(event.target.value as WordPressPostStatus)
-                }
-                disabled={isPending}
-                className="rounded-md border bg-background px-2 py-1 text-sm"
-              >
-                <option value="draft">Concept (draft)</option>
-                <option value="publish">Direct publiceren (publish)</option>
-                <option value="future">Inplannen (future)</option>
-              </select>
-            </label>
-            {wpStatus !== "publish" && (
-              <label className="flex items-center gap-2 text-sm">
-                <span className="text-muted-foreground">
-                  {wpStatus === "future" ? "Publiceren op:" : "Postdatum:"}
-                </span>
-                <input
-                  type="datetime-local"
-                  value={scheduledAt}
-                  onChange={(event) => setScheduledAt(event.target.value)}
-                  disabled={isPending}
-                  className="rounded-md border bg-background px-2 py-1 text-sm"
-                />
-              </label>
-            )}
+            ))}
           </div>
+        )}
+
+        <div className="grid gap-3">
+          <label className="grid gap-1.5 text-sm">
+            <span className="text-xs text-muted-foreground">Status:</span>
+            <select
+              value={wpStatus}
+              onChange={(event) =>
+                setWpStatus(event.target.value as WordPressPostStatus)
+              }
+              disabled={isPending}
+              className={selectClass}
+            >
+              <option value="draft">Concept (draft)</option>
+              <option value="publish">Direct publiceren (publish)</option>
+              <option value="future">Inplannen (future)</option>
+            </select>
+          </label>
+          {wpStatus !== "publish" && (
+            <label className="grid gap-1.5 text-sm">
+              <span className="text-xs text-muted-foreground">
+                {wpStatus === "future" ? "Publiceren op:" : "Postdatum:"}
+              </span>
+              <input
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(event) => setScheduledAt(event.target.value)}
+                disabled={isPending}
+                className={cn(
+                  selectClass,
+                  "dark:scheme-dark",
+                  scheduleError &&
+                    selectedSiteIds.length > 0 &&
+                    "border-amber-400 dark:border-amber-500/60"
+                )}
+              />
+            </label>
+          )}
+          {scheduleError && selectedSiteIds.length > 0 && (
+            <p className="text-xs text-amber-700 dark:text-amber-400">
+              {scheduleError}
+            </p>
+          )}
           <Button
+            className="w-full font-semibold"
             onClick={publishToSelectedSites}
             disabled={
               isPending || selectedSiteIds.length === 0 || Boolean(scheduleError)
@@ -509,9 +536,6 @@ export function BlogPublishPanel({
                 : "Publiceer geselecteerde sites"}
           </Button>
         </div>
-        {scheduleError && selectedSiteIds.length > 0 && (
-          <p className="text-xs text-amber-700">{scheduleError}</p>
-        )}
       </div>
 
       <div className="space-y-3 border-t pt-4">
@@ -523,7 +547,7 @@ export function BlogPublishPanel({
         </div>
 
         {publications.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
+          <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
             Deze blog is nog niet naar WordPress gepost.
           </p>
         ) : (
@@ -533,19 +557,15 @@ export function BlogPublishPanel({
               return (
                 <article
                   key={publication.id}
-                  className="py-2 text-sm first:pt-0"
+                  className="py-2.5 text-[13px] first:pt-0"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-medium">
+                    <p className="min-w-0 font-medium break-words">
                       {site?.name || publication.wordpress_site_id}
                     </p>
-                    <span
-                      className={`rounded-full px-2 py-1 text-xs font-medium ${statusClasses(
-                        publication.status
-                      )}`}
-                    >
+                    <Pill tone={statusTone(publication.status)}>
                       {statusLabel(publication.status)}
-                    </span>
+                    </Pill>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {formatDate(publication.created_at)} · {wpStatusLabel(publication.wp_status)}
@@ -560,19 +580,19 @@ export function BlogPublishPanel({
                         href={publication.wp_post_url}
                         target="_blank"
                         rel="noreferrer noopener"
-                        className="text-xs underline underline-offset-2"
+                        className="text-xs font-semibold text-primary underline-offset-2 hover:underline"
                       >
                         Open WordPress post
                       </a>
                     </p>
                   )}
                   {publication.error_message && (
-                    <p className="mt-1 text-xs text-red-600">
+                    <p className="mt-1 text-xs break-words text-red-700 dark:text-red-400">
                       {publication.error_message}
                     </p>
                   )}
                   {publication.warning_message && (
-                    <p className="mt-1 text-xs text-amber-700">
+                    <p className="mt-1 text-xs break-words text-amber-700 dark:text-amber-400">
                       {publication.warning_message}
                     </p>
                   )}
@@ -587,6 +607,6 @@ export function BlogPublishPanel({
           </div>
         )}
       </div>
-    </section>
+    </ResultCard>
   )
 }

@@ -1,8 +1,12 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Plus, Trash2 } from "lucide-react"
+import { CheckCircle2, Plus, Trash2 } from "lucide-react"
 
+import { ErrorNote } from "@/components/analytics/states"
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { checkboxClass, selectClass } from "@/components/klanten/analyses/form-controls"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import {
   DEFAULT_PROMPT_TEMPLATE,
@@ -16,6 +20,15 @@ type ManualRow = {
   generateImage: boolean
   customerWebsiteId: string
 }
+
+const textareaClass =
+  "w-full min-w-0 resize-y rounded-md border border-input bg-card px-3 py-2 font-mono text-sm leading-relaxed shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+
+const cellInputClass =
+  "h-8 w-full min-w-[120px] rounded-md border border-transparent bg-transparent px-2 text-sm outline-none transition-[color,box-shadow] placeholder:text-muted-foreground hover:border-input focus-visible:border-ring focus-visible:bg-card focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+
+const thClass =
+  "bg-muted p-2 text-left text-xs font-semibold whitespace-nowrap text-muted-foreground first:rounded-l-md last:rounded-r-md"
 
 function makeEmptyRow(fields: string[]): ManualRow {
   return {
@@ -170,78 +183,79 @@ export function ManualBlogEntry({ onSuccess }: { onSuccess?: () => void }) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
-      {/* Template editor */}
-      <div className="panel-iexist space-y-2 p-5">
-        <label className="text-sm font-medium" htmlFor="manual-template">
-          Prompt template
-        </label>
-        <p className="text-xs text-muted-foreground">
-          Gebruik {"{"}<span className="font-mono">placeholders</span>{"}"} voor de velden die je per rij wil invullen.
-        </p>
-        <textarea
-          id="manual-template"
-          value={template}
-          onChange={(e) => {
-            setTemplate(e.target.value)
-            setRows([])
-          }}
-          rows={4}
-          className="w-full rounded-lg border bg-background px-3 py-2 text-sm font-mono resize-y"
-          disabled={submitting}
-        />
-        {templateError ? (
-          <p className="text-xs text-red-600">{templateError}</p>
-        ) : fields.length > 0 ? (
-          <p className="text-xs text-muted-foreground">
-            Velden: {fields.join(", ")}
-          </p>
-        ) : null}
-      </div>
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <ResultCard
+        id="manual-template-card"
+        title={<label htmlFor="manual-template">Prompt template</label>}
+        description={
+          <>
+            Gebruik {"{"}
+            <span className="font-mono">placeholders</span>
+            {"}"} voor de velden die je per rij wil invullen.
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <textarea
+            id="manual-template"
+            value={template}
+            onChange={(e) => {
+              setTemplate(e.target.value)
+              setRows([])
+            }}
+            rows={4}
+            className={textareaClass}
+            disabled={submitting}
+          />
+          {templateError ? (
+            <p className="text-xs text-red-700 dark:text-red-300">{templateError}</p>
+          ) : fields.length > 0 ? (
+            <p className="text-xs break-words text-muted-foreground">Velden: {fields.join(", ")}</p>
+          ) : null}
+        </div>
+      </ResultCard>
 
-      {/* Spreadsheet table */}
       {!templateError && fields.length > 0 && (
-        <div className="panel-iexist space-y-3 p-5">
-          <div className="overflow-x-auto rounded-lg border bg-card">
-            <table className="w-full text-sm border-collapse">
+        <ResultCard id="manual-rows" title="Rijen" description="Elke volledig ingevulde rij wordt een blog.">
+          <div className="-mx-2 overflow-x-auto px-2">
+            <table className="w-full text-[13px]">
               <thead>
-                <tr className="border-b bg-muted/50">
-                  <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground w-10">#</th>
+                <tr>
+                  <th className={`${thClass} w-10`}>#</th>
                   {fields.map((field) => (
-                    <th key={field} className="px-3 py-2 text-left text-xs font-medium text-muted-foreground whitespace-nowrap min-w-[140px]">
+                    <th key={field} className={`${thClass} min-w-[140px]`}>
                       {field}
                     </th>
                   ))}
-                  <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground whitespace-nowrap">
-                    Klant (optioneel)
+                  <th className={thClass}>Klant (optioneel)</th>
+                  <th className={`${thClass} text-center`}>Afbeelding</th>
+                  <th className={`${thClass} w-10`}>
+                    <span className="sr-only">Acties</span>
                   </th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground whitespace-nowrap">
-                    Afbeelding
-                  </th>
-                  <th className="w-8" />
                 </tr>
               </thead>
               <tbody>
                 {currentRows.map((row, rowIndex) => (
-                  <tr key={row.id} className="border-b last:border-0 hover:bg-muted/25">
-                    <td className="px-3 py-2 text-xs text-muted-foreground">{rowIndex + 1}</td>
+                  <tr key={row.id} className="border-b">
+                    <td className="px-2 py-2 align-middle text-xs text-muted-foreground tabular-nums">{rowIndex + 1}</td>
                     {fields.map((field) => (
-                      <td key={field} className="px-2 py-1.5">
+                      <td key={field} className="px-1 py-2 align-middle">
                         <input
                           type="text"
                           value={row.fields[field] ?? ""}
                           onChange={(e) => updateField(row.id, field, e.target.value)}
-                          className="w-full min-w-[120px] rounded border border-transparent bg-transparent px-2 py-1 text-sm focus:border-input focus:bg-background focus:outline-none"
+                          className={cellInputClass}
                           disabled={submitting}
                           placeholder={field}
+                          aria-label={`${field} (rij ${rowIndex + 1})`}
                         />
                       </td>
                     ))}
-                    <td className="px-2 py-1.5">
+                    <td className="px-2 py-2 align-middle">
                       <select
                         value={row.customerWebsiteId}
                         onChange={(e) => updateCustomer(row.id, e.target.value)}
-                        className="w-full min-w-[140px] rounded border border-input bg-background px-2 py-1 text-sm focus:outline-none"
+                        className={`${selectClass} h-8 min-w-[140px]`}
                         disabled={submitting}
                         aria-label="Klant"
                       >
@@ -253,26 +267,28 @@ export function ManualBlogEntry({ onSuccess }: { onSuccess?: () => void }) {
                         ))}
                       </select>
                     </td>
-                    <td className="px-3 py-1.5 text-center">
+                    <td className="px-2 py-2 align-middle">
                       <input
                         type="checkbox"
                         checked={row.generateImage}
                         onChange={(e) => updateImage(row.id, e.target.checked)}
-                        className="rounded border-input"
+                        className={`${checkboxClass} mx-auto`}
                         disabled={submitting}
                         aria-label="Afbeelding genereren"
                       />
                     </td>
-                    <td className="px-2 py-1.5">
+                    <td className="px-1 py-2 align-middle">
                       {currentRows.length > 1 && (
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="icon-sm"
                           onClick={() => removeRow(row.id)}
-                          className="text-muted-foreground hover:text-red-600 transition-colors"
+                          className="text-muted-foreground hover:text-red-600 dark:hover:text-red-400"
                           aria-label="Rij verwijderen"
                         >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                          <Trash2 aria-hidden="true" />
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -281,37 +297,28 @@ export function ManualBlogEntry({ onSuccess }: { onSuccess?: () => void }) {
             </table>
           </div>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={addRow}
-            disabled={submitting}
-          >
-            <Plus />
-            Rij toevoegen
-          </Button>
-        </div>
+          <div>
+            <Button type="button" variant="outline" size="sm" onClick={addRow} disabled={submitting}>
+              <Plus aria-hidden="true" />
+              Rij toevoegen
+            </Button>
+          </div>
+        </ResultCard>
       )}
 
-      {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </div>
-      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
 
       {success && (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+        <Notice
+          tone="neutral"
+          icon={<CheckCircle2 className="size-4 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />}
+        >
           Gelukt! {success.jobs_queued} blog{success.jobs_queued === 1 ? "" : "s"} worden verwerkt.
           {success.skipped_rows > 0 && ` ${success.skipped_rows} onvolledige rijen overgeslagen.`}
-        </div>
+        </Notice>
       )}
 
-      <Button
-        type="submit"
-        disabled={!canSubmit}
-        className="h-11 px-8"
-      >
+      <Button type="submit" disabled={!canSubmit} className="font-semibold">
         {submitting ? "Verwerken..." : "Genereren"}
       </Button>
     </form>

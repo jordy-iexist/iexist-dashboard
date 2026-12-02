@@ -10,7 +10,7 @@ import {
   useTransition,
 } from "react"
 import { useRouter } from "next/navigation"
-import { Check, LayoutGrid, Link2, List, Users } from "lucide-react"
+import { Check, CircleCheck, LayoutGrid, Link2, List, Users } from "lucide-react"
 
 import {
   WordPressCategoryPicker,
@@ -18,9 +18,13 @@ import {
   localDateTimeToIso,
 } from "@/components/blogs/WordPressCategoryPicker"
 import { WordPressSiteMultiSelect } from "@/components/blogs/WordPressSiteMultiSelect"
+import { ErrorNote, Notice } from "@/components/analytics/states"
+import { checkboxClass, selectClass } from "@/components/klanten/analyses/form-controls"
+import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { type BlogsIdsResponse } from "@/lib/blog-types"
 import { BLOGS_VIEW_COOKIE, type BlogsView } from "@/lib/blogs-view"
+import { cn } from "@/lib/utils"
 import {
   PublishActionResponse,
   WordPressPostStatus,
@@ -112,6 +116,22 @@ const VIEW_OPTIONS: { value: BlogsView; label: string; icon: typeof List }[] = [
   { value: "list", label: "Lijst", icon: List },
   { value: "grid", label: "Kaarten", icon: LayoutGrid },
 ]
+
+const LIST_COLUMNS: {
+  label: string
+  width?: number
+  srOnly?: boolean
+  align?: "right"
+}[] = [
+  { label: "Selecteren", width: 40, srOnly: true },
+  { label: "Titel" },
+  { label: "Klant", width: 160 },
+  { label: "Aangemaakt", width: 150 },
+  { label: "Geplaatst", width: 220 },
+  { label: "Acties", width: 130, srOnly: true, align: "right" },
+]
+
+const td = "px-2 py-3 align-middle"
 
 export function BlogsBatchPublishList({
   blogs,
@@ -772,11 +792,15 @@ export function BlogsBatchPublishList({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border bg-card p-4 space-y-3">
+      <section
+        aria-label="Selectie en publiceren"
+        className="flex flex-col gap-4 rounded-xl border bg-card px-4 py-4 sm:px-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex items-center gap-2 text-sm">
+          <label className="inline-flex items-center gap-2 text-sm font-medium">
             <input
               type="checkbox"
+              className={checkboxClass}
               checked={allSelected}
               ref={(element) => {
                 if (element) {
@@ -790,7 +814,7 @@ export function BlogsBatchPublishList({
               ? "Selecteren..."
               : `Selecteer alle ${totalBlogs} blogs`}
             {selectedCount > 0 && (
-              <span className="text-muted-foreground">
+              <span className="font-normal text-muted-foreground">
                 ({selectedCount} geselecteerd)
               </span>
             )}
@@ -800,30 +824,36 @@ export function BlogsBatchPublishList({
             <div
               role="group"
               aria-label="Weergave"
-              className="inline-flex items-center gap-0.5 rounded-md border p-0.5"
+              className="inline-flex items-center gap-0.5 rounded-full border bg-card p-0.5"
             >
               {VIEW_OPTIONS.map((option) => {
                 const Icon = option.icon
                 const isActive = view === option.value
                 return (
-                  <Button
+                  <button
                     key={option.value}
                     type="button"
-                    variant={isActive ? "outline" : "ghost"}
-                    size="icon-sm"
                     onClick={() => changeView(option.value)}
                     aria-pressed={isActive}
                     aria-label={option.label}
                     title={option.label}
+                    className={cn(
+                      "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none [&_svg]:size-4",
+                      isActive
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    )}
                   >
-                    <Icon />
-                  </Button>
+                    <Icon aria-hidden="true" />
+                    <span className="hidden sm:inline">{option.label}</span>
+                  </button>
                 )
               })}
             </div>
             <Button
               type="button"
-              variant="secondary"
+              variant="outline"
+              size="sm"
               onClick={copySelectionLinks}
               disabled={selectedCount === 0}
               aria-label={
@@ -841,7 +871,8 @@ export function BlogsBatchPublishList({
               Kopieer links ({selectedCount})
             </Button>
             <Button
-              variant="secondary"
+              variant="outline"
+              size="sm"
               onClick={shareBatch}
               disabled={ownedSelectedIds.length === 0 || isPending}
             >
@@ -849,6 +880,8 @@ export function BlogsBatchPublishList({
               Deel met team ({ownedSelectedIds.length})
             </Button>
             <Button
+              size="sm"
+              className="font-semibold"
               onClick={openBatchPanel}
               disabled={ownedSelectedIds.length === 0 || isPending}
             >
@@ -857,6 +890,7 @@ export function BlogsBatchPublishList({
             {ownedSelectedIds.length > 0 && (
               <Button
                 variant="destructive"
+                size="sm"
                 onClick={deleteBatch}
                 disabled={isPending}
               >
@@ -867,7 +901,7 @@ export function BlogsBatchPublishList({
         </div>
 
         {sharedSelectedCount > 0 && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-[13px] text-muted-foreground">
             {sharedSelectedCount} geselecteerde blog
             {sharedSelectedCount === 1 ? " is" : "s zijn"} gedeeld met jou; voor
             gedeelde blogs is alleen kopiëren mogelijk.
@@ -877,13 +911,16 @@ export function BlogsBatchPublishList({
         {showBatchPanel && (
           <div className="space-y-4 border-t pt-4">
             {sites.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
+              <Notice>
                 Geen actieve WordPress sites gevonden. Voeg eerst sites toe in{" "}
-                <Link href="/dashboard/settings/wordpress" className="underline underline-offset-2">
+                <Link
+                  href="/dashboard/settings/wordpress"
+                  className="font-medium text-foreground underline underline-offset-2"
+                >
                   Instellingen
                 </Link>
                 .
-              </p>
+              </Notice>
             ) : (
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-2 text-sm">
@@ -894,7 +931,7 @@ export function BlogsBatchPublishList({
                       setWpStatus(event.target.value as WordPressPostStatus)
                     }
                     disabled={isPending}
-                    className="h-9 rounded-md border bg-background px-2 text-sm"
+                    className={cn(selectClass, "w-auto")}
                   >
                     <option value="draft">Concept (draft)</option>
                     <option value="publish">Direct publiceren (publish)</option>
@@ -911,7 +948,7 @@ export function BlogsBatchPublishList({
                     ? "Sites en categorieën per blog"
                     : "Sites, datum en categorieën per blog"}
                 </p>
-                <div className="max-h-[32rem] divide-y overflow-y-auto pr-1">
+                <div className="max-h-[32rem] divide-y overflow-y-auto rounded-lg border px-4 py-1">
                   {ownedSelectedIds.map((blogId) => {
                     const options = optionsFor(blogId)
                     const needsDate =
@@ -923,7 +960,7 @@ export function BlogsBatchPublishList({
                     return (
                       <div
                         key={blogId}
-                        className="space-y-2 py-3 first:pt-0"
+                        className="space-y-2 py-3"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="min-w-0 flex-1 truncate text-sm font-medium">
@@ -944,9 +981,11 @@ export function BlogsBatchPublishList({
                                   }))
                                 }
                                 disabled={isPending}
-                                className={`rounded-md border bg-background px-2 py-1 text-sm ${
-                                  needsDate ? "border-amber-400" : ""
-                                }`}
+                                className={cn(
+                                  selectClass,
+                                  "h-8 w-auto dark:scheme-dark",
+                                  needsDate && "border-amber-400 dark:border-amber-500/60"
+                                )}
                               />
                             </label>
                           )}
@@ -972,7 +1011,7 @@ export function BlogsBatchPublishList({
                             disabled={isPending}
                           />
                           {blogSites.length === 0 && (
-                            <span className="text-xs text-amber-700">
+                            <span className="text-xs text-amber-700 dark:text-amber-400">
                               Kies minimaal één site.
                             </span>
                           )}
@@ -1003,12 +1042,12 @@ export function BlogsBatchPublishList({
                   })}
                 </div>
                 {missingSiteCount > 0 && (
-                  <p className="text-xs text-amber-700">
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
                     {missingSiteCount} blog(s) hebben nog geen WordPress site.
                   </p>
                 )}
                 {missingScheduleCount > 0 && (
-                  <p className="text-xs text-amber-700">
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
                     {missingScheduleCount} blog(s) hebben nog geen datum in de
                     toekomst.
                   </p>
@@ -1016,15 +1055,18 @@ export function BlogsBatchPublishList({
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
-                variant="secondary"
+                variant="outline"
+                size="sm"
                 onClick={() => setShowBatchPanel(false)}
                 disabled={isPending}
               >
                 Sluiten
               </Button>
               <Button
+                size="sm"
+                className="font-semibold"
                 onClick={publishBatch}
                 disabled={
                   isPending ||
@@ -1043,153 +1085,201 @@ export function BlogsBatchPublishList({
           </div>
         )}
 
-        {feedback.message && (
-          <div
-            className={`rounded-md border px-3 py-2 text-sm ${
-              feedback.type === "success"
-                ? "border-green-200 bg-green-50 text-green-700"
-                : "border-red-200 bg-red-50 text-red-700"
-            }`}
-          >
-            {feedback.message}
-          </div>
-        )}
-      </div>
+        {feedback.message &&
+          (feedback.type === "success" ? (
+            <p
+              role="status"
+              className="flex items-start gap-2 rounded-md border bg-card px-3 py-2 text-sm text-green-700 dark:text-green-400"
+            >
+              <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>{feedback.message}</span>
+            </p>
+          ) : (
+            <ErrorNote>{feedback.message}</ErrorNote>
+          ))}
+      </section>
 
       {view === "list" ? (
-        <div className="divide-y rounded-lg border bg-card">
-          <div className="hidden px-4 py-2 text-xs font-medium text-muted-foreground md:grid md:grid-cols-[1rem_minmax(0,1fr)_10rem_9rem_12rem_7rem] md:items-center md:gap-3">
-            <span aria-hidden />
-            <span>Titel</span>
-            <span>Klant</span>
-            <span>Aangemaakt</span>
-            <span>Geplaatst</span>
-            <span aria-hidden />
-          </div>
-          {blogs.map((blog) => {
-            const { isPlaced, placedDate, isSavingPlaced } = getPlacedState(blog)
-            const isSelected = Boolean(selectedBlogs[blog.id])
-
-            return (
-              <div
-                key={blog.id}
-                className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 transition-colors hover:bg-muted/50 md:grid md:grid-cols-[1rem_minmax(0,1fr)_10rem_9rem_12rem_7rem] ${
-                  isSelected ? "bg-muted/40" : ""
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={isSelected}
-                  onChange={(event) =>
-                    toggleBlogSelection(blog, event.target.checked)
-                  }
-                  aria-label={`Selecteer ${blog.title}`}
-                />
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Link
-                    href={`/dashboard/blogs/${blog.id}`}
-                    className="truncate text-sm font-medium hover:underline"
-                    title={blog.title}
-                  >
-                    {blog.title}
-                  </Link>
-                  {!blog.isOwner && (
-                    <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-                      Gedeeld met jou
-                    </span>
-                  )}
-                  {blog.isOwner && blog.isPublic && (
-                    <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-                      Gedeeld
-                    </span>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  {blog.customerName ? (
-                    <span
-                      className="inline-block max-w-full truncate rounded-full bg-violet-100 px-2 py-0.5 align-middle text-[11px] font-medium text-violet-800 dark:bg-violet-900/30 dark:text-violet-300"
-                      title={blog.customerName}
-                    >
-                      {blog.customerName}
-                    </span>
-                  ) : (
-                    <span className="hidden text-xs text-muted-foreground md:inline">
-                      -
-                    </span>
-                  )}
-                </div>
-                <span className="text-xs text-muted-foreground">
-                  {blog.createdDate}
-                </span>
-                <label
-                  className="inline-flex items-center gap-2 text-xs"
-                  title={
-                    blog.isOwner
-                      ? undefined
-                      : "Alleen de eigenaar kan dit aanpassen."
-                  }
-                >
-                  <input
-                    type="checkbox"
-                    checked={isPlaced}
-                    disabled={!blog.isOwner || isSavingPlaced}
-                    onChange={(event) =>
-                      togglePlaced(blog, event.target.checked)
-                    }
+        <section
+          aria-label="Blogs"
+          className="rounded-xl border bg-card px-4 py-4 sm:px-6 sm:py-5"
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[920px] table-fixed text-[13px]">
+              <colgroup>
+                {LIST_COLUMNS.map((column) => (
+                  <col
+                    key={column.label}
+                    style={column.width ? { width: column.width } : undefined}
                   />
-                  <span
-                    className={
-                      isPlaced
-                        ? "text-green-700 dark:text-green-400"
-                        : "text-muted-foreground"
-                    }
-                  >
-                    {isPlaced
-                      ? placedDate
-                        ? `Geplaatst op ${placedDate}`
-                        : "Geplaatst"
-                      : "Niet geplaatst"}
-                  </span>
-                </label>
-                <div className="ml-auto flex items-center justify-end gap-2">
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={`/dashboard/blogs/${blog.id}`}>Open</Link>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon-sm"
-                    onClick={() => copyShareLink(blog)}
-                    aria-label={
-                      copiedShareBlogId === blog.id
-                        ? "Gekopieerd"
-                        : "Kopieer deel-link"
-                    }
-                    title={
-                      copiedShareBlogId === blog.id
-                        ? "Gekopieerd"
-                        : "Kopieer deel-link"
-                    }
-                  >
-                    {copiedShareBlogId === blog.id ? <Check /> : <Link2 />}
-                  </Button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  {LIST_COLUMNS.map((column) => (
+                    <th
+                      key={column.label}
+                      scope="col"
+                      className={cn(
+                        "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md",
+                        column.align === "right" && "text-right"
+                      )}
+                    >
+                      {column.srOnly ? (
+                        <span className="sr-only">{column.label}</span>
+                      ) : (
+                        column.label
+                      )}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {blogs.map((blog) => {
+                  const { isPlaced, placedDate, isSavingPlaced } = getPlacedState(blog)
+                  const isSelected = Boolean(selectedBlogs[blog.id])
+
+                  return (
+                    <tr
+                      key={blog.id}
+                      className={cn(
+                        "border-b",
+                        isSelected && "bg-blue-50/70 dark:bg-blue-950/30"
+                      )}
+                    >
+                      <td className={td}>
+                        <input
+                          type="checkbox"
+                          className={checkboxClass}
+                          checked={isSelected}
+                          onChange={(event) =>
+                            toggleBlogSelection(blog, event.target.checked)
+                          }
+                          aria-label={`Selecteer ${blog.title}`}
+                        />
+                      </td>
+                      <td className={cn(td, "max-w-0")}>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Link
+                            href={`/dashboard/blogs/${blog.id}`}
+                            className="truncate font-medium underline-offset-2 hover:underline"
+                            title={blog.title}
+                          >
+                            {blog.title}
+                          </Link>
+                          {!blog.isOwner && (
+                            <Pill tone="blue" className="shrink-0">
+                              Gedeeld met jou
+                            </Pill>
+                          )}
+                          {blog.isOwner && blog.isPublic && (
+                            <Pill tone="blue" className="shrink-0">
+                              Gedeeld
+                            </Pill>
+                          )}
+                        </div>
+                      </td>
+                      <td className={cn(td, "max-w-0")}>
+                        {blog.customerName ? (
+                          <Pill className="max-w-full">
+                            <span className="min-w-0 truncate" title={blog.customerName}>
+                              {blog.customerName}
+                            </span>
+                          </Pill>
+                        ) : (
+                          <span className="text-muted-foreground">-</span>
+                        )}
+                      </td>
+                      <td className={cn(td, "whitespace-nowrap text-muted-foreground tabular-nums")}>
+                        {blog.createdDate}
+                      </td>
+                      <td className={td}>
+                        <label
+                          className="inline-flex items-center gap-2"
+                          title={
+                            blog.isOwner
+                              ? undefined
+                              : "Alleen de eigenaar kan dit aanpassen."
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            className={checkboxClass}
+                            checked={isPlaced}
+                            disabled={!blog.isOwner || isSavingPlaced}
+                            onChange={(event) =>
+                              togglePlaced(blog, event.target.checked)
+                            }
+                          />
+                          <span
+                            className={
+                              isPlaced
+                                ? "text-green-700 dark:text-green-400"
+                                : "text-muted-foreground"
+                            }
+                          >
+                            {isPlaced
+                              ? placedDate
+                                ? `Geplaatst op ${placedDate}`
+                                : "Geplaatst"
+                              : "Niet geplaatst"}
+                          </span>
+                        </label>
+                      </td>
+                      <td className={td}>
+                        <div className="flex items-center justify-end gap-2">
+                          <Link
+                            href={`/dashboard/blogs/${blog.id}`}
+                            className="font-semibold whitespace-nowrap text-primary underline-offset-2 hover:underline"
+                          >
+                            Bekijk →
+                          </Link>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon-sm"
+                            onClick={() => copyShareLink(blog)}
+                            aria-label={
+                              copiedShareBlogId === blog.id
+                                ? "Gekopieerd"
+                                : "Kopieer deel-link"
+                            }
+                            title={
+                              copiedShareBlogId === blog.id
+                                ? "Gekopieerd"
+                                : "Kopieer deel-link"
+                            }
+                          >
+                            {copiedShareBlogId === blog.id ? <Check /> : <Link2 />}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
       ) : (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         {blogs.map((blog) => {
           const { isPlaced, placedDate, isSavingPlaced } = getPlacedState(blog)
 
           return (
-          <article key={blog.id} className="rounded-lg border bg-card p-4 space-y-3">
+          <article
+            key={blog.id}
+            className={cn(
+              "flex flex-col gap-3 rounded-xl border bg-card p-5",
+              selectedBlogs[blog.id] && "bg-blue-50/70 dark:bg-blue-950/30"
+            )}
+          >
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-2 text-xs">
                   <input
                     type="checkbox"
+                    className={checkboxClass}
                     checked={Boolean(selectedBlogs[blog.id])}
                     onChange={(event) =>
                       toggleBlogSelection(blog, event.target.checked)
@@ -1207,6 +1297,7 @@ export function BlogsBatchPublishList({
                 >
                   <input
                     type="checkbox"
+                    className={checkboxClass}
                     checked={isPlaced}
                     disabled={!blog.isOwner || isSavingPlaced}
                     onChange={(event) =>
@@ -1218,35 +1309,29 @@ export function BlogsBatchPublishList({
               </div>
               <div className="flex flex-wrap items-center gap-1">
                 {blog.customerName && (
-                  <span className="rounded-full bg-violet-100 px-2 py-1 text-[11px] font-medium text-violet-800 dark:bg-violet-900/30 dark:text-violet-300">
-                    {blog.customerName}
-                  </span>
+                  <Pill className="max-w-full">
+                    <span className="min-w-0 truncate" title={blog.customerName}>
+                      {blog.customerName}
+                    </span>
+                  </Pill>
                 )}
                 {isPlaced && (
-                  <span className="rounded-full bg-green-100 px-2 py-1 text-[11px] font-medium text-green-800 dark:bg-green-900/30 dark:text-green-300">
+                  <Pill tone="green">
                     {placedDate ? `Geplaatst op ${placedDate}` : "Geplaatst"}
-                  </span>
+                  </Pill>
                 )}
-                {!blog.isOwner && (
-                  <span className="rounded-full bg-blue-100 px-2 py-1 text-[11px] font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-                    Gedeeld met jou
-                  </span>
-                )}
-                {blog.isOwner && blog.isPublic && (
-                  <span className="rounded-full bg-blue-100 px-2 py-1 text-[11px] font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-                    Gedeeld
-                  </span>
-                )}
+                {!blog.isOwner && <Pill tone="blue">Gedeeld met jou</Pill>}
+                {blog.isOwner && blog.isPublic && <Pill tone="blue">Gedeeld</Pill>}
               </div>
             </div>
 
             <h2 className="line-clamp-2 text-base font-semibold">{blog.title}</h2>
-            <p className="text-sm text-muted-foreground">
+            <p className="text-[13px] text-muted-foreground">
               Aangemaakt op {blog.createdDate}
             </p>
 
-            <div className="flex items-center gap-2 pt-1">
-              <Button asChild size="sm" className="min-w-0 flex-1">
+            <div className="mt-auto flex items-center gap-2 pt-1">
+              <Button asChild size="sm" className="min-w-0 flex-1 font-semibold">
                 <Link href={`/dashboard/blogs/${blog.id}`}>Open blog</Link>
               </Button>
               <Button

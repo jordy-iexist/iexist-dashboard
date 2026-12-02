@@ -1,15 +1,19 @@
+import Link from "next/link"
 import { notFound, redirect } from "next/navigation"
 import { unstable_noStore as noStore } from "next/cache"
+import { ArrowLeft } from "lucide-react"
 
 import { BlogDeleteButton } from "@/components/blogs/BlogDeleteButton"
 import { BlogEditor } from "@/components/blogs/BlogEditor"
 import { BlogImagePanel } from "@/components/blogs/BlogImagePanel"
 import { BlogPublishPanel } from "@/components/blogs/BlogPublishPanel"
-import { KlantHero } from "@/components/klanten/KlantHero"
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { Pill } from "@/components/livegang/shared"
 import {
   getBackendApiUrl,
   getBackendAuthorizationValue,
 } from "@/lib/backend-api"
+import { customerHref } from "@/lib/active-customer"
 import { type BlogDetailResponse } from "@/lib/blog-types"
 
 export const metadata = {
@@ -42,7 +46,7 @@ function DetailItem({
   return (
     <div className="min-w-0 space-y-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="break-words font-medium">{children}</dd>
+      <dd className="text-sm break-words">{children}</dd>
     </div>
   )
 }
@@ -114,72 +118,94 @@ export default async function BlogDetailPage({ params }: BlogDetailPageProps) {
   const title = rowData?.klant || "Blog"
   const words = rowData?.woorden || "-"
 
-  return (
-    <div className="mx-auto w-full max-w-5xl space-y-8">
-      <KlantHero
-        backHref="/dashboard/blogs"
-        backLabel="Terug naar alle blogs"
-        eyebrow={blog.customer_name}
-        title={title}
-      >
-        <p className="text-muted-foreground">
-          {formatCreatedAt(blog.created_at)} · {words} woorden · status:{" "}
-          {blog.status}
-        </p>
-        {(blog.published_at || blog.is_owner === false) && (
-          <div className="flex flex-wrap gap-2">
-            {blog.published_at && (
-              <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-300">
-                Gepubliceerd
-              </span>
-            )}
-            {blog.is_owner === false && (
-              <span className="inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-                Gedeeld met jou · alleen lezen
-              </span>
-            )}
-          </div>
-        )}
-        <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-          <DetailItem label="Bestand">{blog.filename}</DetailItem>
-          <DetailItem label="Onderwerp/Klant">{rowData?.klant || "-"}</DetailItem>
-          <DetailItem label="Klant">
-            {blog.customer_name || "Geen klant gekoppeld"}
-          </DetailItem>
-          <AnchorDisplay
-            label="Anker 1"
-            text={rowData?.anker_1}
-            url={rowData?.anker_1_url}
-          />
-          <AnchorDisplay
-            label="Anker 2"
-            text={rowData?.anker_2}
-            url={rowData?.anker_2_url}
-          />
-        </dl>
-        {blog.is_owner !== false && <BlogDeleteButton blogId={blog.id} />}
-      </KlantHero>
+  const isOwner = blog.is_owner !== false
+  const backHref = blog.customer_website_id
+    ? customerHref("blogs", blog.customer_website_id)
+    : "/dashboard/blogs"
+  const backLabel = blog.customer_name
+    ? `Terug naar blogs van ${blog.customer_name}`
+    : "Terug naar blogs"
 
-      <BlogEditor
-        blogId={blog.id}
-        initialContent={blog.content}
-        shareToken={blog.share_token}
-        isOwner={blog.is_owner !== false}
-        initialIsPublic={blog.is_public === true}
-        initialCustomerWebsiteId={blog.customer_website_id ?? null}
-      />
-      {blog.is_owner !== false && (
-        <>
-          <hr className="border-t-2 border-foreground/15" />
-          <div className="panel-iexist divide-y divide-foreground/10">
-            <BlogImagePanel blogId={blog.id} />
-            <BlogPublishPanel
-              blogId={blog.id}
-              customerWebsiteId={blog.customer_website_id ?? null}
-            />
+  return (
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <Link
+          href={backHref}
+          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="size-4" aria-hidden="true" />
+          {backLabel}
+        </Link>
+
+        <header className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              {blog.customer_name || "Content"}
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight break-words sm:text-3xl">
+              {title}
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              {formatCreatedAt(blog.created_at)} · {words} woorden · status:{" "}
+              {blog.status}
+            </p>
+            {(blog.published_at || blog.is_owner === false) && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {blog.published_at && <Pill tone="green">Gepubliceerd</Pill>}
+                {blog.is_owner === false && (
+                  <Pill tone="blue">Gedeeld met jou · alleen lezen</Pill>
+                )}
+              </div>
+            )}
           </div>
-        </>
-      )}
+          {isOwner && <BlogDeleteButton blogId={blog.id} />}
+        </header>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+        <div className="min-w-0">
+          <BlogEditor
+            blogId={blog.id}
+            initialContent={blog.content}
+            shareToken={blog.share_token}
+            isOwner={isOwner}
+            initialIsPublic={blog.is_public === true}
+            initialCustomerWebsiteId={blog.customer_website_id ?? null}
+          />
+        </div>
+
+        <div className="min-w-0 space-y-6">
+          <ResultCard id="blog-gegevens" title="Gegevens">
+            <dl className="grid gap-3">
+              <DetailItem label="Bestand">{blog.filename}</DetailItem>
+              <DetailItem label="Onderwerp/Klant">{rowData?.klant || "-"}</DetailItem>
+              <DetailItem label="Klant">
+                {blog.customer_name || "Geen klant gekoppeld"}
+              </DetailItem>
+              <AnchorDisplay
+                label="Anker 1"
+                text={rowData?.anker_1}
+                url={rowData?.anker_1_url}
+              />
+              <AnchorDisplay
+                label="Anker 2"
+                text={rowData?.anker_2}
+                url={rowData?.anker_2_url}
+              />
+            </dl>
+          </ResultCard>
+
+          {isOwner && (
+            <>
+              <BlogPublishPanel
+                blogId={blog.id}
+                customerWebsiteId={blog.customer_website_id ?? null}
+              />
+              <BlogImagePanel blogId={blog.id} />
+            </>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

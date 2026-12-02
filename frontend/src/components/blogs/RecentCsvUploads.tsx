@@ -3,6 +3,10 @@
 import { useEffect, useRef, useState } from "react"
 import { History, X } from "lucide-react"
 
+import { ErrorNote } from "@/components/analytics/states"
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { Pill, type Tone } from "@/components/livegang/shared"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 
 type FinalStatus = "processing" | "completed" | "completed_with_errors" | "canceled"
@@ -44,18 +48,20 @@ function statusLabel(status: FinalStatus) {
   }
 }
 
-function statusBadgeClasses(status: FinalStatus) {
+function statusTone(status: FinalStatus): Tone {
   switch (status) {
     case "processing":
-      return "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+      return "blue"
     case "completed":
-      return "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
+      return "green"
     case "completed_with_errors":
-      return "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300"
+      return "amber"
     case "canceled":
-      return "bg-muted text-muted-foreground"
+      return "muted"
   }
 }
+
+const historyIcon = <History className="size-4 text-muted-foreground" aria-hidden="true" />
 
 export function RecentCsvUploads() {
   const [uploads, setUploads] = useState<RecentUploadItem[]>([])
@@ -106,92 +112,85 @@ export function RecentCsvUploads() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const title = (
+    <span className="flex items-center gap-2">
+      {historyIcon}
+      Recente uploads
+    </span>
+  )
+
   if (isLoading) {
     return (
-      <div className="space-y-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <History className="size-5 text-brand-yellow" />
-          Recente uploads
-        </h2>
-        <div className="space-y-2">
+      <ResultCard id="recent-csv-uploads" title={title}>
+        <div className="space-y-2" aria-busy="true">
           {[...Array(3)].map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full" />
+            <Skeleton key={i} className="h-14 w-full" />
           ))}
         </div>
-      </div>
+      </ResultCard>
     )
   }
 
   return (
-    <div className="space-y-3">
-      <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <History className="size-5 text-brand-yellow" />
-          Recente uploads
-        </h2>
-
-      {error && (
-        <p className="text-sm text-destructive">{error}</p>
-      )}
+    <ResultCard id="recent-csv-uploads" title={title}>
+      {error && <ErrorNote>{error}</ErrorNote>}
 
       {uploads.length === 0 && !error && (
-        <p className="text-sm text-muted-foreground">Nog geen uploads.</p>
+        <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+          Nog geen uploads.
+        </p>
       )}
 
       {uploads.length > 0 && (
-        <div className="space-y-2">
+        <ul className="divide-y">
           {uploads.map((upload) => (
-            <div
-              key={upload.upload_id}
-              className="panel-iexist flex flex-col gap-2 p-4"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <p className="truncate text-sm font-medium">{upload.filename}</p>
+            <li key={upload.upload_id} className="space-y-2 py-3 first:pt-0 last:pb-0">
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="truncate text-sm font-medium" title={upload.filename}>
+                    {upload.filename}
+                  </p>
                   <p className="truncate text-xs text-muted-foreground">
                     {upload.template} · {formatDate(upload.created_at)}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
-                  {upload.total_jobs > 0 && (
-                    <span className="text-xs text-muted-foreground">
-                      {upload.completed}/{upload.total_jobs} blogs
-                    </span>
-                  )}
-                  <span
-                    className={`rounded-full px-2 py-1 text-[11px] font-medium ${statusBadgeClasses(upload.final_status)}`}
-                  >
-                    {statusLabel(upload.final_status)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleDismiss(upload.upload_id)}
-                    className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                    aria-label="Verbergen uit lijst"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => handleDismiss(upload.upload_id)}
+                  className="-mt-1 -mr-2 shrink-0 text-muted-foreground"
+                  aria-label="Verbergen uit lijst"
+                >
+                  <X aria-hidden="true" />
+                </Button>
               </div>
-              {upload.failed > 0 &&
-                (upload.error_messages?.length ?? 0) > 0 && (
-                  <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-300">
-                    <p className="font-medium">
-                      {upload.failed}{" "}
-                      {upload.failed === 1 ? "blog mislukt" : "blogs mislukt"}:
-                    </p>
-                    <ul className="mt-1 list-disc space-y-1 pl-4">
-                      {upload.error_messages?.map((message) => (
-                        <li key={message} className="break-words">
-                          {message}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Pill tone={statusTone(upload.final_status)}>{statusLabel(upload.final_status)}</Pill>
+                {upload.total_jobs > 0 && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {upload.completed}/{upload.total_jobs} blogs
+                  </span>
                 )}
-            </div>
+              </div>
+              {upload.failed > 0 && (upload.error_messages?.length ?? 0) > 0 && (
+                <div className="rounded-md border border-red-300 bg-card px-3 py-2 text-xs text-red-700 dark:border-red-500/60 dark:text-red-300">
+                  <p className="font-medium">
+                    {upload.failed} {upload.failed === 1 ? "blog mislukt" : "blogs mislukt"}:
+                  </p>
+                  <ul className="mt-1 list-disc space-y-1 pl-4">
+                    {upload.error_messages?.map((message) => (
+                      <li key={message} className="break-words">
+                        {message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </li>
           ))}
-        </div>
+        </ul>
       )}
-    </div>
+    </ResultCard>
   )
 }

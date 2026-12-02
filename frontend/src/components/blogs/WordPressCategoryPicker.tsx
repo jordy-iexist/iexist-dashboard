@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 
+import { checkboxClass } from "@/components/klanten/analyses/form-controls"
 import { cn } from "@/lib/utils"
 import { WordPressCategory } from "@/lib/wordpress-types"
 
@@ -137,7 +138,7 @@ export function WordPressCategoryPicker({
         </p>
       )}
       {error ? (
-        <p className="text-xs text-red-600">{error}</p>
+        <p className="text-xs text-red-700 dark:text-red-400">{error}</p>
       ) : categories === null ? (
         <p className="text-xs text-muted-foreground">Categorieën laden...</p>
       ) : ordered.length === 0 ? (
@@ -157,7 +158,7 @@ export function WordPressCategoryPicker({
                   "rounded-full border px-2.5 py-0.5 text-xs transition-colors disabled:opacity-50",
                   selected
                     ? "border-primary bg-primary text-primary-foreground"
-                    : "bg-white hover:bg-muted"
+                    : "bg-card hover:bg-muted"
                 )}
               >
                 {depth > 0 ? "↳ " : ""}
@@ -167,7 +168,7 @@ export function WordPressCategoryPicker({
           })}
         </div>
       ) : (
-        <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border px-2 py-1.5">
+        <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border bg-card px-2.5 py-2">
           {ordered.map(({ category, depth }) => (
             <label
               key={category.id}
@@ -176,6 +177,7 @@ export function WordPressCategoryPicker({
             >
               <input
                 type="checkbox"
+                className={checkboxClass}
                 checked={selectedIds.includes(category.id)}
                 onChange={(event) => toggle(category.id, event.target.checked)}
                 disabled={disabled}

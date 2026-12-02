@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation"
 import { X } from "lucide-react"
 
+import { Button } from "@/components/ui/button"
 import { BLOGS_CREATED_DATE_COOKIE } from "@/lib/blogs-date-filter"
 
 // 7 dagen, in dezelfde stijl als de sidebar-cookie.
@@ -59,17 +60,19 @@ export function CreatedDateFilter({
         value={selectedDay ?? ""}
         onChange={(event) => onChange(event.target.value)}
         aria-label="Filter op aanmaakdatum"
-        className="h-9 rounded-full border border-neutral-300 bg-white text-black shadow-xs dark:border-white/20 dark:bg-neutral-900 dark:text-white px-4 text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="h-8 rounded-full border bg-card px-3 text-sm text-foreground transition-colors outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:scheme-dark"
       />
       {selectedDay && (
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="icon-sm"
           onClick={() => onChange("")}
           aria-label="Datumfilter wissen"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-neutral-300 bg-white text-black shadow-xs dark:border-white/20 dark:bg-neutral-900 dark:text-white transition-colors hover:bg-neutral-100"
+          title="Datumfilter wissen"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <X />
+        </Button>
       )}
     </div>
   )

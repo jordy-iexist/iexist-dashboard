@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
+import { Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 
@@ -44,16 +45,21 @@ export function BlogDeleteButton({ blogId }: Props) {
   }
 
   return (
-    <div>
+    <div className="flex flex-col items-start gap-1 sm:items-end">
       <Button
         variant="destructive"
         size="sm"
         onClick={handleDelete}
         disabled={deleting}
       >
+        <Trash2 aria-hidden="true" />
         {deleting ? "Verwijderen..." : "Verwijder blog"}
       </Button>
-      {error && <p className="mt-1 text-sm text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+          {error}
+        </p>
+      )}
     </div>
   )
 }

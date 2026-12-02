@@ -3,10 +3,14 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import ReactMarkdown from "react-markdown"
-import { Copy, Check, Link2 } from "lucide-react"
+import { CheckCircle2, Copy, Check, Link2 } from "lucide-react"
 
+import { ErrorNote } from "@/components/analytics/states"
 import { Button } from "@/components/ui/button"
 import { BlogMarkdownEditor } from "@/components/blogs/BlogMarkdownEditor"
+import { checkboxClass, selectClass } from "@/components/klanten/analyses/form-controls"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
+import { cn } from "@/lib/utils"
 import { type CustomersResponse } from "@/lib/customer-types"
 
 type BlogEditorProps = {
@@ -244,9 +248,14 @@ export function BlogEditor({
   }
 
   return (
-    <section className="space-y-4">
+    <section
+      aria-labelledby="blog-inhoud-title"
+      className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card px-4 py-5 sm:px-6"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">Blog inhoud</h2>
+        <h2 id="blog-inhoud-title" className="text-base font-semibold">
+          Blog inhoud
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -276,7 +285,7 @@ export function BlogEditor({
               onChange={(event) => changeCustomer(event.target.value)}
               disabled={isSavingCustomer}
               aria-label="Klant"
-              className="h-8 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none"
+              className={cn(selectClass, "h-8 w-auto max-w-48")}
             >
               <option value="">Geen klant</option>
               {customers.map((customer) => (
@@ -288,9 +297,10 @@ export function BlogEditor({
           )}
 
           {isOwner && (
-            <label className="inline-flex items-center gap-2 rounded-md border bg-card px-3 py-1.5 text-sm">
+            <label className="inline-flex h-8 items-center gap-2 rounded-full border px-3 text-sm">
               <input
                 type="checkbox"
+                className={checkboxClass}
                 checked={isPublic}
                 onChange={toggleShareWithTeam}
                 disabled={isTogglingShare}
@@ -301,17 +311,22 @@ export function BlogEditor({
 
           {isOwner &&
             (!isEditing ? (
-              <Button onClick={startEditing}>Bewerk blog</Button>
+              <Button size="sm" className="font-semibold" onClick={startEditing}>
+                Bewerk blog
+              </Button>
             ) : (
               <>
                 <Button
-                  variant="secondary"
+                  variant="outline"
+                  size="sm"
                   onClick={cancelEditing}
                   disabled={isPending}
                 >
                   Annuleren
                 </Button>
                 <Button
+                  size="sm"
+                  className="font-semibold"
                   onClick={saveChanges}
                   disabled={isPending || !hasChanges || draft.trim().length === 0}
                 >
@@ -322,20 +337,25 @@ export function BlogEditor({
         </div>
       </div>
 
-      {feedback.message && (
-        <div
-          className={`rounded-md border px-3 py-2 text-sm ${
-            feedback.type === "success"
-              ? "border-green-200 bg-green-50 text-green-700"
-              : "border-red-200 bg-red-50 text-red-700"
-          }`}
-        >
-          {feedback.message}
-        </div>
-      )}
+      {feedback.message &&
+        (feedback.type === "success" ? (
+          <Notice
+            tone="neutral"
+            icon={
+              <CheckCircle2
+                className="size-4 shrink-0 text-green-600 dark:text-green-400"
+                aria-hidden="true"
+              />
+            }
+          >
+            {feedback.message}
+          </Notice>
+        ) : (
+          <ErrorNote>{feedback.message}</ErrorNote>
+        ))}
 
       {!isEditing ? (
-        <article ref={articleRef} className="prose prose-sm max-w-none leading-7">
+        <article ref={articleRef} className="prose prose-sm max-w-none leading-7 [overflow-wrap:anywhere] dark:prose-invert">
           <ReactMarkdown>{content}</ReactMarkdown>
         </article>
       ) : (

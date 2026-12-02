@@ -3,7 +3,9 @@
 import { useMemo, useState } from "react"
 import { ChevronDown } from "lucide-react"
 
+import { checkboxClass } from "@/components/klanten/analyses/form-controls"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { WordPressSite } from "@/lib/wordpress-types"
 
@@ -43,6 +45,7 @@ export function WordPressSiteMultiSelect({
         <Button
           type="button"
           variant="outline"
+          size="sm"
           disabled={disabled}
           className="max-w-full justify-between"
         >
@@ -52,12 +55,13 @@ export function WordPressSiteMultiSelect({
       </PopoverTrigger>
       <PopoverContent>
         {sites.length > SEARCH_THRESHOLD && (
-          <input
+          <Input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Zoek site..."
-            className="mb-2 w-full rounded-md border bg-background px-2 py-1 text-sm"
+            aria-label="Zoek site"
+            className="mb-2 h-8"
           />
         )}
         <div className="max-h-64 space-y-0.5 overflow-y-auto">
@@ -67,10 +71,11 @@ export function WordPressSiteMultiSelect({
             filteredSites.map((site) => (
               <label
                 key={site.id}
-                className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted"
               >
                 <input
                   type="checkbox"
+                  className={checkboxClass}
                   checked={selectedIds.includes(site.id)}
                   onChange={(event) => onToggle(site.id, event.target.checked)}
                   disabled={disabled}

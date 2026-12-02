@@ -5,6 +5,7 @@ import { FileSpreadsheet, PencilLine } from "lucide-react"
 
 import { CsvUpload } from "@/components/CsvUpload"
 import { ManualBlogEntry } from "@/components/ManualBlogEntry"
+import { cn } from "@/lib/utils"
 
 type Tab = "csv" | "manual"
 
@@ -18,23 +19,26 @@ export function BlogUploadTabs() {
   const [refreshKey, setRefreshKey] = useState(0)
 
   return (
-    <div className="space-y-6">
-      <div className="flex w-fit gap-1 rounded-full border bg-card p-1">
-        {TABS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setActiveTab(id)}
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
-              activeTab === id
-                ? "bg-black text-white shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Icon className="size-4" />
-            {label}
-          </button>
-        ))}
+    <div className="space-y-4">
+      <div role="group" aria-label="Manier van aanmaken" className="inline-flex max-w-full items-center gap-0.5 rounded-full border bg-card p-0.5">
+        {TABS.map(({ id, label, icon: Icon }) => {
+          const active = activeTab === id
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              aria-pressed={active}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+                active ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              )}
+            >
+              <Icon className="size-4" aria-hidden="true" />
+              {label}
+            </button>
+          )
+        })}
       </div>
 
       {activeTab === "csv" ? (

@@ -589,7 +589,7 @@ export function AppSidebar({
           icon: FileText,
           children: [
             {
-              title: "Alle blogs",
+              title: "Overzicht",
               url: BLOGS_URL,
               href: hrefFor("blogs", BLOGS_URL),
               icon: List,

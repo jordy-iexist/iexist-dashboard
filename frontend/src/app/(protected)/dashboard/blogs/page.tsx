@@ -1,14 +1,14 @@
 import Link from "next/link"
 import { redirect } from "next/navigation"
 import { unstable_noStore as noStore } from "next/cache"
-import { Upload } from "lucide-react"
+import { FileText, Upload } from "lucide-react"
 
+import { ErrorNote } from "@/components/analytics/states"
 import {
   BlogsBatchPublishList,
   type BlogListItem,
 } from "@/components/blogs/BlogsBatchPublishList"
 import { CreatedDateFilter } from "@/components/blogs/CreatedDateFilter"
-import { KlantHero } from "@/components/klanten/KlantHero"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { readActiveCustomerCookie } from "@/lib/active-customer.server"
 import { fetchCustomerList } from "@/lib/customer-api"
@@ -25,9 +25,10 @@ import {
 import { type CreatedDateParams } from "@/lib/blogs-date-filter"
 import { readCreatedDateCookie } from "@/lib/blogs-date-filter.server"
 import { readBlogsViewCookie } from "@/lib/blogs-view.server"
+import { cn } from "@/lib/utils"
 
 export const metadata = {
-  title: "Alle Blogs",
+  title: "Blogs",
 }
 
 const PAGE_SIZE = 12
@@ -250,17 +251,30 @@ export default async function BlogsPage({ searchParams }: BlogsPageProps) {
     redirect("/login")
   }
 
-  // Zonder klant in het adres: door naar de lijst van de laatst gekozen klant
-  // (als die nog bestaat). "none" (blogs zonder klant) blijft staan.
-  if (!customerFilter) {
-    const activeCustomerId = await readActiveCustomerCookie()
-    if (activeCustomerId) {
-      const customers = await fetchCustomerList()
-      if (customers.some((customer) => customer.id === activeCustomerId)) {
-        redirect(buildPageHref(page, scope, activeCustomerId, createdDateFromUrl))
-      }
+  // Blogs zijn altijd per klant; een weergave met alle blogs bestaat niet.
+  // Zonder (bestaande) klant in het adres: door naar de laatst gekozen klant,
+  // en anders naar de klantenlijst om een klant te kiezen.
+  // "none" (blogs waarvan de klant bij de upload niet herkend is) blijft staan;
+  // dat vangnet is alleen bereikbaar via de link onder de klantenlijst.
+  const customers = await fetchCustomerList()
+  const activeCustomer =
+    customerFilter && customerFilter !== "none"
+      ? customers.find((customer) => customer.id === customerFilter) ?? null
+      : null
+  if (customerFilter !== "none" && !activeCustomer) {
+    const rememberedCustomerId = await readActiveCustomerCookie()
+    if (
+      rememberedCustomerId &&
+      rememberedCustomerId !== customerFilter &&
+      customers.some((customer) => customer.id === rememberedCustomerId)
+    ) {
+      redirect(
+        buildPageHref(page, scope, rememberedCustomerId, createdDateFromUrl)
+      )
     }
+    redirect("/dashboard/klanten")
   }
+  const customerName = activeCustomer?.name ?? null
 
   let blogs: BlogListItem[] = []
   let totalBlogs = 0
@@ -313,69 +327,115 @@ export default async function BlogsPage({ searchParams }: BlogsPageProps) {
   const hasNextPage = page < totalPages
 
   return (
-    <div className="space-y-8">
-      <KlantHero backHref={null} eyebrow="Content" title="Alle blogs">
-        <p className="max-w-xl text-muted-foreground">
-          Bekijk alle gegenereerde blogs vanuit de backend
-        </p>
-        <Button asChild>
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 space-y-1">
+          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Content
+          </p>
+          <h1 className="text-2xl font-bold tracking-tight break-words sm:text-3xl">
+            {customerName ? `Blogs van ${customerName}` : "Blogs zonder klant"}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {totalBlogs} blog{totalBlogs === 1 ? "" : "s"} · pagina {page} van{" "}
+            {totalPages}
+          </p>
+          <p className="max-w-xl text-[13px] text-muted-foreground">
+            {customerName
+              ? `Alle blogs die voor ${customerName} zijn gemaakt`
+              : "Blogs waarvan de klant bij het uploaden niet herkend is. Koppel ze in de blog aan een klant."}
+          </p>
+        </div>
+        <Button asChild size="sm" className="font-semibold">
           <Link href="/dashboard/blogs/upload">
             <Upload />
             Blogs aanmaken
           </Link>
         </Button>
-      </KlantHero>
+      </header>
 
       <div className="flex flex-wrap items-center gap-2">
-        {SCOPE_OPTIONS.map((option) => (
-          <Link
-            key={option.value}
-            href={buildPageHref(1, option.value, customerFilter, createdDate)}
-            className={buttonVariants({
-              variant: "outline",
-              size: "sm",
-              className:
-                scope === option.value
-                  ? "border-brand-blue font-semibold dark:border-white"
-                  : "text-muted-foreground",
-            })}
-          >
-            {option.label}
-          </Link>
-        ))}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <nav
+          aria-label="Welke blogs"
+          className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border bg-card p-0.5"
+        >
+          {SCOPE_OPTIONS.map((option) => {
+            const active = scope === option.value
+            return (
+              <Link
+                key={option.value}
+                href={buildPageHref(1, option.value, customerFilter, createdDate)}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "inline-flex h-8 items-center rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+                  active
+                    ? "bg-foreground text-background"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
+              >
+                {option.label}
+              </Link>
+            )
+          })}
+        </nav>
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          {customerFilter === "none" && (
+            <span className="inline-flex h-8 items-center rounded-full border bg-card px-3 text-sm text-muted-foreground">
+              Zonder klant
+            </span>
+          )}
           <CreatedDateFilter
             selectedDay={createdDate.createdOn}
             scope={scope}
             customerWebsiteId={customerFilter}
             basePath="/dashboard/blogs"
           />
-          {customerFilter === "none" && (
-            <span className="inline-flex h-9 items-center rounded-full border border-neutral-300 px-4 text-sm text-muted-foreground dark:border-white/20">
-              Zonder klant
-            </span>
-          )}
         </div>
       </div>
 
-      {errorMessage && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-          {errorMessage}
-        </div>
-      )}
+      {errorMessage && <ErrorNote>{errorMessage}</ErrorNote>}
 
       {!errorMessage && blogs.length === 0 && (
-        <div className="rounded-lg border bg-card p-8 text-center">
-          <p className="text-muted-foreground">
-            Nog geen blogs beschikbaar. Upload een CSV bestand om te starten.
-          </p>
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed bg-card px-6 py-10 text-center">
+          <div className="flex size-10 items-center justify-center rounded-full bg-muted">
+            <FileText className="size-5 text-muted-foreground" aria-hidden="true" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-base font-semibold">
+              {customerName ? "Nog geen blogs" : "Geen blogs zonder klant"}
+            </p>
+            <p className="max-w-xl text-[13px] text-muted-foreground">
+              {customerName
+                ? `Nog geen blogs voor ${customerName}. Upload een CSV bestand om te starten.`
+                : "Er zijn geen blogs zonder klant."}
+            </p>
+          </div>
+          <Button asChild className="font-semibold">
+            <Link href="/dashboard/blogs/upload">
+              <Upload />
+              Blogs aanmaken
+            </Link>
+          </Button>
         </div>
       )}
 
       {!errorMessage && blogs.length > 0 && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <p className="text-sm text-muted-foreground">
+          <BlogsBatchPublishList
+            key={`${scope}|${customerFilter ?? ""}|${createdDate.createdOn ?? ""}`}
+            blogs={blogs}
+            totalBlogs={totalBlogs}
+            initialView={initialView}
+            filters={{
+              scope,
+              customerWebsiteId: customerFilter,
+              createdFrom: createdDate.createdFrom,
+              createdTo: createdDate.createdTo,
+            }}
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] text-muted-foreground tabular-nums">
               Pagina {page} van {totalPages} · {totalBlogs} blog
               {totalBlogs === 1 ? "" : "s"}
             </p>
@@ -392,19 +452,6 @@ export default async function BlogsPage({ searchParams }: BlogsPageProps) {
               />
             </div>
           </div>
-
-          <BlogsBatchPublishList
-            key={`${scope}|${customerFilter ?? ""}|${createdDate.createdOn ?? ""}`}
-            blogs={blogs}
-            totalBlogs={totalBlogs}
-            initialView={initialView}
-            filters={{
-              scope,
-              customerWebsiteId: customerFilter,
-              createdFrom: createdDate.createdFrom,
-              createdTo: createdDate.createdTo,
-            }}
-          />
         </div>
       )}
     </div>
