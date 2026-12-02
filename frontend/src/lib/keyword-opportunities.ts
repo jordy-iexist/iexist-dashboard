@@ -141,8 +141,10 @@ export type KeywordOpportunitiesOverview = {
   has_profile_services: boolean
   /** Of er een voltooide content gap is. */
   gap_available: boolean
-  /** De content gap is nieuwer dan deze run. */
+  /** De content gap (of de selectie/het AI-filter daarin) is nieuwer dan deze run. */
   stale: boolean
+  /** De selectie of het AI-filter in de content gap is gewijzigd na deze run (voor de meldingstekst). */
+  gap_selection_changed: boolean
   brief_estimate: BriefEstimate | null
   /** Maximum aantal zoekwoorden in één concurrentieanalyse. */
   max_brief_keywords: number

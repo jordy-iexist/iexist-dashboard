@@ -19,6 +19,7 @@ from app.features.launch_checklist.worker.sitemap_monitor import (
     run_sitemap_monitor_dispatch_task,
     run_sitemap_monitor_task,
 )
+from app.features.keywords.worker.clusters import run_keyword_clusters_task
 from app.features.keywords.worker.gap import run_content_gap_task
 from app.features.keywords.worker.keyword_detail import run_keyword_detail_task
 from app.features.keywords.worker.opportunities import run_keyword_opportunities_task
@@ -51,6 +52,7 @@ __all__ = [
     "run_content_scan_task",
     "run_geo_scan_task",
     "run_golive_scan_task",
+    "run_keyword_clusters_task",
     "run_keyword_detail_task",
     "run_keyword_opportunities_task",
     "run_keyword_research_task",

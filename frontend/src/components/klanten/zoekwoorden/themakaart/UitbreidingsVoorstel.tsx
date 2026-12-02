@@ -1,7 +1,11 @@
+import Link from "next/link"
+import { Network } from "lucide-react"
+
 import { ResultCard } from "@/components/klanten/analyses/result-parts"
 import { formatCount } from "@/components/klanten/zoekwoorden/CompetitorKpis"
 import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
+import { clustersHref } from "@/lib/keyword-clusters"
 import type { ExpansionItem } from "@/lib/keyword-theme-map"
 import { cn } from "@/lib/utils"
 
@@ -84,7 +88,15 @@ function SoonButton({ children, primary }: { children: React.ReactNode; primary?
 }
 
 /** Voorstel welke thema's de klant als eerste uitbreidt, met de score en "Waarom niet alles?". */
-export function UitbreidingsVoorstel({ items, note }: { items: ExpansionItem[]; note: string | null }) {
+export function UitbreidingsVoorstel({
+  items,
+  note,
+  customerId,
+}: {
+  items: ExpansionItem[]
+  note: string | null
+  customerId: string
+}) {
   return (
     <ResultCard
       id="uitbreidingsvoorstel"
@@ -165,7 +177,12 @@ export function UitbreidingsVoorstel({ items, note }: { items: ExpansionItem[]; 
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <SoonButton>Naar Clusters</SoonButton>
+        <Button asChild variant="outline" className="font-semibold">
+          <Link href={clustersHref(customerId)}>
+            <Network aria-hidden="true" />
+            Naar Clusters
+          </Link>
+        </Button>
         <SoonButton primary>Voorleggen via akkoordlijst</SoonButton>
         <Pill>Binnenkort</Pill>
       </div>

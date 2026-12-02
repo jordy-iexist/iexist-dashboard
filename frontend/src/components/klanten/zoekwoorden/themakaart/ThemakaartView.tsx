@@ -408,7 +408,11 @@ export function ThemakaartView({ customerId, customerName, domain }: ThemakaartV
               <ThemaDetailTable details={snapshot.details} customerName={customerName} />
               <div className="grid items-start gap-6 lg:grid-cols-2">
                 <AangrenzendeThemas pairs={snapshot.adjacent} />
-                <UitbreidingsVoorstel items={snapshot.expansion} note={snapshot.expansion_note} />
+                <UitbreidingsVoorstel
+                  items={snapshot.expansion}
+                  note={snapshot.expansion_note}
+                  customerId={customerId}
+                />
               </div>
             </>
           )}

@@ -1345,7 +1345,7 @@ class CustomerKeywordGap(Base):
         ForeignKey("customer_websites.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    # idle | pending | collecting | enriching | completed | failed
+    # idle | pending | collecting | filtering | enriching | completed | failed
     status: Mapped[str] = mapped_column(
         Text, nullable=False, default="idle", server_default=text("'idle'")
     )
@@ -1353,6 +1353,17 @@ class CustomerKeywordGap(Base):
     target: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     country: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Keuzes van de specialist; een run laat ze staan. `overrides`: {"<keyword_key>": true} =
+    # door Claude uitgesloten maar weer meegeteld. `selection`: lijst met keyword-keys voor
+    # Zoekwoordkansen (None = geen selectie). `choices_updated_at`: laatste wijziging van een
+    # van beide (Zoekwoordkansen ziet daaraan dat opnieuw berekenen zin heeft).
+    overrides: Mapped[Any] = mapped_column(JSON, nullable=True)
+    selection: Mapped[Any] = mapped_column(JSON, nullable=True)
+    choices_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Claude-verbruik van de laatste geslaagde run (`AiUsage`).
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Verbruikte Ahrefs-units van de laatste geslaagde run.
     ahrefs_units: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
@@ -1465,6 +1476,54 @@ class CustomerKeywordThemeMap(Base):
     source_scan_completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Start van de laatste run en einde van de laatste geslaagde run.
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker: wordt bij elke statuswissel bijgewerkt.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordClusters(Base):
+    """Zoekwoordclusters en kannibalisatie per klant (scherm Clusters).
+
+    Eén rij per klant, geen geschiedenis: herberekenen vervangt `data` pas als de nieuwe run
+    klaar is (blijft staan als een run faalt). `data` is de ruwe run-uitkomst van
+    `features/keywords/services/cluster_compute.build_raw`. `resolved` en `tasks` zijn keuzes van
+    de specialist en worden door een nieuwe run NIET overschreven.
+    """
+
+    __tablename__ = "customer_keyword_clusters"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # pending | running | completed | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="pending", server_default=text("'pending'")
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Verbruikte Ahrefs-units en Claude-verbruik (`AiUsage`) van de laatste geslaagde run.
+    ahrefs_units: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Lijst met issue-sleutels die als opgelost zijn gemarkeerd.
+    resolved: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # {"<issue_key>": "<work_item_id>"}: taken die via 'Maak taak' op de Werkvoorraad staan.
+    tasks: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Start van de laatste run en einde van de laatste geslaagde run.
     started_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True

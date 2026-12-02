@@ -1,19 +1,27 @@
 """Celery-taak: de content gap van één klant ophalen (Zoekwoorden › Content gap).
 
-Statussen op `customer_keyword_gaps`: pending → collecting → enriching → completed, of failed
-met een melding. Elke statuswissel werkt `updated_at` bij (het levensteken voor het herstel van
-vastgelopen runs in de router). Bij een fout blijft `data` van de vorige geslaagde run staan:
-het resultaat wordt pas aan het eind in één UPDATE geschreven. Geen AI in deze stap.
+Statussen op `customer_keyword_gaps`: pending → collecting → filtering → enriching → completed,
+of failed met een melding. Elke statuswissel werkt `updated_at` bij (het levensteken voor het
+herstel van vastgelopen runs in de router). Bij een fout blijft `data` van de vorige geslaagde
+run staan: het resultaat wordt pas aan het eind in één UPDATE geschreven. De keuzes van de
+specialist (`overrides`, `selection`, `choices_updated_at`) blijven altijd ongemoeid.
 
 1. Atomair claimen (`pending` → `collecting`, `started_at`); een tweede aflevering doet niets.
 2. Lijsten: de top 10-zoekwoorden van klant en de vijf uit de concurrentenscan
    (`gap_collect.collect_lists`; wat in `raw.top10` staat kost niets).
 3. Kandidaten: in minstens twee lijsten van de vijf en niet in die van de klant
    (`gap_compute.candidates`).
-4. Afkappen op K = resterend budget // `UNITS_PER_GAP_KEYWORD`.
-5. Posities navragen bij de vijf (top 10) en bij de klant (zonder grens).
-6. `enriching`: volume, KD en intentie (`gap_collect.collect_facts`).
-7. Eindlijst berekenen (`gap_compute.build_snapshot`) en alles in één keer wegschrijven.
+4. `filtering`: Claude beoordeelt de eerste `GAP_AI_MAX_KEYWORDS` kandidaten en deelt de
+   relevante in onderwerpen in (`gap_ai.filter_and_group`). Teruggezette zoekwoorden
+   (`overrides`) tellen altijd als relevant; kandidaten na de 600 zijn niet beoordeeld en komen
+   achter de relevante (`gap_compute.relevant_order`). Zonder Claude of bij een Claude-fout: een
+   waarschuwing, alles relevant en geen onderwerpen (`ai_applied` False).
+5. Afkappen op K = resterend budget // `UNITS_PER_GAP_KEYWORD`, over de relevante kandidaten.
+6. Posities navragen bij de vijf (top 10) en bij de klant (zonder grens); met het AI-filter al
+   onder `enriching`.
+7. `enriching`: volume, KD en intentie (`gap_collect.collect_facts`).
+8. Eindlijst berekenen (`gap_compute.build_snapshot`) en alles in één keer wegschrijven, met het
+   Claude-verbruik in `ai_usage`.
 
 Een overgeslagen stap (plafond bereikt of een Ahrefs-fout) komt als waarschuwing op het
 scherm. Geen sleutels of klantgegevens in logregels en foutmeldingen.
@@ -31,14 +39,27 @@ from app.core.config import settings
 from app.db.models import CustomerCompetitorOverview, CustomerKeywordGap as Row, CustomerWebsite
 from app.db.session import SessionLocal
 from app.features.competitor_analysis.mappers import _model
-from app.features.keywords.gap_mappers import blocked_of, scan_top5
-from app.features.keywords.gap_schemas import ACTIVE_GAP_STATUSES, MIN_COMPETITORS, TOP10, PositionCheck
+from app.features.competitor_analysis.schemas import AiUsage
+from app.features.competitor_analysis.services.insights import add_usage
+from app.features.customers.profile import CustomerProfile, parse_profile
+from app.features.keywords.gap_mappers import blocked_of, overrides_of, scan_top5
+from app.features.keywords.gap_schemas import (
+    ACTIVE_GAP_STATUSES,
+    GAP_AI_MAX_KEYWORDS,
+    MIN_COMPETITORS,
+    TOP10,
+    GapCandidate,
+    GapGrouping,
+    PositionCheck,
+)
 from app.features.keywords.mappers import customer_domain
 from app.features.keywords.schemas import COUNTRY, Raw
-from app.features.keywords.services import gap_collect, gap_compute
+from app.features.keywords.services import gap_ai, gap_collect, gap_compute
 from app.features.keywords.services.collect import UnitBudget
 from app.features.keywords.worker.refresh import skipped_warning
 from app.services.ahrefs import AhrefsServiceError
+from app.services.anthropic import client as claude
+from app.services.anthropic.client import AnthropicServiceError
 from app.worker.celery_app import celery_app
 
 logger = get_task_logger(__name__)
@@ -49,6 +70,13 @@ AHREFS_FAILED_MESSAGE = "Ahrefs gaf een fout bij het ophalen van de content gap:
 TOO_FEW_LISTS_MESSAGE = (f"Van minder dan {MIN_COMPETITORS} concurrenten konden de zoekwoorden worden opgehaald; "
                          "er is geen content gap te bepalen. Probeer het later opnieuw.")
 NO_ROOM_WARNING = "Unit-plafond bereikt: er was geen budget meer om zoekwoorden uit te werken."
+AI_SKIPPED_WARNING = ("AI-filter overgeslagen: {detail}. Alle zoekwoorden tellen als relevant en zijn niet in "
+                      "onderwerpen ingedeeld.")
+AI_NOT_CONFIGURED = "Claude is niet ingesteld"
+AI_ERROR = "Claude gaf een fout ({detail})"
+AI_EMPTY = "Claude gaf geen bruikbare beoordeling"
+AI_UNJUDGED_WARNING = ("Claude heeft alleen de eerste {limit} van de {total} zoekwoorden beoordeeld; de rest telt "
+                       "als relevant en staat onder Overig.")
 
 
 class _Failed(Exception):
@@ -98,6 +126,12 @@ class _Context:
     competitors: list[str]
     raw: Raw
     source_completed_at: datetime | None
+    profile: CustomerProfile
+    overrides: set[str]
+
+    @property
+    def services(self) -> list[str]:
+        return [service.name for service in self.profile.services if service.name]
 
 
 def _load(customer_id: str) -> _Context:
@@ -116,10 +150,44 @@ def _load(customer_id: str) -> _Context:
             competitors=scan_top5(scan, domain) or [],
             raw=_model(Raw, scan.raw) or Raw(),
             source_completed_at=scan.completed_at,
+            profile=parse_profile(customer.profile),
+            overrides=overrides_of(row),
         )
 
 
 # --- de taak -------------------------------------------------------------------------------
+
+
+def _filter(customer_id: str, ctx: _Context, items: list[GapCandidate],
+            warnings: list[str]) -> tuple[list[GapCandidate], GapGrouping | None, AiUsage]:
+    """Stap 4: de relevante kandidaten in budgetvolgorde, de indeling van Claude (None = niet
+    toegepast) en het verbruik. Waarschuwingen komen in `warnings`."""
+    usage = AiUsage()
+    if not items:
+        return [], None, usage
+    if not claude.is_configured():
+        warnings.append(AI_SKIPPED_WARNING.format(detail=AI_NOT_CONFIGURED))
+        return list(items), None, usage
+    _update(customer_id, status="filtering")
+    judged_items = items[:GAP_AI_MAX_KEYWORDS]
+    try:
+        grouping, call_usage, model = gap_ai.filter_and_group(
+            judged_items, services=ctx.services, company_type=ctx.profile.company_type,
+            service_area=ctx.profile.service_area,
+        )
+    except AnthropicServiceError as exc:
+        logger.warning("Content gap %s: Claude-fout bij het AI-filter (%s)", customer_id, exc.code)
+        warnings.append(AI_SKIPPED_WARNING.format(detail=AI_ERROR.format(detail=exc.message)))
+        return list(items), None, usage
+    usage = add_usage(usage, call_usage, model)
+    if not grouping.assignment and not grouping.exclusions:
+        logger.warning("Content gap %s: Claude gaf geen bruikbare beoordeling", customer_id)
+        warnings.append(AI_SKIPPED_WARNING.format(detail=AI_EMPTY))
+        return list(items), None, usage
+    if len(items) > len(judged_items):
+        warnings.append(AI_UNJUDGED_WARNING.format(limit=len(judged_items), total=len(items)))
+    judged = {item.key: item.key not in grouping.exclusions for item in judged_items}
+    return gap_compute.relevant_order(items, judged, ctx.overrides), grouping, usage
 
 
 def _run(customer_id: str) -> None:
@@ -132,16 +200,23 @@ def _run(customer_id: str) -> None:
     if sum(1 for domain in ctx.competitors if domain in lists) < MIN_COMPETITORS:
         raise _Failed(TOO_FEW_LISTS_MESSAGE)
 
-    # 3 + 4. Kandidaten, afgekapt op wat het resterende budget kan uitwerken.
+    # 3. Kandidaten.
     items = gap_compute.candidates(lists, customer_domain=ctx.domain, competitors=ctx.competitors)
-    limit = gap_compute.max_keywords(budget.cap - budget.spent)
-    worked = [item.keyword for item in items[:limit]]
+
+    # 4. AI-filter en onderwerpen.
     extra: list[str] = []
-    if items and not worked:
+    relevant, grouping, usage = _filter(customer_id, ctx, items, extra)
+
+    # 5. Afkappen op wat het resterende budget kan uitwerken, over de relevante kandidaten.
+    limit = gap_compute.max_keywords(budget.cap - budget.spent)
+    worked = [item.keyword for item in relevant[:limit]]
+    if relevant and not worked:
         extra.append(NO_ROOM_WARNING)
 
-    # 5. Posities: de vijf binnen de top 10, de klant zonder grens.
+    # 6. Posities: de vijf binnen de top 10, de klant zonder grens.
     checks: dict[str, PositionCheck] = {}
+    if worked and grouping is not None:
+        _update(customer_id, status="enriching")
     if worked:
         for domain in ctx.competitors:
             checks[domain] = gap_collect.collect_positions(domain, worked, country=COUNTRY, max_position=TOP10,
@@ -149,22 +224,22 @@ def _run(customer_id: str) -> None:
         checks[ctx.domain] = gap_collect.collect_positions(ctx.domain, worked, country=COUNTRY, max_position=None,
                                                            budget=budget)
 
-    # 6. Volume, KD en intentie voor wat na de klantcontrole overblijft (klant in de top 10 vervalt).
+    # 7. Volume, KD en intentie voor wat na de klantcontrole overblijft (klant in de top 10 vervalt).
     facts = {}
     own = checks[ctx.domain].positions if worked else {}
-    remaining = [item.keyword for item in items[:limit] if own.get(item.key, TOP10 + 1) > TOP10]
+    remaining = [item.keyword for item in relevant[:limit] if own.get(item.key, TOP10 + 1) > TOP10]
     if remaining:
         _update(customer_id, status="enriching")
         facts = gap_collect.collect_facts(remaining, country=COUNTRY, budget=budget)
 
-    # 7. Eindlijst en alles in één keer wegschrijven.
+    # 8. Eindlijst en alles in één keer wegschrijven; de keuzes van de specialist blijven staan.
     warnings = [skipped_warning(step) for step in budget.skipped] + extra
     snapshot = gap_compute.build_snapshot(items, limit=limit, customer_domain=ctx.domain,
                                           competitors=ctx.competitors, checks=checks, facts=facts,
-                                          warnings=warnings)
+                                          warnings=warnings, relevant=relevant, grouping=grouping)
     _update(customer_id, status="completed", data=snapshot.model_dump(mode="json"), target=ctx.domain,
-            country=COUNTRY, ahrefs_units=int(budget.spent), source_completed_at=ctx.source_completed_at,
-            completed_at=_now(), error_message=None)
+            country=COUNTRY, ahrefs_units=int(budget.spent), ai_usage=usage.model_dump(mode="json"),
+            source_completed_at=ctx.source_completed_at, completed_at=_now(), error_message=None)
 
 
 @celery_app.task(

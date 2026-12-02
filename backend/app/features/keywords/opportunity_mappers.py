@@ -16,7 +16,8 @@ from app.db.models import CustomerKeywordGap, CustomerKeywordOpportunities, Cust
 from app.features.competitor_analysis.mappers import _choice, _model
 from app.features.competitor_analysis.schemas import ALL_MODULES
 from app.features.competitor_analysis.services import estimate
-from app.features.keywords.gap_mappers import gap_snapshot_of
+from app.features.keywords.gap_mappers import gap_snapshot_of, opportunity_keywords
+from app.features.keywords.gap_schemas import GapKeyword
 from app.features.keywords.mappers import BLOCKED_MESSAGES as SCAN_BLOCKED_MESSAGES
 from app.features.keywords.mappers import customer_domain, service_names
 from app.features.keywords.opportunity_schemas import (
@@ -77,19 +78,45 @@ def usable_gap(gap: CustomerKeywordGap | None, domain: str):
     return snapshot
 
 
+def gap_keywords_of(gap: CustomerKeywordGap | None, domain: str) -> list[GapKeyword] | None:
+    """De gap-zoekwoorden voor de kansen, na het AI-filter en de keuzes van de specialist: de
+    selectie als die er is, anders alle relevante (ook de weer meegetelde), nooit de
+    uitgesloten. None = geen bruikbare content gap."""
+    snapshot = usable_gap(gap, domain)
+    if snapshot is None:
+        return None
+    return list(opportunity_keywords(gap, snapshot))
+
+
+def gap_selection_changed(
+    row: CustomerKeywordOpportunities | None,
+    snapshot: OpportunitySnapshot | None,
+    gap: CustomerKeywordGap | None,
+    domain: str,
+) -> bool:
+    """De selectie of de teruggezette zoekwoorden van de content gap zijn na deze run gewijzigd."""
+    if row is None or snapshot is None or usable_gap(gap, domain) is None:
+        return False
+    changed, completed = as_utc(gap.choices_updated_at), as_utc(row.completed_at)
+    return changed is not None and completed is not None and changed > completed
+
+
 def is_stale(
     row: CustomerKeywordOpportunities | None,
     snapshot: OpportunitySnapshot | None,
     gap: CustomerKeywordGap | None,
     domain: str,
 ) -> bool:
-    """De content gap is na deze run (opnieuw) voltooid, of het klantdomein is gewijzigd."""
+    """De content gap is na deze run (opnieuw) voltooid of de keuzes erin zijn gewijzigd, of het
+    klantdomein is gewijzigd."""
     if row is None or snapshot is None:
         return False
     if snapshot.customer_domain != domain:
         return True
     if usable_gap(gap, domain) is None:
         return False
+    if gap_selection_changed(row, snapshot, gap, domain):
+        return True
     gap_completed = as_utc(gap.completed_at)
     source = as_utc(row.source_gap_completed_at)
     return gap_completed is not None and (source is None or gap_completed > source)
@@ -179,6 +206,7 @@ def to_overview(
         started_at=as_utc(row.started_at) if row is not None else None,
         completed_at=as_utc(row.completed_at) if row is not None else None,
         stale=is_stale(row, snapshot, gap, domain),
+        gap_selection_changed=gap_selection_changed(row, snapshot, gap, domain),
     )
     if snapshot is None:
         return KeywordOpportunitiesOverview(**base, gap_available=usable_gap(gap, domain) is not None,

@@ -364,7 +364,7 @@ export function KansenView({ customerId, customerName, domain }: KansenViewProps
             failing ||
             (hasResult && blocked) ||
             overview.status === "failed" ||
-            (hasResult && overview.stale && !active) ||
+            (hasResult && (overview.stale || overview.gap_selection_changed) && !active) ||
             !overview.gap_available ||
             (hasResult && !overview.has_profile_services) ||
             overview.warnings.length > 0 ||
@@ -419,10 +419,11 @@ export function KansenView({ customerId, customerName, domain }: KansenViewProps
                   )}
                 </Notice>
               )}
-              {hasResult && overview.stale && !active && (
+              {hasResult && (overview.stale || overview.gap_selection_changed) && !active && (
                 <Notice tone="amber" action={restartButton("Opnieuw berekenen")}>
-                  De content gap is vernieuwd sinds deze kansen zijn berekend. Bereken ze opnieuw om de nieuwe
-                  gap-zoekwoorden mee te nemen.
+                  {overview.gap_selection_changed
+                    ? "De selectie of het AI-filter in de content gap is gewijzigd. Bereken de kansen opnieuw om die mee te nemen."
+                    : "De content gap is vernieuwd sinds deze kansen zijn berekend. Bereken ze opnieuw om de nieuwe gap-zoekwoorden mee te nemen."}
                 </Notice>
               )}
               {!overview.gap_available && (

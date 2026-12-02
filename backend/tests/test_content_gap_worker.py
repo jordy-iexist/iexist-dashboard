@@ -100,6 +100,8 @@ class _Base(unittest.TestCase):
         self._patch(worker, "settings", SimpleNamespace(ahrefs_content_gap_max_units=self.max_units))
         self._patch(gap_collect, "settings", SimpleNamespace(ahrefs_competitors_keywords_per_domain=150))
         self._patch(gap_mappers.ahrefs, "is_configured", Mock(return_value=True))
+        # Zonder Claude (het AI-filter wordt overgeslagen); met Claude: tests/test_content_gap_ai.py.
+        self._patch(worker.claude, "is_configured", Mock(return_value=False))
         self.statuses: list[str] = []
         self.top10 = self._patch(gap_collect.ahrefs, "top10_keywords", Mock(side_effect=self._seen(fake_top10)))
         self.overview = self._patch(gap_collect.ahrefs, "keywords_overview",
@@ -162,7 +164,8 @@ class RunTest(_Base):
         self.assertEqual((dakgoot.volume, dakgoot.kd, dakgoot.intents, dakgoot.competitors_count, dakgoot.own_position),
                          (900, 20, ["commercial", "local"], 3, 14))
         self.assertEqual(dakgoot.positions, {"a.nl": 5, "b.nl": 7, "c.nl": None, "d.nl": 9, "e.nl": None})
-        self.assertEqual(snapshot.warnings, [])
+        self.assertEqual(snapshot.warnings, [worker.AI_SKIPPED_WARNING.format(detail=worker.AI_NOT_CONFIGURED)])
+        self.assertFalse(snapshot.ai_applied)
 
         # Lijst van e.nl opgehaald, daarna posities bij de vijf (grens 10) en de klant (zonder grens).
         calls = self.top10.call_args_list
@@ -185,7 +188,8 @@ class RunTest(_Base):
         self.assertEqual([k.keyword for k in snapshot.keywords], ["dakgoot", "dak lekt"])
         self.assertTrue(all(k.volume is None for k in snapshot.keywords))
         self.assertEqual(snapshot.warnings, ["Unit-plafond bereikt: volume, KD en intentie van 2 van 2 "
-                                             "zoekwoorden overgeslagen."])
+                                             "zoekwoorden overgeslagen.",
+                                             worker.AI_SKIPPED_WARNING.format(detail=worker.AI_NOT_CONFIGURED)])
         self.overview.assert_not_called()
         self.assertLessEqual(row.ahrefs_units, 620)
 

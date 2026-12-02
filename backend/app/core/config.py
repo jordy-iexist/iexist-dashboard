@@ -412,6 +412,11 @@ class Settings(BaseSettings):
     ahrefs_theme_map_max_units: int = Field(
         default=13500, ge=500, le=100_000, validation_alias="AHREFS_THEME_MAP_MAX_UNITS"
     )
+    # Clusters: unit-plafond per run (top 10-SERP per gevolgd zoekwoord, ±90 units per zoekwoord;
+    # SERP's jonger dan 30 dagen uit de vorige run worden hergebruikt en kosten niets).
+    ahrefs_clusters_max_units: int = Field(
+        default=6000, ge=500, le=100_000, validation_alias="AHREFS_CLUSTERS_MAX_UNITS"
+    )
 
     # Claude (Anthropic) voor de concurrentieanalyse: één bureausleutel. Zonder sleutel loopt
     # de analyse door en krijgen de AI-kaarten "niet ingesteld"; daarom niet verplicht.

@@ -1,28 +1,40 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
-import { ArrowRight, ChevronDown, Loader2, Play, Puzzle, RefreshCw, RotateCcw, SearchX, Users } from "lucide-react"
+import { useRouter } from "next/navigation"
+import { ArrowRight, Loader2, Play, Puzzle, RefreshCw, RotateCcw, SearchX, Users } from "lucide-react"
 
 import { ResultCard, formatInt, formatShortDate } from "@/components/klanten/analyses/result-parts"
+import { AiFilterCard } from "@/components/klanten/zoekwoorden/content-gap/AiFilterCard"
 import { ContentGapSkeleton } from "@/components/klanten/zoekwoorden/content-gap/ContentGapSkeleton"
+import { GapFilters } from "@/components/klanten/zoekwoorden/content-gap/GapFilters"
 import { GapKpis } from "@/components/klanten/zoekwoorden/content-gap/GapKpis"
 import { GapTable } from "@/components/klanten/zoekwoorden/content-gap/GapTable"
+import { TopicCard } from "@/components/klanten/zoekwoorden/content-gap/TopicCard"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { Pill, PollingFailedNotice } from "@/components/livegang/shared"
+import { PollingFailedNotice } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
 import { customerHref } from "@/lib/active-customer"
 import { TOP_COMPETITORS } from "@/lib/keyword-competitors"
 import {
   ContentGapError,
+  DEFAULT_GAP_FILTERS,
   MIN_GAP_COMPETITORS,
+  excludedGapRows,
   fetchContentGap,
+  filterGapKeywords,
   isContentGapActive,
+  isOtherTopic,
+  narrowsKeywords,
+  restoreGapKeyword,
+  saveGapSelection,
   startContentGap,
   type ContentGapBlocked,
   type ContentGapOverview,
   type ContentGapStatus,
+  type GapFilterState,
 } from "@/lib/keyword-content-gap"
 import { opportunitiesHref } from "@/lib/keyword-opportunities"
 
@@ -38,6 +50,7 @@ const POLL_INTERVAL_MS = 3000
 const STATUS_LINES: Partial<Record<ContentGapStatus, string>> = {
   pending: "In de wachtrij…",
   collecting: "Zoekwoordlijsten van de concurrenten vergelijken en posities ophalen…",
+  filtering: "Claude beoordeelt de zoekwoorden op relevantie en deelt ze in per onderwerp…",
   enriching: "Volume, KD en intentie ophalen uit Ahrefs…",
 }
 
@@ -151,13 +164,9 @@ function EmptyResult({ customerName }: { customerName: string }) {
   )
 }
 
-/** Kaart die in een volgende stap gevuld wordt: alleen de titel, "Binnenkort" en één zin. */
-function SoonCard({ id, title, description, text }: { id: string; title: string; description: string; text: string }) {
-  return (
-    <ResultCard id={id} title={title} description={description} aside={<Pill>Binnenkort</Pill>}>
-      <p className="rounded-lg border border-dashed px-4 py-5 text-[13px] text-muted-foreground">{text}</p>
-    </ResultCard>
-  )
+/** Sleutel waaraan te zien is dat de selectie op de server (of het resultaat) veranderd is. */
+function selectionSyncKey(overview: ContentGapOverview | null) {
+  return overview ? `${overview.completed_at ?? ""}|${overview.selection.join("\n")}` : ""
 }
 
 /**
@@ -176,6 +185,20 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionInfo, setActionInfo] = useState<string | null>(null)
+  const [filters, setFilters] = useState<GapFilterState>(DEFAULT_GAP_FILTERS)
+  const [selection, setSelection] = useState<Set<string>>(() => new Set())
+  const [pendingKey, setPendingKey] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const router = useRouter()
+
+  // De selectie start vanuit het overzicht en volgt een nieuwe opgeslagen selectie of een nieuw
+  // resultaat; tussendoor (polling, terugdraaien) blijven de eigen vinkjes staan.
+  const [syncedSelection, setSyncedSelection] = useState("")
+  const syncKey = selectionSyncKey(overview)
+  if (syncKey !== syncedSelection) {
+    setSyncedSelection(syncKey)
+    setSelection(new Set(overview?.selection ?? []))
+  }
 
   useEffect(() => {
     let ignore = false
@@ -234,6 +257,71 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
     }
   }
 
+  /** Uitsluiting terugdraaien (`included: true`) of een weer meegeteld zoekwoord weer uitsluiten. */
+  async function restore(key: string, included: boolean) {
+    setPendingKey(key)
+    setActionError(null)
+    setActionInfo(null)
+    try {
+      setOverview(await restoreGapKeyword(customerId, key, included))
+    } catch (err) {
+      if (err instanceof ContentGapError && err.status === 409) {
+        setActionInfo("Er loopt een run; pas het AI-filter aan als die klaar is.")
+      } else {
+        setActionError(errorMessage(err))
+      }
+      await reload()
+    } finally {
+      setPendingKey(null)
+    }
+  }
+
+  /** Selectie opslaan en daarna naar Zoekwoordkansen (daar start de specialist zelf). */
+  async function sendSelection(keys: string[]) {
+    setSaving(true)
+    setActionError(null)
+    setActionInfo(null)
+    try {
+      setOverview(await saveGapSelection(customerId, keys))
+      router.push(opportunitiesHref(customerId))
+      // `saving` blijft aan tot de navigatie dit scherm vervangt.
+    } catch (err) {
+      if (err instanceof ContentGapError && err.status === 409) {
+        setActionInfo("Er loopt een run; sla de selectie op als die klaar is.")
+      } else {
+        setActionError(errorMessage(err))
+      }
+      await reload()
+      setSaving(false)
+    }
+  }
+
+  const keywords = useMemo(() => overview?.keywords ?? [], [overview])
+  const topicIds = useMemo(() => new Set((overview?.topics ?? []).map((topic) => topic.id)), [overview])
+  // Onderwerpen die na een nieuwe run niet meer bestaan tellen niet mee.
+  const effectiveFilters = useMemo(
+    () => ({ ...filters, topics: filters.topics.filter((id) => topicIds.has(id)) }),
+    [filters, topicIds]
+  )
+  const otherTopicId = overview?.topics.find(isOtherTopic)?.id
+  const visibleKeywords = useMemo(
+    () => filterGapKeywords(keywords, effectiveFilters, otherTopicId),
+    [keywords, effectiveFilters, otherTopicId]
+  )
+  const excludedRows = useMemo(
+    () => (effectiveFilters.showExcluded && overview ? excludedGapRows(overview.exclusions, effectiveFilters) : []),
+    [effectiveFilters, overview]
+  )
+  // Alleen geselecteerde zoekwoorden die (nog) relevant zijn; een weggefilterd zoekwoord telt wel mee.
+  const selectedKeys = useMemo(() => keywords.filter((row) => selection.has(row.key)).map((row) => row.key), [keywords, selection])
+
+  function toggleTopic(id: string) {
+    setFilters((current) => ({
+      ...current,
+      topics: current.topics.includes(id) ? current.topics.filter((topic) => topic !== id) : [id],
+    }))
+  }
+
   const hasResult = overview?.has_result ?? false
   const blocked = overview?.blocked ?? null
   const statusLine = overview ? STATUS_LINES[overview.status] : undefined
@@ -241,6 +329,14 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
   const competitorCount = overview?.competitors.length || TOP_COMPETITORS
   const startDisabled = !overview || active || busy || blocked !== null
   const truncated = overview !== null && hasResult && overview.found > overview.keywords.length
+  const showTable = overview !== null && hasResult && overview.keywords.length > 0
+  const restoreDisabled = active || pendingKey !== null || saving
+  const noAiText = `Haal de content gap opnieuw op om het AI-filter toe te passen; kost maximaal ${formatInt(overview?.max_units)} Ahrefs-units.`
+  const selectionTitle = active
+    ? "Er loopt een run; wacht tot die klaar is."
+    : selectedKeys.length === 0
+      ? "Vink eerst zoekwoorden aan in de tabel."
+      : `Slaat de ${formatInt(selectedKeys.length)} geselecteerde zoekwoorden op en opent Zoekwoordkansen.`
 
   const restartButton = (label: string) => (
     <Button size="sm" onClick={() => void start()} disabled={startDisabled}>
@@ -292,15 +388,28 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
               </Button>
             </span>
           )}
-          <Pill>Binnenkort</Pill>
-          {/* Een uitgeschakelde knop krijgt geen muisgebeurtenissen; de uitleg staat op de omhulling. */}
-          <span title="Binnenkort">
-            <Button variant="outline" disabled className="font-semibold">
-              Filters: ≥ {MIN_GAP_COMPETITORS} concurrenten · NL
-              <ChevronDown aria-hidden="true" />
-            </Button>
-          </span>
-          <Button asChild className="font-semibold">
+          {showTable && overview && (
+            <GapFilters
+              filters={effectiveFilters}
+              onChange={setFilters}
+              topics={overview.topics}
+              excludedAvailable={overview.exclusions.some((group) => group.keywords.length > 0)}
+            />
+          )}
+          {showTable && (
+            // Een uitgeschakelde knop krijgt geen muisgebeurtenissen; de uitleg staat op de omhulling.
+            <span title={selectionTitle}>
+              <Button
+                className="font-semibold"
+                disabled={selectedKeys.length === 0 || active || saving || pendingKey !== null}
+                onClick={() => void sendSelection(selectedKeys)}
+              >
+                {saving && <Loader2 className="animate-spin" aria-hidden="true" />}
+                Selectie naar Zoekwoordkansen ({formatInt(selectedKeys.length)})
+              </Button>
+            </span>
+          )}
+          <Button asChild variant={showTable ? "ghost" : "default"} size={showTable ? "sm" : "default"} className="font-semibold">
             <Link href={opportunitiesHref(customerId)}>
               Naar Zoekwoordkansen
               <ArrowRight aria-hidden="true" />
@@ -426,26 +535,40 @@ export function ContentGapView({ customerId, customerName, domain }: ContentGapV
                 ) : (
                   <GapTable
                     customerId={customerId}
-                    keywords={overview.keywords}
+                    keywords={visibleKeywords}
+                    total={narrowsKeywords(effectiveFilters) ? overview.keywords.length : null}
+                    excluded={excludedRows}
                     competitors={overview.competitors}
                     customerName={customerName}
                     customerDomain={overview.customer_domain || domain}
+                    selection={selection}
+                    onSelectionChange={setSelection}
+                    selectionDisabled={active || saving}
+                    pendingKey={pendingKey}
+                    restoreDisabled={restoreDisabled}
+                    onRestore={(key, included) => void restore(key, included)}
                   />
                 )}
               </ResultCard>
 
               <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
-                <SoonCard
-                  id="per-onderwerp"
-                  title="Per onderwerp"
-                  description="Aantal relevante gap-zoekwoorden en gezamenlijk volume."
-                  text="Claude groepeert de gap-zoekwoorden straks per onderwerp uit het klantprofiel, met het aantal en het volume per onderwerp."
+                <TopicCard
+                  topics={overview.topics}
+                  aiApplied={overview.ai_applied}
+                  noAiText={noAiText}
+                  activeTopics={effectiveFilters.topics}
+                  onToggleTopic={toggleTopic}
                 />
-                <SoonCard
-                  id="ai-relevantiefilter"
-                  title="AI-relevantiefilter"
-                  description={`Uitgesloten, omdat ${customerName} er geen dienst of klant mee wint.`}
-                  text="Claude filtert straks zoekwoorden weg die niet bij de diensten van de klant passen, zoals vacatures of gratis tools; elke uitsluiting is terug te draaien."
+                <AiFilterCard
+                  customerName={customerName}
+                  aiApplied={overview.ai_applied}
+                  noAiText={noAiText}
+                  exclusions={overview.exclusions}
+                  restored={overview.restored}
+                  note={overview.note}
+                  pendingKey={pendingKey}
+                  disabled={restoreDisabled}
+                  onRestore={(key, included) => void restore(key, included)}
                 />
               </div>
             </>

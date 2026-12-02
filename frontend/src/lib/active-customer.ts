@@ -16,6 +16,7 @@ export type CustomerSection =
   | "analyses"
   | "contentBriefs"
   | "searchConsole"
+  | "clusters"
   | "maandrapport"
   | "zoekwoordConcurrenten"
   | "zoekwoordThemakaart"
@@ -100,6 +101,8 @@ export function customerHref(
       return `/dashboard/klanten/${id}/content-briefs`
     case "searchConsole":
       return `/dashboard/klanten/${id}/search-console`
+    case "clusters":
+      return `/dashboard/klanten/${id}/clusters`
     case "maandrapport":
       return `/dashboard/klanten/${id}/maandrapport`
     case "zoekwoordConcurrenten":
@@ -139,6 +142,8 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "analyses" && fourth === "brief") return "contentBriefs"
     // Search Console-inzichten; klant wisselen blijft op dit scherm.
     if (second === "search-console") return "searchConsole"
+    // Zoekwoordclusters; klant wisselen blijft op dit scherm (het gekozen cluster vervalt).
+    if (second === "clusters") return "clusters"
     // Maandrapport; klant wisselen blijft op dit scherm (de gekozen maand vervalt).
     if (second === "maandrapport") return "maandrapport"
     // Klantprofiel (het oude adres /bewerken stuurt door); klant wisselen blijft op het profiel.

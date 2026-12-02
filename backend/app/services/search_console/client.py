@@ -150,6 +150,7 @@ def search_analytics(
     dimensions: tuple[str, ...] = (),
     row_limit: int = 1,
     start_row: int = 0,
+    dimension_filters: list[dict[str, str]] | None = None,
     service: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Prestaties (zoekresultaten op het web) over een periode.
@@ -158,6 +159,10 @@ def search_analytics(
     `keys` in de volgorde van de dimensies. Geen data = lege lijst. `row_limit`
     wordt afgekapt op MAX_ROW_LIMIT (het maximum van de API); met `start_row`
     haal je de volgende pagina op.
+
+    `dimension_filters`: filters die allemaal moeten gelden, elk
+    `{"dimension": "query", "operator": "equals", "expression": "seo bureau"}`; ze gaan
+    als één `dimensionFilterGroups`-groep met `groupType: "and"` mee.
     """
     body: dict[str, Any] = {
         "startDate": start.isoformat(),
@@ -169,6 +174,15 @@ def search_analytics(
         body["dimensions"] = list(dimensions)
     if start_row > 0:
         body["startRow"] = start_row
+    if dimension_filters:
+        body["dimensionFilterGroups"] = [{
+            "groupType": "and",
+            "filters": [
+                {"dimension": f["dimension"], "operator": f.get("operator") or "equals",
+                 "expression": f["expression"]}
+                for f in dimension_filters
+            ],
+        }]
     payload = _execute(lambda svc: svc.searchanalytics().query(siteUrl=site_url, body=body), service)
     rows = []
     for row in payload.get("rows") or []:
@@ -192,13 +206,14 @@ def search_analytics_all(
     dimensions: tuple[str, ...],
     page_size: int = MAX_ROW_LIMIT,
     max_rows: int = 50_000,
+    dimension_filters: list[dict[str, str]] | None = None,
     service: Any | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Alle rijen van een rapport, pagina voor pagina: `(rijen, afgekapt)`.
 
     Haalt pagina's van `page_size` rijen op tot een pagina korter is dan gevraagd
     (dan is alles binnen) of tot `max_rows` bereikt is; `afgekapt` is dan True,
-    want er kunnen meer rijen zijn.
+    want er kunnen meer rijen zijn. `dimension_filters`: zie `search_analytics`.
     """
     page_size = min(max(1, page_size), MAX_ROW_LIMIT)
     svc = service if service is not None else get_service()
@@ -206,7 +221,8 @@ def search_analytics_all(
     while len(rows) < max_rows:
         limit = min(page_size, max_rows - len(rows))
         page = search_analytics(
-            site_url, start, end, dimensions=dimensions, row_limit=limit, start_row=len(rows), service=svc
+            site_url, start, end, dimensions=dimensions, row_limit=limit, start_row=len(rows),
+            dimension_filters=dimension_filters, service=svc,
         )
         rows.extend(page)
         if len(page) < limit:

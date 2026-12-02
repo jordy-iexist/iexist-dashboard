@@ -2,13 +2,21 @@
 
 Tweede router in deze feature (zelfde prefix `/api/keywords`, zodat de bestaande
 frontend-proxy werkt). Het ophalen gebeurt in de taak `worker/gap.py`; deze router maakt de
-rij aan, zet hem op `pending` en plant de taak in. Beide endpoints geven `ContentGapOverview`
+rij aan, zet hem op `pending` en plant de taak in. Alle endpoints geven `ContentGapOverview`
 terug. Klanten zijn team-globaal: geen eigenaarscontrole.
 
 - `GET  /customers/{cid}/content-gap`: altijd 200 (404 alleen bij een onbekende klant). Een
   run zonder levensteken (ouder dan `STALE_RUN_AFTER`) wordt eerst `failed`.
 - `POST /customers/{cid}/content-gap/start`: geen body. 400 als starten geblokkeerd is, 409
   tijdens een run, 503 zonder wachtrij. Er is geen automatische verversing.
+- `PATCH /customers/{cid}/content-gap/keywords`: body `{key, included}`. Een door Claude
+  uitgesloten zoekwoord weer meetellen (`included` true) of terugzetten naar uitgesloten (dan
+  ook uit de selectie). 400 zonder resultaat of als de sleutel niet bij een uitgesloten
+  zoekwoord hoort, 409 tijdens een run.
+- `PUT /customers/{cid}/content-gap/selection`: body `{keys}`. Bewaart alleen sleutels die in de
+  huidige relevante lijst staan (onbekende vallen stil weg); een lege lijst wist de selectie.
+  400 zonder resultaat, 409 tijdens een run.
+Beide zetten `choices_updated_at` (Zoekwoordkansen ziet daaraan dat opnieuw berekenen zin heeft).
 """
 from __future__ import annotations
 
@@ -16,14 +24,29 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import null
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
 from app.db.models import CustomerCompetitorOverview, CustomerKeywordGap as Row, CustomerWebsite
 from app.db.session import get_db
-from app.features.keywords.gap_mappers import blocked_of, to_overview
-from app.features.keywords.gap_schemas import ACTIVE_GAP_STATUSES, ContentGapOverview
+from app.features.customers.rankings import keyword_key
+from app.features.keywords.gap_mappers import (
+    blocked_of,
+    effective_gap,
+    gap_snapshot_of,
+    overrides_of,
+    selection_of,
+    to_overview,
+)
+from app.features.keywords.gap_schemas import (
+    ACTIVE_GAP_STATUSES,
+    ContentGapOverview,
+    GapKeywordChoice,
+    GapSelectionIn,
+    GapSnapshot,
+)
 from app.features.launch_checklist.services.scan_recovery import is_older_than
 
 logger = logging.getLogger(__name__)
@@ -40,6 +63,8 @@ MESSAGES: dict[str, str] = {
                   "Probeer het later opnieuw.",
     "stale": "Het ophalen van de content gap is onderbroken (bijvoorbeeld door een herstart van de "
              "server). Probeer het opnieuw.",
+    "no_result": "Er is nog geen content gap voor deze klant. Haal de content gap eerst op.",
+    "not_excluded": "Dit zoekwoord is niet door het AI-filter uitgesloten.",
 }
 
 
@@ -151,4 +176,68 @@ def start_content_gap(
             raise HTTPException(status_code=409, detail=MESSAGES["running"])
 
     _enqueue(db, customer_id)
+    return _response(db, customer)
+
+
+def _editable(db: Session, customer_id: str) -> tuple[Row, GapSnapshot]:
+    """De rij met resultaat om keuzes op te slaan; 409 tijdens een run, 400 zonder resultaat."""
+    row = _find(db, customer_id)
+    recover_stale_run(db, row)
+    if row is not None and row.status in ACTIVE_GAP_STATUSES:
+        raise HTTPException(status_code=409, detail=MESSAGES["running"])
+    snapshot = gap_snapshot_of(row)
+    if row is None or snapshot is None:
+        raise HTTPException(status_code=400, detail=MESSAGES["no_result"])
+    return row, snapshot
+
+
+def _save_choices(db: Session, customer_id: str, **fields) -> None:
+    """Sla keuzes op, maar alleen zolang er geen run loopt (atomair; anders 409)."""
+    fields.update(choices_updated_at=_now(), updated_at=_now())
+    count = db.query(Row).filter(
+        Row.customer_website_id == customer_id, Row.status.notin_(ACTIVE_GAP_STATUSES),
+    ).update(fields, synchronize_session=False)
+    db.commit()
+    if count != 1:
+        raise HTTPException(status_code=409, detail=MESSAGES["running"])
+
+
+@router.patch("/customers/{customer_id}/content-gap/keywords", response_model=ContentGapOverview)
+def set_content_gap_keyword(
+    customer_id: str,
+    body: GapKeywordChoice,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Een door Claude uitgesloten zoekwoord weer meetellen of terugzetten naar uitgesloten."""
+    customer = _require_customer(db, customer_id)
+    row, snapshot = _editable(db, customer_id)
+    key = keyword_key(body.key)
+    if not key or not any(rest.reason is not None and (rest.key or keyword_key(rest.keyword)) == key
+                          for rest in snapshot.others):
+        raise HTTPException(status_code=400, detail=MESSAGES["not_excluded"])
+    overrides = {k: True for k in sorted(overrides_of(row))}
+    selection = selection_of(row)
+    if body.included:
+        overrides[key] = True
+    else:
+        overrides.pop(key, None)
+        selection = [k for k in selection if k != key]
+    _save_choices(db, customer_id, overrides=overrides or null(), selection=selection or null())
+    return _response(db, customer)
+
+
+@router.put("/customers/{customer_id}/content-gap/selection", response_model=ContentGapOverview)
+def set_content_gap_selection(
+    customer_id: str,
+    body: GapSelectionIn,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Sla de selectie voor Zoekwoordkansen op; onbekende sleutels vallen weg, [] wist."""
+    customer = _require_customer(db, customer_id)
+    row, snapshot = _editable(db, customer_id)
+    allowed = effective_gap(snapshot, overrides_of(row)).keys
+    keys = list(dict.fromkeys(k for k in (keyword_key(raw) for raw in body.keys) if k in allowed))
+    _save_choices(db, customer_id, selection=keys or null())
     return _response(db, customer)

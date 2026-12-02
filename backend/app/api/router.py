@@ -8,6 +8,7 @@ from app.features.competitor_analysis.router import router as competitor_analysi
 from app.features.customers.router import router as customers_router
 from app.features.customers.sheet_router import router as customer_sheet_router
 from app.features.keywords.client_router import router as keywords_client_router
+from app.features.keywords.cluster_router import router as keywords_cluster_router
 from app.features.keywords.detail_router import router as keywords_detail_router
 from app.features.keywords.gap_router import router as keywords_gap_router
 from app.features.keywords.opportunity_router import router as keywords_opportunity_router
@@ -54,3 +55,4 @@ router.include_router(keywords_detail_router)
 router.include_router(keywords_research_router)
 router.include_router(keywords_client_router)
 router.include_router(keywords_theme_router)
+router.include_router(keywords_cluster_router)

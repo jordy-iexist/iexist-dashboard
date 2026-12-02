@@ -235,7 +235,10 @@ class KeywordOpportunitiesOverview(BaseModel):
     merged_example: MergedExample | None = None  # de grootste samengevoegde groep
     has_profile_services: bool = False
     gap_available: bool = False
-    stale: bool = False  # de content gap is na deze run (opnieuw) voltooid
+    # De content gap is na deze run (opnieuw) voltooid, of de selectie of het AI-filter in de
+    # content gap is daarna gewijzigd (dan ook `gap_selection_changed`).
+    stale: bool = False
+    gap_selection_changed: bool = False
     brief_estimate: BriefEstimate | None = None
     max_brief_keywords: int = 0
     warnings: list[str] = Field(default_factory=list)

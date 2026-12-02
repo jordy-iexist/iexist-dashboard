@@ -7,8 +7,9 @@ de vorige geslaagde run staan: het resultaat wordt pas aan het eind in één UPD
 `weights` blijft altijd ongemoeid.
 
 1. Atomair claimen (`pending` → `collecting`, `started_at`); een tweede aflevering doet niets.
-2. Bronnen: de voltooide content gap (ontbreekt die, dan een waarschuwing en geen nieuwe
-   pagina's), Ahrefs organic-keywords op positie 6–50 met het verschil over 30 dagen
+2. Bronnen: de voltooide content gap na het AI-filter (de opgeslagen selectie, anders alle
+   relevante zoekwoorden inclusief de weer meegetelde; uitgesloten nooit; ontbreekt de gap, dan
+   een waarschuwing en geen nieuwe pagina's), Ahrefs organic-keywords op positie 6–50 met het verschil over 30 dagen
    (`AHREFS_OPPORTUNITIES_KEYWORD_LIMIT` rijen) en de gevolgde zoekwoorden uit ProRankTracker.
 3. Indelen (`opportunity_compute.candidates`), voorlopige volgorde (volume × typegewicht) en de
    DR van de klant (uit de concurrentenscan, anders `domain_overview`).
@@ -47,7 +48,7 @@ from app.features.customers.profile import CustomerProfile, parse_profile
 from app.features.keywords.gap_schemas import GapKeyword
 from app.features.keywords.mappers import customer_domain
 from app.features.keywords.mappers import snapshot_of as scan_snapshot_of
-from app.features.keywords.opportunity_mappers import NO_WEBSITE_MESSAGE, blocked_of, usable_gap
+from app.features.keywords.opportunity_mappers import NO_WEBSITE_MESSAGE, blocked_of, gap_keywords_of
 from app.features.keywords.opportunity_schemas import (
     ACTIVE_OPPORTUNITY_STATUSES,
     AI_GROUP_MAX_KEYWORDS,
@@ -168,13 +169,13 @@ def _load(customer_id: str) -> _Context:
         if not domain:
             raise _Failed(NO_WEBSITE_MESSAGE)
         gap_row = db.get(CustomerKeywordGap, customer_id)
-        gap = usable_gap(gap_row, domain)
+        gap_keywords = gap_keywords_of(gap_row, domain)
         return _Context(
             domain=domain,
             base_url=str(customer.base_url or ""),
             profile=parse_profile(customer.profile),
-            gap_keywords=list(gap.keywords) if gap is not None else None,
-            gap_completed_at=gap_row.completed_at if gap is not None else None,
+            gap_keywords=gap_keywords,
+            gap_completed_at=gap_row.completed_at if gap_keywords is not None else None,
             customer_dr=scan_domain_rating(db.get(CustomerCompetitorOverview, customer_id), domain),
         )
 

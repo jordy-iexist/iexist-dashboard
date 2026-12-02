@@ -172,7 +172,7 @@ class GetTest(_Base):
         self.assertEqual(set(data), {
             "status", "error", "blocked", "has_result", "customer_domain", "customer_dr", "weights", "kpis",
             "counts", "opportunities", "merged_example", "has_profile_services", "gap_available", "stale",
-            "brief_estimate", "max_brief_keywords", "warnings", "units", "max_units", "started_at", "completed_at",
+            "gap_selection_changed", "brief_estimate", "max_brief_keywords", "warnings", "units", "max_units", "started_at", "completed_at",
         })
         self.assertEqual(set(data["opportunities"][0]), {
             "key", "keyword", "type", "position", "previous_position", "url", "volume", "traffic_potential", "kd",

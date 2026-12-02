@@ -40,6 +40,7 @@ import {
   FileSearch,
   Telescope,
   Map as MapIcon,
+  Network,
   type LucideIcon,
 } from "lucide-react";
 
@@ -448,6 +449,8 @@ export function AppSidebar({
   const onAnalyses = pathSection === "analyses";
   // Search Console-inzichten: ook onder de klantpagina, met een eigen menu-item.
   const onSearchConsole = pathSection === "searchConsole";
+  // Zoekwoordclusters: ook onder de klantpagina, met een eigen menu-item.
+  const onClusters = pathSection === "clusters";
   // Content briefs staan ook onder de klantpagina (het overzicht, en de brief zelf onder
   // een analyse), maar horen in het menu bij Content.
   const onContentBriefs = pathSection === "contentBriefs";
@@ -475,6 +478,7 @@ export function AppSidebar({
         (customerHomePath !== null &&
           !onAnalyses &&
           !onSearchConsole &&
+          !onClusters &&
           !onContentBriefs &&
           !onMonthlyReport &&
           !onKeywordCompetitors &&
@@ -806,6 +810,20 @@ export function AppSidebar({
                     <Link href={hrefFor("searchConsole", CUSTOMERS_URL)}>
                       <MousePointerClick />
                       <span>Search Console</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={onClusters}
+                    tooltip="Clusters"
+                    className={itemClass}
+                  >
+                    <Link href={hrefFor("clusters", CUSTOMERS_URL)}>
+                      <Network />
+                      <span>Clusters</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
