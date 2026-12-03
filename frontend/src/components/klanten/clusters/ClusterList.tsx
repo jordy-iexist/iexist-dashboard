@@ -20,13 +20,27 @@ function ClusterBadge({ cluster }: { cluster: Cluster }) {
   return null
 }
 
-/** "/seo · gem. positie 10,2", "nog geen doelpagina" of (restcluster) "zonder SERP-overlap". */
+/** "8 zoekwoorden · 1.900 /mnd"; zonder volume de vertoningen uit Search Console. */
+function sizeLine(cluster: Cluster) {
+  const keywords = `${formatInt(cluster.keyword_count)} ${cluster.keyword_count === 1 ? "zoekwoord" : "zoekwoorden"}`
+  const reach =
+    cluster.volume_total > 0 || cluster.impressions_total <= 0
+      ? `${formatInt(cluster.volume_total)} /mnd`
+      : `${formatInt(cluster.impressions_total)} vertoningen`
+  return `${keywords} · ${reach}`
+}
+
+/** "/seo · gem. positie 10,2", "4 pagina’s · …", "nog geen doelpagina" of (restcluster) "zonder vast onderwerp". */
 function targetLine(cluster: Cluster) {
-  const target = cluster.is_rest
-    ? "zonder SERP-overlap"
-    : cluster.target_url
-      ? urlPath(cluster.target_url)
-      : "nog geen doelpagina"
+  const pages = cluster.pages.length > 0 ? cluster.pages : cluster.target_url ? [cluster.target_url] : []
+  const target =
+    pages.length > 1
+      ? `${formatInt(pages.length)} pagina’s`
+      : pages.length === 1
+        ? urlPath(pages[0])
+        : cluster.is_rest
+          ? "zonder vast onderwerp"
+          : "nog geen doelpagina"
   return cluster.avg_position != null ? `${target} · gem. positie ${formatPosition(cluster.avg_position)}` : target
 }
 
@@ -63,11 +77,14 @@ export function ClusterList({
                   <ClusterBadge cluster={cluster} />
                 </span>
                 <span className="mt-1 block text-xs text-[#475467] dark:text-foreground/70">
-                  {formatInt(cluster.keyword_count)} {cluster.keyword_count === 1 ? "zoekwoord" : "zoekwoorden"}
-                  {" · "}
-                  {formatInt(cluster.volume_total)} /mnd
+                  {sizeLine(cluster)}
                 </span>
-                <span className="mt-0.5 block truncate text-xs text-muted-foreground">{targetLine(cluster)}</span>
+                <span
+                  className="mt-0.5 block truncate text-xs text-muted-foreground"
+                  title={cluster.pages.length > 1 ? cluster.pages.map((page) => urlPath(page)).join("\n") : undefined}
+                >
+                  {targetLine(cluster)}
+                </span>
               </button>
             </li>
           )

@@ -221,7 +221,10 @@ class PromptDetailTests(unittest.TestCase):
 
         aio = by["aio"]
         self.assertTrue(aio["tracked"])
-        self.assertEqual(aio["mentions"], {"rank": 2, "total": 2, "counts": {"Klant": 1, "Concurrent": 2},
+        self.assertEqual(aio["mentions"], {"rank": 2, "rank_yesterday": None, "rank_week_ago": None,
+                                           "rank_month_ago": None, "measured_yesterday": False,
+                                           "measured_week_ago": False, "measured_month_ago": False,
+                                           "total": 2, "counts": {"Klant": 1, "Concurrent": 2},
                                            "items": [{"brand": "Klant", "sentence": "Klant verhuurt koffiekarren."}]})
         self.assertEqual(aio["answer_text"], "Volgens AI Overviews ...")
         self.assertEqual(aio["links"]["rank"], 1)
@@ -245,9 +248,22 @@ class PromptDetailTests(unittest.TestCase):
         for platform in ("copilot", "aim", "perplexity"):
             p = by[platform]
             self.assertFalse(p["tracked"], platform)
-            self.assertEqual(p["mentions"], {"rank": None, "total": 0, "counts": {}, "items": []})
-            self.assertEqual(p["links"], {"rank": None, "total": 0, "items": []})
+            empty_ranks = {"rank": None, "rank_yesterday": None, "rank_week_ago": None, "rank_month_ago": None,
+                           "measured_yesterday": False, "measured_week_ago": False, "measured_month_ago": False}
+            self.assertEqual(p["mentions"], {**empty_ranks, "total": 0, "counts": {}, "items": []})
+            self.assertEqual(p["links"], {**empty_ranks, "total": 0, "items": []})
             self.assertIsNone(p["answer_text"])
+
+    def test_earlier_ranks(self):
+        # Gisteren, een week en een maand geleden uit hetzelfde record; "NoData" = toen nog niet gevolgd.
+        records = [{**_record("AIO", "mentions", rank=2), "yesterdayrank": "3", "weekagorank": "101",
+                    "monthagorank": "NoData"}]
+        detail, _ = self.detail(records)
+        mentions = detail["platforms"][0]["mentions"]
+        self.assertEqual({k: mentions[k] for k in ("rank", "rank_yesterday", "rank_week_ago", "rank_month_ago",
+                                                   "measured_yesterday", "measured_week_ago", "measured_month_ago")},
+                         {"rank": 2, "rank_yesterday": 3, "rank_week_ago": None, "rank_month_ago": None,
+                          "measured_yesterday": True, "measured_week_ago": True, "measured_month_ago": False})
 
     def test_unknown_prompt_or_snapshot(self):
         with patch.object(prt_client, "prompt_records", side_effect=AssertionError("geen call")):

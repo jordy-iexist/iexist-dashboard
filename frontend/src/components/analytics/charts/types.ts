@@ -15,6 +15,15 @@ export type ChartDatum = {
   [seriesKey: string]: string | number | null
 }
 
+/** Vlakband tussen twee waarden per punt (bijv. ± een meetmarge); `lowKey`/`highKey` zijn keys in `ChartDatum`. */
+export type ChartBand = {
+  lowKey: string
+  highKey: string
+  /** CSS-kleur; de band wordt licht (doorschijnend) getekend. */
+  color: string
+  label?: string
+}
+
 /** Verticale markering vóór het punt met `x` (bijv. een regelset-wissel). */
 export type ChartMarker = { x: string; label: string }
 

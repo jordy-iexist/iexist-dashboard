@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.features.agency_overview.router import router as agency_overview_router
+from app.features.ai_visibility.router import router as ai_visibility_router
 from app.features.auth.router import router as auth_router
 from app.features.blogs.router import router as blogs_router
 from app.features.competitor_analysis.brief_router import router as competitor_analysis_brief_router
@@ -12,6 +13,7 @@ from app.features.keywords.cluster_router import router as keywords_cluster_rout
 from app.features.keywords.detail_router import router as keywords_detail_router
 from app.features.keywords.gap_router import router as keywords_gap_router
 from app.features.keywords.opportunity_router import router as keywords_opportunity_router
+from app.features.keywords.potential_router import router as keywords_potential_router
 from app.features.keywords.research_router import router as keywords_research_router
 from app.features.keywords.router import router as keywords_router
 from app.features.keywords.theme_router import router as keywords_theme_router
@@ -51,8 +53,10 @@ router.include_router(agency_overview_router)
 router.include_router(keywords_router)
 router.include_router(keywords_gap_router)
 router.include_router(keywords_opportunity_router)
+router.include_router(keywords_potential_router)
 router.include_router(keywords_detail_router)
 router.include_router(keywords_research_router)
 router.include_router(keywords_client_router)
 router.include_router(keywords_theme_router)
 router.include_router(keywords_cluster_router)
+router.include_router(ai_visibility_router)

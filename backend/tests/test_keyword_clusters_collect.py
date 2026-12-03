@@ -1,23 +1,19 @@
 """Ophalen voor het scherm Clusters (features/keywords/services/cluster_collect.py) en het
 filter `dimension_filters` van de Search Console-client.
 
-ProRankTracker, Ahrefs en Search Console zijn vervangen; geen netwerk.
+ProRankTracker en Search Console zijn vervangen; geen netwerk.
 """
 import json
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from googleapiclient.http import HttpMockSequence
 
 from app.features.keywords.services import cluster_collect as collect
-from app.features.keywords.services.collect import UnitBudget
-from app.services.ahrefs.client import AhrefsResult, AhrefsServiceError
 from app.services.search_console import client as gsc
 from app.services.search_console.client import SearchConsoleServiceError
-
-NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
 
 PRT_ROWS = [
     {"name": "SEO  Bureau", "rank": "3", "matchedurl": "https://klant.nl/seo", "localmonthlysearches": "1000"},
@@ -32,17 +28,12 @@ def tracked(*items):
     return [{"keyword": k, "keyword_key": k, "volume": v, "position": None, "ranking_url": None} for k, v in items]
 
 
-def serp_result(urls, units=75):
-    rows = [{"position": 1, "url": "", "type": ["ai_overview"]}]
-    rows += [{"position": n, "url": url, "type": ["organic"]} for n, url in enumerate(urls, start=2)]
-    return AhrefsResult(rows=rows, units=units)
-
-
 class TrackedTest(unittest.TestCase):
     def test_rows(self):
         with patch.object(collect.rankings, "organic_rows", return_value=("ok", PRT_ROWS, None)) as call:
-            rows = collect.collect_tracked("https://www.klant.nl")
+            rows, message = collect.collect_tracked("https://www.klant.nl")
         call.assert_called_once_with("https://www.klant.nl")
+        self.assertIsNone(message)
         self.assertEqual(rows, [
             {"keyword": "SEO Bureau", "keyword_key": "seo bureau", "volume": 1000, "position": 3,
              "ranking_url": "https://klant.nl/seo"},
@@ -54,68 +45,17 @@ class TrackedTest(unittest.TestCase):
             {"keyword": "hosting", "keyword_key": "hosting", "volume": None, "position": 40, "ranking_url": None},
         ])
 
-    def test_errors(self):
+    def test_without_prt_data_empty_list(self):
+        # ProRankTracker is optioneel: geen fout, wel de reden.
         cases = [(("not_configured", [], None), "PRORANKTRACKER_API_X_TOKEN"),
                  (("not_tracked", [], None), "geen zoekwoorden gevolgd"),
                  (("error", [], "Posities niet opgehaald uit ProRankTracker: kapot"), "kapot"),
                  (("ok", [{"name": "", "rank": 1}], None), "geen zoekwoorden gevolgd")]
         for answer, text in cases:
             with self.subTest(answer[0]), patch.object(collect.rankings, "organic_rows", return_value=answer):
-                with self.assertRaises(collect.ClusterCollectError) as ctx:
-                    collect.collect_tracked("https://klant.nl")
-                self.assertIn(text, str(ctx.exception))
-
-
-class SerpTest(unittest.TestCase):
-    def setUp(self):
-        patcher = patch.object(collect.ahrefs, "serp_overview")
-        self.call = patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_estimate(self):
-        self.assertEqual(collect.serp_estimate(), 90)
-
-    def test_fetch_and_units(self):
-        urls = [f"https://s{n}.nl/" for n in range(12)]
-        self.call.return_value = serp_result(urls)
-        budget = UnitBudget(6000)
-        result = collect.collect_serps(tracked(("seo bureau", 1000)), country="nl", budget=budget, now=NOW)
-        self.call.assert_called_once_with("seo bureau", country="nl", top_positions=15,
-                                          fields=("position", "url", "type"))
-        self.assertEqual(result.serps, {"seo bureau": {"keyword": "seo bureau", "urls": urls[:10],
-                                                       "fetched_at": NOW.isoformat()}})
-        self.assertEqual((budget.spent, result.skipped, result.reused), (75, [], 0))
-
-    def test_reuse_fresh_serps(self):
-        previous = {
-            "vers": {"keyword": "vers", "urls": ["https://a.nl/"], "fetched_at": (NOW - timedelta(days=29)).isoformat()},
-            "oud": {"keyword": "oud", "urls": ["https://b.nl/"], "fetched_at": (NOW - timedelta(days=31)).isoformat()},
-            "kapot": {"keyword": "kapot", "urls": "x", "fetched_at": NOW.isoformat()},
-        }
-        self.call.return_value = serp_result(["https://c.nl/"])
-        budget = UnitBudget(6000)
-        result = collect.collect_serps(tracked(("vers", 10), ("oud", 9), ("kapot", 8)), country="nl", budget=budget,
-                                       previous=previous, now=NOW)
-        self.assertEqual([c.args[0] for c in self.call.call_args_list], ["oud", "kapot"])
-        self.assertEqual(result.serps["vers"]["urls"], ["https://a.nl/"])
-        self.assertEqual(result.serps["vers"]["fetched_at"], previous["vers"]["fetched_at"])
-        self.assertEqual(result.serps["oud"]["fetched_at"], NOW.isoformat())
-        self.assertEqual((result.reused, budget.spent), (1, 150))
-
-    def test_budget_and_errors(self):
-        self.call.side_effect = [AhrefsServiceError("tijdelijk", code="rate_limited"), serp_result(["https://a.nl/"])]
-        budget = UnitBudget(160)
-        result = collect.collect_serps(tracked(("a", 3), ("b", 2), ("c", 1)), country="nl", budget=budget, now=NOW)
-        # a: fout (overgeslagen, 0 units); b: 75 units; c: 75 + 90 > 160 → overgeslagen.
-        self.assertEqual(list(result.serps), ["b"])
-        self.assertEqual(result.skipped, ["a", "c"])
-        self.assertEqual(budget.skipped, ["SERP's van 2 van 3 zoekwoorden"])
-
-    def test_fatal_error(self):
-        self.call.side_effect = AhrefsServiceError("Ahrefs weigert de API-key.", code="unauthorized")
-        with self.assertRaises(collect.ClusterCollectError) as ctx:
-            collect.collect_serps(tracked(("a", 3)), country="nl", budget=UnitBudget(6000), now=NOW)
-        self.assertIn("Ahrefs weigert de API-key.", str(ctx.exception))
+                rows, message = collect.collect_tracked("https://klant.nl")
+                self.assertEqual(rows, [])
+                self.assertIn(text, message)
 
 
 class WeeksTest(unittest.TestCase):
@@ -218,6 +158,81 @@ class GscTest(unittest.TestCase):
         result = collect.collect_gsc(self.CUSTOMER, tracked(("a", 1)), self.WEEKS)
         self.assertEqual(result.state, "error")
         self.assertIn("RuntimeError", result.message)
+
+
+class QueryTest(unittest.TestCase):
+    CUSTOMER = SimpleNamespace(gsc_property=None, base_url="https://www.klant.nl")
+
+    def _patch(self, target, name, value):
+        patcher = patch.object(target, name, value)
+        mock = patcher.start()
+        self.addCleanup(patcher.stop)
+        return mock
+
+    def setUp(self):
+        self.configured = self._patch(collect.gsc, "is_configured", Mock(return_value=True))
+        self.sites = self._patch(collect.gsc_sites, "cached_sites",
+                                 Mock(return_value=[{"site_url": "sc-domain:klant.nl", "permission": "siteOwner"}]))
+        self.analytics = self._patch(collect.gsc, "search_analytics_all", Mock())
+
+    def test_rows(self):
+        self.analytics.return_value = ([
+            {"keys": ["seo bureau", "https://klant.nl/seo"], "impressions": 40, "clicks": 2, "position": 3.5},
+            {"keys": ["zonder pagina"], "impressions": 1},
+            {"keys": ["", "https://klant.nl/"], "impressions": 5},
+        ], True)
+        result = collect.collect_queries(self.CUSTOMER, today=date(2026, 12, 2))
+        self.assertEqual((result.state, result.message, result.property, result.truncated),
+                         ("ok", None, "sc-domain:klant.nl", True))
+        self.assertEqual(result.rows, [{"query": "seo bureau", "page": "https://klant.nl/seo", "impressions": 40.0,
+                                        "clicks": 2.0, "position": 3.5}])
+        args, kwargs = self.analytics.call_args
+        start, end = collect.query_period(date(2026, 12, 2))
+        self.assertEqual(args, ("sc-domain:klant.nl", start, end))
+        self.assertEqual((end - start).days, collect.QUERY_DAYS - 1)
+        self.assertEqual((kwargs["dimensions"], kwargs["max_rows"]), (("query", "page"), 25_000))
+        self.assertNotIn("dimension_filters", kwargs)
+
+    def test_not_configured(self):
+        self.configured.return_value = False
+        result = collect.collect_queries(self.CUSTOMER)
+        self.assertEqual((result.state, result.rows), ("not_configured", []))
+        self.assertIn("GSC_CLIENT_ID", result.message)
+        self.analytics.assert_not_called()
+
+    def test_no_property(self):
+        self.sites.return_value = [{"site_url": "sc-domain:ander.nl", "permission": "siteOwner"}]
+        result = collect.collect_queries(self.CUSTOMER)
+        self.assertEqual(result.state, "no_property")
+        self.assertIn("staat niet in Search Console", result.message)
+        self.analytics.assert_not_called()
+
+    def test_forbidden_is_no_property(self):
+        self.analytics.side_effect = SearchConsoleServiceError("Geen toegang", code="forbidden")
+        customer = SimpleNamespace(gsc_property="https://www.klant.nl/", base_url="https://www.klant.nl")
+        result = collect.collect_queries(customer)
+        self.assertEqual((result.state, result.property), ("no_property", "https://www.klant.nl/"))
+
+    def test_errors_do_not_raise(self):
+        for error, text in [(SearchConsoleServiceError("quotum op", code="rate_limited"), "quotum op"),
+                            (RuntimeError("stuk"), "RuntimeError")]:
+            with self.subTest(text):
+                self.analytics.side_effect = error
+                result = collect.collect_queries(self.CUSTOMER)
+                self.assertEqual(result.state, "error")
+                self.assertIn(text, result.message)
+        self.sites.side_effect = SearchConsoleServiceError("Google weigert het token.", code="token_expired")
+        result = collect.collect_queries(self.CUSTOMER)
+        self.assertEqual(result.state, "error")
+        self.assertIn("Google weigert het token.", result.message)
+
+    def test_no_keywords_message(self):
+        message = collect.no_keywords_message(collect.PRT_MESSAGES["not_configured"],
+                                              collect.QueryResult(state="no_property", message="Niet in GSC."))
+        self.assertIn("ProRankTracker is niet gekoppeld", message)
+        self.assertIn("Niet in GSC.", message)
+        message = collect.no_keywords_message(None, collect.QueryResult(state="ok"))
+        self.assertIn(collect.NO_GSC_QUERIES, message)
 
 
 class DimensionFilterTest(unittest.TestCase):

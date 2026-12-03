@@ -1,7 +1,9 @@
 "use client"
 
 import {
+  Area,
   CartesianGrid,
+  ComposedChart,
   Line,
   LineChart,
   ReferenceLine,
@@ -14,7 +16,7 @@ import {
 
 import { ChartTooltip } from "./ChartTooltip"
 import { AXIS_TICK, AXIS_TICK_COUNT, CHART, niceAxisMax } from "./theme"
-import type { ChartDatum, ChartMarker, ChartSeries, TickFormatter, ValueFormatter } from "./types"
+import type { ChartBand, ChartDatum, ChartMarker, ChartSeries, TickFormatter, ValueFormatter } from "./types"
 
 export type TrendLineChartProps = {
   data: ChartDatum[]
@@ -29,6 +31,8 @@ export type TrendLineChartProps = {
   /** Alleen hele getallen op de y-as (aantallen). */
   integerTicks?: boolean
   markers?: ChartMarker[]
+  /** Optionele band achter de lijnen (bijv. een meetmarge), van `lowKey` tot `highKey`. */
+  band?: ChartBand
   /** Toegankelijke omschrijving van de grafiek. */
   description?: string
 }
@@ -37,6 +41,7 @@ export type TrendLineChartProps = {
  * Verloop over de metingen: 2px-lijnen met punten (r=4, ring in de kaartkleur),
  * gaten bij niet-gemeten waarden (`null`), kruisdraad + tooltip met alle reeksen.
  * Bij één reeks staat de laatste waarde direct aan het eind van de lijn.
+ * Met `band` staat er een lichte vlakband achter de lijnen (niet in de tooltip).
  */
 export default function TrendLineChart({
   data,
@@ -47,6 +52,7 @@ export default function TrendLineChart({
   invertY = false,
   integerTicks = false,
   markers = [],
+  band,
   description,
 }: TrendLineChartProps) {
   const labels = new Map(data.map((d) => [d.x, d.xLabel]))
@@ -58,10 +64,12 @@ export default function TrendLineChart({
 
   const single = series.length === 1 ? series[0] : null
   const lastIndex = single ? findLastIndex(data, (d) => typeof d[single.key] === "number") : -1
+  // Een vlak (Area) tekent alleen in een ComposedChart; zonder band blijft het een LineChart.
+  const Chart = band ? ComposedChart : LineChart
 
   return (
     <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-      <LineChart data={data} margin={{ top: 16, right: single ? 56 : 16, bottom: 0, left: 0 }} desc={description}>
+      <Chart data={data} margin={{ top: 16, right: single ? 56 : 16, bottom: 0, left: 0 }} desc={description}>
         <CartesianGrid vertical={false} stroke={CHART.grid} />
         <XAxis
           dataKey="x"
@@ -99,6 +107,22 @@ export default function TrendLineChart({
             label={{ value: m.label, position: "insideTopLeft", fill: CHART.text, fontSize: CHART.fontSize }}
           />
         ))}
+        {band && (
+          <Area
+            type="linear"
+            dataKey={(d: ChartDatum) => bandRange(d, band)}
+            name={band.label}
+            stroke="none"
+            fill={band.color}
+            fillOpacity={0.14}
+            connectNulls={false}
+            dot={false}
+            activeDot={false}
+            tooltipType="none"
+            legendType="none"
+            isAnimationActive={false}
+          />
+        )}
         {series.map((s) => (
           <Line
             key={s.key}
@@ -116,9 +140,16 @@ export default function TrendLineChart({
             label={single ? (props: LabelProps) => endLabel(props, lastIndex, (v) => formatValue(v, s.key)) : false}
           />
         ))}
-      </LineChart>
+      </Chart>
     </ResponsiveContainer>
   )
+}
+
+/** [laag, hoog] van de band op één punt; null als een van beide ontbreekt (dan een gat). */
+function bandRange(datum: ChartDatum, band: ChartBand): [number, number] | null {
+  const low = datum[band.lowKey]
+  const high = datum[band.highKey]
+  return typeof low === "number" && typeof high === "number" ? [low, high] : null
 }
 
 /** Directe waarde aan het eind van de lijn (alleen het laatste gemeten punt). */

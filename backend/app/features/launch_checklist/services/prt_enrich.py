@@ -4,6 +4,8 @@ Zoekt de site van de klant tussen de URL's die in ProRankTracker in AI-tracking
 staan en slaat de cijfers op (`LaunchScan.proranktracker`): score, appearances,
 mentions en links per platform en per prompt. Antwoordteksten en bronnen worden
 niet bewaard; die haalt `prompt_detail` live op als iemand een prompt opent.
+Het scherm AI-zichtbaarheid (`features/ai_visibility`) gebruikt dezelfde bouwstenen
+(`resolve_url`, `build_snapshot`, `parse_records`).
 
 De snapshot heeft altijd een `state`:
 
@@ -250,16 +252,38 @@ def collect(base_url: str, *, client: httpx.Client | None = None) -> dict[str, A
 
 # --- promptdetail (live) ---------------------------------------------------------------
 
+def _measured(value: Any) -> bool:
+    """Of er op dat moment gemeten is: een getal (ook 101 = niet gevonden). `"NoData"` of leeg
+    betekent dat de prompt toen nog niet gevolgd werd."""
+    return _int(value) is not None
+
+
+def _ranks(record: dict[str, Any] | None) -> dict[str, Any]:
+    """Positie nu, gisteren, een week en een maand geleden (`yesterdayrank`/`weekagorank`/
+    `monthagorank` van hetzelfde record), plus of er toen gemeten is (`measured_yesterday`/
+    `measured_week_ago`/`measured_month_ago`)."""
+    record = record or {}
+    return {
+        "rank": _rank(record.get("rank")),
+        "rank_yesterday": _rank(record.get("yesterdayrank")),
+        "rank_week_ago": _rank(record.get("weekagorank")),
+        "rank_month_ago": _rank(record.get("monthagorank")),
+        "measured_yesterday": _measured(record.get("yesterdayrank")),
+        "measured_week_ago": _measured(record.get("weekagorank")),
+        "measured_month_ago": _measured(record.get("monthagorank")),
+    }
+
+
 def _mentions(record: dict[str, Any] | None) -> dict[str, Any]:
     if record is None:
-        return {"rank": None, "total": 0, "counts": {}, "items": []}
+        return {**_ranks(None), "total": 0, "counts": {}, "items": []}
     ai = _dict(record.get("ai"))
     counts = {str(brand): _count(n) for brand, n in _dict(ai.get("count")).items()}
     items = [
         {"brand": str(item.get("b") or ""), "sentence": str(item.get("s") or "")}
         for item in ai.get("full") or [] if isinstance(item, dict)
     ]
-    return {"rank": _rank(record.get("rank")), "total": _count(ai.get("total")), "counts": counts, "items": items}
+    return {**_ranks(record), "total": _count(ai.get("total")), "counts": counts, "items": items}
 
 
 def _link_item(item: dict[str, Any], own_host: str) -> dict[str, Any]:
@@ -280,10 +304,10 @@ def _link_item(item: dict[str, Any], own_host: str) -> dict[str, Any]:
 
 def _links(record: dict[str, Any] | None, own_host: str) -> dict[str, Any]:
     if record is None:
-        return {"rank": None, "total": 0, "items": []}
+        return {**_ranks(None), "total": 0, "items": []}
     ai = _dict(record.get("ai"))
     items = [_link_item(item, own_host) for item in ai.get("full") or [] if isinstance(item, dict)]
-    return {"rank": _rank(record.get("rank")), "total": _count(ai.get("total")), "items": items}
+    return {**_ranks(record), "total": _count(ai.get("total")), "items": items}
 
 
 def _belongs_to(record: dict[str, Any], prompt_id: int, prompt: str) -> bool:
@@ -303,28 +327,24 @@ def find_prompt(snapshot: Any, prompt_id: int) -> dict[str, Any] | None:
     )
 
 
-def prompt_detail(snapshot: Any, prompt_id: int, *, client: httpx.Client | None = None) -> dict[str, Any] | None:
-    """Actueel antwoord per platform voor één prompt uit de snapshot van een scan.
+def parse_records(records: list[dict[str, Any]], prompt_id: int, text: str, own_host: str) -> list[dict[str, Any]]:
+    """De records van één prompt (`prt.prompt_records`) per platform, in `DETAIL_ORDER`.
 
-    None als de snapshot niet `ok` is of de prompt er niet in staat. Fouten van
-    ProRankTracker gaan als `ProRankTrackerServiceError` door naar de aanroeper.
+    Per platform: `platform`, `label`, `tracked` (er zijn records), `mentions` en `links`
+    (met `rank`, `rank_yesterday`, `rank_week_ago` en `rank_month_ago`) en `answer_text`. Records van een
+    ander prompt-id of een onbekende engine tellen niet mee. Gebruikt door `prompt_detail`
+    (de scan) en door het scherm AI-zichtbaarheid.
     """
-    prompt = find_prompt(snapshot, prompt_id)
-    if prompt is None:
-        return None
-    url_id = _int(snapshot.get("url_id"))
-    text = str(prompt.get("prompt") or "")
-    records = prt.prompt_records(url_id, text, client=client)
-
     by_platform: dict[str, dict[str, dict[str, Any]]] = {}
     for record in records:
+        if not isinstance(record, dict):
+            continue
         platform = ENGINE_KEYS.get(str(record.get("engine") or "").strip().lower())
         ai_type = str(record.get("ai_type") or "").strip().lower()
         if platform is None or ai_type not in {"mentions", "links"} or not _belongs_to(record, prompt_id, text):
             continue
         by_platform.setdefault(platform, {}).setdefault(ai_type, record)
 
-    own_host = _host(snapshot.get("url"))
     platforms = []
     for p in DETAIL_ORDER:
         found = by_platform.get(p, {})
@@ -343,10 +363,25 @@ def prompt_detail(snapshot: Any, prompt_id: int, *, client: httpx.Client | None 
             "links": _links(link_record, own_host),
             "answer_text": answer,
         })
+    return platforms
+
+
+def prompt_detail(snapshot: Any, prompt_id: int, *, client: httpx.Client | None = None) -> dict[str, Any] | None:
+    """Actueel antwoord per platform voor één prompt uit de snapshot van een scan.
+
+    None als de snapshot niet `ok` is of de prompt er niet in staat. Fouten van
+    ProRankTracker gaan als `ProRankTrackerServiceError` door naar de aanroeper.
+    """
+    prompt = find_prompt(snapshot, prompt_id)
+    if prompt is None:
+        return None
+    url_id = _int(snapshot.get("url_id"))
+    text = str(prompt.get("prompt") or "")
+    records = prt.prompt_records(url_id, text, client=client)
     return {
         "prompt_id": prompt_id,
         "prompt": text,
         "url": snapshot.get("url"),
         "fetched_at": _now_iso(),
-        "platforms": platforms,
+        "platforms": parse_records(records, prompt_id, text, _host(snapshot.get("url"))),
     }

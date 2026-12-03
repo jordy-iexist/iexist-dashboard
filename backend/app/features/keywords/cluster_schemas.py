@@ -29,11 +29,13 @@ class ClustersWeek(BaseModel):
 
 
 class ClustersSummary(BaseModel):
-    keyword_count: int = 0
-    cluster_count: int = 0  # zonder het restcluster "Losse zoekwoorden"
+    keyword_count: int = 0  # gevolgd (ProRankTracker) + Search Console
+    tracked_count: int = 0  # waarvan gevolgd in ProRankTracker
+    cluster_count: int = 0  # zonder het restcluster "Overig"
+    page_count: int = 0  # unieke doelpagina's in de clusters (zonder "Overig")
     cannibalization_count: int = 0  # alleen open problemen
     wrong_page_count: int = 0  # alleen open problemen
-    skipped_keywords: list[str] = Field(default_factory=list)  # zoekwoorden zonder SERP
+    skipped_keywords: list[str] = Field(default_factory=list)  # altijd leeg (geen Ahrefs meer)
 
 
 class CompetingPages(BaseModel):
@@ -47,26 +49,31 @@ class CompetingPages(BaseModel):
 class ClusterKeyword(BaseModel):
     keyword: str
     keyword_key: str
-    volume: int | None = None
-    position: int | None = None  # None = geen ranking in de top 100
-    ranking_url: str | None = None
+    volume: int | None = None  # zoekvolume per maand (ProRankTracker); None bij alleen Search Console
+    impressions: int | None = None  # vertoningen in Search Console over 90 dagen
+    clicks: int | None = None  # klikken in Search Console over 90 dagen
+    position: int | None = None  # None = geen ranking (PRT top 100 / Search Console ≤ 50)
+    ranking_url: str | None = None  # eigen pagina waarmee het zoekwoord nu rankt
+    target_page: str | None = None  # doelpagina; None = nog geen geschikte pagina
+    tracked: bool = False  # gevolgd in ProRankTracker
     status: ClusterKeywordStatus  # opgeloste problemen tellen niet mee
     competing: CompetingPages | None = None  # alleen bij cannibalization
     issue_key: str | None = None  # sleutel van het open probleem
 
 
 class Cluster(BaseModel):
-    id: str  # slug van het kernzoekwoord; restcluster "losse-zoekwoorden"
+    id: str  # slug van de naam; restcluster "overig" (altijd onderaan)
     name: str
     is_rest: bool = False
-    target_url: str | None = None  # None = nog geen doelpagina ("nieuwe pagina")
+    target_url: str | None = None  # eerste van `pages`; None = nog geen doelpagina ("nieuwe pagina")
+    pages: list[str] = Field(default_factory=list)  # doelpagina's, meeste zoekwoorden eerst
     keyword_count: int = 0
     volume_total: int = 0
+    impressions_total: int = 0
     avg_position: float | None = None
     score: int = 0  # 0–100, open problemen tellen mee
     open_issue_count: int = 0
-    shared_urls: int = 0  # drempel waarop gegroepeerd is
-    keywords: list[ClusterKeyword] = Field(default_factory=list)  # volume aflopend
+    keywords: list[ClusterKeyword] = Field(default_factory=list)  # volume, daarna vertoningen aflopend
 
 
 class ClusterIssueWeek(BaseModel):
@@ -98,8 +105,8 @@ class ClustersOverview(BaseModel):
     error_message: str | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
-    ahrefs_units: int | None = None  # verbruik van de laatste geslaagde run
-    max_units: int = 0  # plafond per run (`settings.ahrefs_clusters_max_units`)
+    ahrefs_units: int | None = None  # verbruik van de laatste geslaagde run (sinds de indeling op onderwerp 0)
+    max_units: int = 0  # plafond per run (`settings.ahrefs_clusters_max_units`; niet meer gebruikt)
     gsc_state: ClustersGscState | None = None  # None zolang er geen voltooide run is
     gsc_message: str | None = None
     weeks: list[ClustersWeek] = Field(default_factory=list)  # leeg als gsc_state != ok

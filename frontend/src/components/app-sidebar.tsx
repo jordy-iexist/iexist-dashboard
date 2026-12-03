@@ -37,10 +37,12 @@ import {
   Users,
   Puzzle,
   Lightbulb,
+  BadgeEuro,
   FileSearch,
   Telescope,
   Map as MapIcon,
   Network,
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 
@@ -125,6 +127,8 @@ const KEYWORD_OPPORTUNITIES_INACTIVE_URL = "#zoekwoorden-kansen";
 const KEYWORD_DETAIL_INACTIVE_URL = "#zoekwoorden-detail";
 // Past op geen enkel pad: het menu-item "Zoekwoordonderzoek" (Zoekwoorden) is dan niet actief.
 const KEYWORD_RESEARCH_INACTIVE_URL = "#zoekwoorden-onderzoek";
+// Past op geen enkel pad: het menu-item "AI-zichtbaarheid" (Vindbaarheid) is dan niet actief.
+const AI_VISIBILITY_INACTIVE_URL = "#ai-zichtbaarheid";
 const SETTINGS_URL = "/dashboard/settings";
 // Past op geen enkel pad: zonder actieve klant is "Klantprofiel" nooit actief.
 const CUSTOMER_PROFILE_INACTIVE_URL = "#klantprofiel";
@@ -451,6 +455,10 @@ export function AppSidebar({
   const onSearchConsole = pathSection === "searchConsole";
   // Zoekwoordclusters: ook onder de klantpagina, met een eigen menu-item.
   const onClusters = pathSection === "clusters";
+  // Omzetpotentieel (ook de offerteversie): onder de klantpagina, met een eigen menu-item.
+  const onPotential = pathSection === "potentieel";
+  // AI-zichtbaarheid: ook onder de klantpagina, met een eigen item onder Vindbaarheid.
+  const onAiVisibility = pathSection === "aiZichtbaarheid";
   // Content briefs staan ook onder de klantpagina (het overzicht, en de brief zelf onder
   // een analyse), maar horen in het menu bij Content.
   const onContentBriefs = pathSection === "contentBriefs";
@@ -479,6 +487,8 @@ export function AppSidebar({
           !onAnalyses &&
           !onSearchConsole &&
           !onClusters &&
+          !onPotential &&
+          !onAiVisibility &&
           !onContentBriefs &&
           !onMonthlyReport &&
           !onKeywordCompetitors &&
@@ -579,6 +589,13 @@ export function AppSidebar({
                 };
               })
             : undefined,
+        },
+        {
+          title: "AI-zichtbaarheid",
+          // Het adres bevat de klant, dus op het scherm zelf telt het huidige pad als het adres.
+          url: onAiVisibility ? pathname : AI_VISIBILITY_INACTIVE_URL,
+          href: hrefFor("aiZichtbaarheid", CUSTOMERS_URL),
+          icon: Sparkles,
         },
       ],
     },
@@ -824,6 +841,20 @@ export function AppSidebar({
                     <Link href={hrefFor("clusters", CUSTOMERS_URL)}>
                       <Network />
                       <span>Clusters</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={onPotential}
+                    tooltip="Omzetpotentieel"
+                    className={itemClass}
+                  >
+                    <Link href={hrefFor("potentieel", CUSTOMERS_URL)}>
+                      <BadgeEuro />
+                      <span>Omzetpotentieel</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

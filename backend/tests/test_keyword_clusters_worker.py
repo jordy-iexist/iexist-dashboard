@@ -1,14 +1,14 @@
 """De taak van het scherm Clusters (features/keywords/worker/clusters.py).
 
-SQLite in een tijdelijke map; `SessionLocal` is vervangen. ProRankTracker (`organic_rows`), Ahrefs
-(`serp_overview`), Search Console (`collect_gsc`) en Claude (`cluster_ai.write_texts`) zijn nep;
-de rekenregels zijn echt. Geen netwerk. De taak draait direct via `.run(...)`.
+SQLite in een tijdelijke map; `SessionLocal` is vervangen. ProRankTracker (`organic_rows`), Search
+Console (`collect_queries`, `collect_gsc`) en Claude (`cluster_ai.group_clusters`,
+`cluster_ai.write_texts`) zijn nep; de rekenregels en de terugval zijn echt. Geen netwerk. De taak
+draait direct via `.run(...)`.
 """
 import tempfile
 import unittest
 import uuid
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -19,15 +19,13 @@ from app.db.models import Base, CustomerKeywordClusters as Row, CustomerWebsite
 from app.features.keywords.cluster_mappers import to_overview
 from app.features.keywords.services import cluster_ai, cluster_collect
 from app.features.keywords.services.cluster_ai import ClusterTexts
-from app.features.keywords.services.cluster_collect import GscResult
+from app.features.keywords.services.cluster_collect import GscResult, QueryResult
+from app.features.keywords.services.cluster_compute import ClusterDef, ClusterGrouping
 from app.features.keywords.worker import clusters as worker
-from app.services.ahrefs.client import AhrefsResult, AhrefsServiceError
 from app.services.anthropic.client import AnthropicServiceError
 
 USER = "user-1"
 USAGE = {"input_tokens": 1000, "output_tokens": 100}
-UNITS = 75
-SHARED = [f"https://s{n}.nl/" for n in range(6)]
 SERVICES = ["SEO", "Webdesign"]
 
 PRT_ROWS = [
@@ -37,21 +35,44 @@ PRT_ROWS = [
     {"name": "seo specialist", "rank": "12", "matchedurl": "https://klant.nl/seo", "localmonthlysearches": "500"},
     {"name": "logo", "rank": "NTH", "matchedurl": "None", "localmonthlysearches": "100"},
 ]
-KEYS = ["seo bureau", "seo uitbesteden", "seo specialist", "logo"]
 
 
-def serp(urls, units=UNITS):
-    return AhrefsResult(rows=[{"position": n, "url": u, "type": ["organic"]} for n, u in enumerate(urls, 1)],
-                        units=units)
+def q(query, page, impressions, position):
+    return {"query": query, "page": page, "impressions": float(impressions), "clicks": 1.0,
+            "position": float(position)}
+
+
+GSC_ROWS = [
+    # Twee eigen pagina's op "seo specialist": kannibalisatiekandidaat.
+    q("seo specialist", "https://klant.nl/seo", 100, 12), q("seo specialist", "https://klant.nl/blog/x", 60, 14),
+    q("webdesign ermelo", "https://klant.nl/webdesign-ermelo", 80, 5),
+    q("klant bv", "https://klant.nl/", 100, 1),  # merk
+]
+KEYS = ["seo bureau", "seo uitbesteden", "seo specialist", "logo", "webdesign ermelo"]
+
+
+def queries(rows=None, state="ok", message=None):
+    return QueryResult(state=state, message=message, property="sc-domain:klant.nl" if state == "ok" else None,
+                       rows=GSC_ROWS if rows is None else rows)
 
 
 def fake_gsc(customer, keywords, weeks):
-    """Kannibalisatie op "seo specialist": drie weken /seo, drie weken een blogpagina."""
+    """Weekdata: op "seo specialist" drie weken /seo, drie weken een blogpagina."""
     rows = []
     for index, week in enumerate(weeks):
         page, position = ("https://klant.nl/seo", 12.0) if index < 3 else ("https://klant.nl/blog/x", 14.0)
         rows.append({"date": week["start"], "page": page, "impressions": 10.0, "clicks": 0.0, "position": position})
     return GscResult(state="ok", property="sc-domain:klant.nl", rows={"seo specialist": rows})
+
+
+def claude_grouping(keywords, pages, **kwargs):
+    seo = "https://klant.nl/seo"
+    return ClusterGrouping(
+        clusters=[ClusterDef(id="c1", name="SEO", service="SEO"), ClusterDef(id="c2", name="Webdesign")],
+        assignment={"seo bureau": "c1", "seo uitbesteden": "c1", "seo specialist": "c1", "webdesign ermelo": "c2"},
+        targets={"seo bureau": seo, "seo uitbesteden": seo, "seo specialist": seo,
+                 "webdesign ermelo": "https://klant.nl/webdesign-ermelo", "logo": None},
+    ), USAGE, "claude-sonnet-5-5"
 
 
 class _Base(unittest.TestCase):
@@ -63,14 +84,12 @@ class _Base(unittest.TestCase):
         Base.metadata.create_all(engine)
         self.Session = sessionmaker(bind=engine)
         self._patch(worker, "SessionLocal", self.Session)
-        self._patch(worker, "settings", SimpleNamespace(ahrefs_clusters_max_units=6000))
         self.claude = self._patch(worker.claude, "is_configured", Mock(return_value=True))
         self.prt = self._patch(cluster_collect.rankings, "organic_rows", Mock(return_value=("ok", PRT_ROWS, None)))
-        self.serp = self._patch(cluster_collect.ahrefs, "serp_overview", Mock(side_effect=self._serp))
+        self.queries = self._patch(cluster_collect, "collect_queries", Mock(return_value=queries()))
         self.gsc = self._patch(cluster_collect, "collect_gsc", Mock(side_effect=fake_gsc))
+        self.group = self._patch(cluster_ai, "group_clusters", Mock(side_effect=claude_grouping))
         self.texts = self._patch(cluster_ai, "write_texts", Mock(side_effect=self._texts))
-        self.serp_urls = {"seo bureau": SHARED, "seo uitbesteden": SHARED, "seo specialist": SHARED,
-                          "logo": ["https://logo.nl/"]}
 
         self.customer_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
@@ -82,13 +101,10 @@ class _Base(unittest.TestCase):
                                             "services": [{"name": name} for name in SERVICES]}))
             db.commit()
 
-    def _serp(self, keyword, **kwargs):
-        return serp(self.serp_urls[keyword])
-
     def _texts(self, raw, **kwargs):
         issues = {i["key"]: {"title": f"Titel {i['keyword']}", "explanation": "Uitleg van Claude.",
                              "advice": "Advies van Claude."} for i in raw["issues"]}
-        return ClusterTexts(names={"seo-bureau": "SEO-diensten"}, issues=issues), USAGE, "claude-sonnet-5-5"
+        return ClusterTexts(issues=issues), USAGE, "claude-sonnet-5-5"
 
     def _patch(self, target, name, value):
         patcher = patch.object(target, name, value)
@@ -113,8 +129,8 @@ class _Base(unittest.TestCase):
 
     def previous(self):
         """Een geslaagde vorige run met een herkenbare clusternaam."""
-        return {"clusters": [{"id": "oud", "name": "Oud cluster", "is_rest": False, "target_url": None,
-                              "keywords": []}], "issues": [], "serps": {}}
+        return {"version": 2, "clusters": [{"id": "oud", "name": "Oud cluster", "is_rest": False,
+                                            "target_url": None, "pages": [], "keywords": []}], "issues": []}
 
 
 class RunTest(_Base):
@@ -125,90 +141,115 @@ class RunTest(_Base):
         self.assertEqual((row.status, row.error_message), ("completed", None))
         self.assertIsNotNone(row.started_at)
         self.assertIsNotNone(row.completed_at)
-        self.assertEqual(row.ahrefs_units, 4 * UNITS)
-        self.assertEqual((row.ai_usage["calls"], row.ai_usage["input_tokens"]), (1, 1000))
+        self.assertEqual(row.ahrefs_units, 0)
+        # Beide Claude-aanroepen tellen mee.
+        self.assertEqual((row.ai_usage["calls"], row.ai_usage["input_tokens"]), (2, 2000))
         self.prt.assert_called_once_with("https://klant.nl/")
-        self.assertEqual([c.args[0] for c in self.serp.call_args_list], KEYS)
-        self.assertEqual(self.serp.call_args.kwargs["country"], "nl")
-        customer, keywords, weeks = self.gsc.call_args.args
+        customer = self.queries.call_args.args[0]
         self.assertEqual((customer.base_url, customer.gsc_property), ("https://klant.nl/", "sc-domain:klant.nl"))
+
+        keywords, pages = self.group.call_args.args
         self.assertEqual([k["keyword_key"] for k in keywords], KEYS)
+        self.assertEqual([k["tracked"] for k in keywords], [True, True, True, True, False])
+        self.assertIn("https://klant.nl/webdesign-ermelo", pages)
+        self.assertEqual(self.group.call_args.kwargs,
+                         {"services": SERVICES, "company_type": "Webbureau", "service_area": "Utrecht"})
+        # Weekdata alleen voor de kannibalisatiekandidaten.
+        _customer, candidates, weeks = self.gsc.call_args.args
+        self.assertEqual([c["keyword_key"] for c in candidates], ["seo specialist"])
         self.assertEqual(len(weeks), 6)
         self.assertEqual(self.texts.call_args.kwargs,
                          {"services": SERVICES, "company_type": "Webbureau", "service_area": "Utrecht"})
 
         data = row.data
-        self.assertTrue(data["ai_used"])
-        self.assertEqual(set(data["serps"]), set(KEYS))
-        self.assertEqual([c["name"] for c in data["clusters"]], ["SEO-diensten", "Losse zoekwoorden"])
-        self.assertEqual(sorted(i["type"] for i in data["issues"]), ["cannibalization", "wrong_page"])
+        self.assertEqual((data["version"], data["ai_grouping"], data["ai_used"]), (2, True, True))
+        self.assertEqual([c["name"] for c in data["clusters"]], ["SEO", "Webdesign", "Overig"])
+        self.assertEqual(sorted((i["type"], i["keyword"]) for i in data["issues"]),
+                         [("cannibalization", "seo specialist"), ("wrong_page", "seo uitbesteden")])
         self.assertTrue(all(i["advice"] == "Advies van Claude." for i in data["issues"]))
 
         body = to_overview(row)
-        self.assertEqual((body.status, body.gsc_state, body.ahrefs_units, len(body.weeks)), ("completed", "ok", 300, 6))
-        self.assertEqual((body.summary.cluster_count, body.summary.cannibalization_count,
-                          body.summary.wrong_page_count, body.summary.skipped_keywords), (1, 1, 1, []))
+        self.assertEqual((body.status, body.gsc_state, body.ahrefs_units, len(body.weeks)), ("completed", "ok", 0, 6))
+        summary = body.summary
+        self.assertEqual((summary.keyword_count, summary.tracked_count, summary.cluster_count, summary.page_count,
+                          summary.cannibalization_count, summary.wrong_page_count, summary.skipped_keywords),
+                         (5, 4, 2, 2, 1, 1, []))
+        self.assertEqual(body.clusters[0].pages, ["https://klant.nl/seo"])
 
-    def test_claude_error_keeps_fixed_texts(self):
+    def test_grouping_error_uses_fallback(self):
+        self.group.side_effect = AnthropicServiceError("Claude is overbelast.", code="overloaded")
+        self.add_row()
+        with self.assertLogs(worker.logger, "WARNING"):
+            row = self.run_task()
+        self.assertEqual(row.status, "completed")
+        data = row.data
+        self.assertFalse(data["ai_grouping"])
+        # De diensten als clusters; "webdesign ermelo" bij Webdesign, "logo" in Overig.
+        self.assertEqual([(c["name"], len(c["keywords"])) for c in data["clusters"]],
+                         [("SEO", 3), ("Webdesign", 1), ("Overig", 1)])
+        # Doelpagina = rankende pagina: geen verkeerde pagina, wel de kannibalisatie.
+        self.assertEqual([i["type"] for i in data["issues"]], ["cannibalization"])
+        self.assertEqual(row.ai_usage["calls"], 1)
+
+    def test_empty_grouping_uses_fallback(self):
+        self.group.side_effect = None
+        self.group.return_value = (ClusterGrouping(), USAGE, "claude-sonnet-5-5")
+        self.add_row()
+        with self.assertLogs(worker.logger, "WARNING"):
+            row = self.run_task()
+        self.assertEqual((row.status, row.data["ai_grouping"]), ("completed", False))
+        self.assertEqual(row.ai_usage["calls"], 2)
+
+    def test_text_error_keeps_fixed_texts(self):
         self.texts.side_effect = AnthropicServiceError("Claude is overbelast.", code="overloaded")
         self.add_row()
         with self.assertLogs(worker.logger, "WARNING"):
             row = self.run_task()
         self.assertEqual(row.status, "completed")
         self.assertFalse(row.data["ai_used"])
-        self.assertEqual(row.data["clusters"][0]["name"], "seo bureau")
+        self.assertEqual(row.data["clusters"][0]["name"], "SEO")
         self.assertTrue(all(i["advice"] is None for i in row.data["issues"]))
-        self.assertEqual(row.ai_usage["calls"], 0)
+        self.assertEqual(row.ai_usage["calls"], 1)
 
     def test_without_claude(self):
         self.claude.return_value = False
         self.add_row()
         row = self.run_task()
+        self.group.assert_not_called()
         self.texts.assert_not_called()
-        self.assertEqual((row.status, row.data["ai_used"]), ("completed", False))
+        self.assertEqual((row.status, row.data["ai_grouping"], row.data["ai_used"]), ("completed", False, False))
+        self.assertEqual(row.ai_usage["calls"], 0)
 
-    def test_no_claude_call_without_clusters_or_issues(self):
-        self.serp_urls = {k: [f"https://{k.replace(' ', '')}.nl/{n}" for n in range(10)] for k in KEYS}
-        self.gsc.side_effect = None
-        self.gsc.return_value = GscResult(state="ok")
+    def test_no_texts_call_without_issues(self):
+        self.queries.return_value = queries(rows=[q("webdesign ermelo", "https://klant.nl/webdesign-ermelo", 80, 5)])
+        self.prt.return_value = ("ok", PRT_ROWS[:1], None)
         self.add_row()
         row = self.run_task()
+        self.gsc.assert_not_called()
         self.texts.assert_not_called()
-        self.assertEqual([c["id"] for c in row.data["clusters"]], ["losse-zoekwoorden"])
+        self.assertEqual(row.data["issues"], [])
 
     def test_gsc_without_property_still_completes(self):
-        self.gsc.side_effect = None
-        self.gsc.return_value = GscResult(state="no_property", message="Niet in Search Console.")
+        self.queries.return_value = queries(rows=[], state="no_property", message="Niet in Search Console.")
         self.add_row()
         row = self.run_task()
+        self.gsc.assert_not_called()
+        self.assertEqual([k["keyword_key"] for k in self.group.call_args.args[0]], KEYS[:4])
         body = to_overview(row)
         self.assertEqual((body.status, body.gsc_state, body.gsc_message, body.weeks),
                          ("completed", "no_property", "Niet in Search Console.", []))
         self.assertEqual((body.summary.cannibalization_count, body.summary.wrong_page_count), (0, 1))
 
-    def test_reuses_previous_serps(self):
-        fresh = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
-        old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
-        previous = {**self.previous(), "serps": {
-            "seo bureau": {"keyword": "seo bureau", "urls": SHARED, "fetched_at": fresh},
-            "seo uitbesteden": {"keyword": "seo uitbesteden", "urls": SHARED, "fetched_at": fresh},
-            "seo specialist": {"keyword": "seo specialist", "urls": SHARED, "fetched_at": old},
-        }}
-        self.add_row(status="pending", data=previous)
-        row = self.run_task()
-        self.assertEqual([c.args[0] for c in self.serp.call_args_list], ["seo specialist", "logo"])
-        self.assertEqual(row.ahrefs_units, 2 * UNITS)
-        self.assertEqual(row.data["serps"]["seo bureau"]["fetched_at"], fresh)
-        self.assertNotEqual(row.data["serps"]["seo specialist"]["fetched_at"], old)
-
-    def test_budget_skips_keywords(self):
-        self._patch(worker, "settings", SimpleNamespace(ahrefs_clusters_max_units=200))
+    def test_without_prt_uses_search_console(self):
+        self.prt.return_value = ("not_configured", [], None)
         self.add_row()
         row = self.run_task()
         self.assertEqual(row.status, "completed")
-        self.assertEqual(self.serp.call_count, 2)
-        self.assertEqual(row.data["skipped_keywords"], ["seo specialist", "logo"])
-        self.assertLessEqual(row.ahrefs_units, 200)
+        self.assertEqual([k["keyword_key"] for k in self.group.call_args.args[0]],
+                         ["seo specialist", "webdesign ermelo"])
+        body = to_overview(row)
+        self.assertEqual((body.summary.keyword_count, body.summary.tracked_count), (2, 0))
+        self.assertIn("ProRankTracker is niet gekoppeld", row.data["prt_message"])
 
     def test_resolved_and_tasks_survive(self):
         self.add_row(resolved=["abc"], tasks={"abc": "kaart-1"}, data=self.previous())
@@ -230,24 +271,27 @@ class RunTest(_Base):
 
 
 class FailTest(_Base):
-    def test_prt_error_fails_and_keeps_previous(self):
+    def test_no_keywords_fails_and_keeps_previous(self):
         self.prt.return_value = ("not_tracked", [], None)
+        self.queries.return_value = queries(rows=[], state="no_property", message="Niet in Search Console.")
         self.add_row(data=self.previous(), ahrefs_units=123)
         with self.assertLogs(worker.logger, "WARNING"):
             row = self.run_task()
         self.assertEqual(row.status, "failed")
-        self.assertEqual(row.error_message, cluster_collect.PRT_MESSAGES["not_tracked"])
+        self.assertIn(cluster_collect.PRT_MESSAGES["not_tracked"], row.error_message)
+        self.assertIn("Niet in Search Console.", row.error_message)
         self.assertEqual((row.data, row.ahrefs_units), (self.previous(), 123))
-        self.serp.assert_not_called()
+        self.group.assert_not_called()
 
-    def test_fatal_ahrefs_error_fails(self):
-        self.serp.side_effect = AhrefsServiceError("Ahrefs-sleutel ontbreekt.", code="not_configured")
-        self.add_row(data=self.previous())
+    def test_only_brand_queries_fails(self):
+        self.prt.return_value = ("not_configured", [], None)
+        self.queries.return_value = queries(rows=[q("klant", "https://klant.nl/", 100, 1),
+                                                  q("iets anders", "https://klant.nl/x", 5, 70)])
+        self.add_row()
         with self.assertLogs(worker.logger, "WARNING"):
             row = self.run_task()
         self.assertEqual(row.status, "failed")
-        self.assertIn("SERP's niet opgehaald bij Ahrefs", row.error_message)
-        self.assertEqual(row.data, self.previous())
+        self.assertIn(cluster_collect.NO_GSC_QUERIES, row.error_message)
 
     def test_unexpected_error(self):
         self.gsc.side_effect = RuntimeError("geheim detail")
@@ -260,7 +304,7 @@ class FailTest(_Base):
         self.assertEqual(row.data, self.previous())
 
     def test_timeout(self):
-        self.serp.side_effect = SoftTimeLimitExceeded()
+        self.queries.side_effect = SoftTimeLimitExceeded()
         self.add_row()
         with self.assertLogs(worker.logger, "WARNING"):
             row = self.run_task()

@@ -1541,6 +1541,105 @@ class CustomerKeywordClusters(Base):
     )
 
 
+class CustomerAiVisibility(Base):
+    """AI-zichtbaarheid per klant (Vindbaarheid › AI-zichtbaarheid), uit ProRankTracker.
+
+    Eén rij per klant. Vernieuwen vervangt `data` en `answers` pas als de nieuwe run klaar is
+    (blijven staan als een run faalt). `data` is de snapshot zonder antwoordteksten
+    (`features/ai_visibility/services/compute.build_data`); `answers` bevat per prompt de
+    antwoordtekst, vermeldingen en links per platform. `history` is `{"runs": [...], "daily": [...]}`:
+    per vernieuwing hooguit één regel per dag (met share of voice per domein) en de doorlopende
+    dagreeks genoemd-% (hooguit 120 dagen); oudere rijen hebben alleen de lijst met regels.
+    `suggestions` is het laatste
+    promptvoorstel van Claude en wordt door een run niet aangeraakt. `analysis` is de cache van
+    de Claude-analyse van de antwoorden (merken, sentiment, onderwerpen; per antwoord op een hash
+    van platform + tekst, `features/ai_visibility/services/analyze.py`). `tasks` koppelt
+    adviespunten aan kaarten op de werkvoorraad.
+    """
+
+    __tablename__ = "customer_ai_visibility"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # none (alleen een voorstel, nog nooit vernieuwd) | pending | running | completed | failed
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="none", server_default=text("'none'")
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    answers: Mapped[Any] = mapped_column(JSON, nullable=True)
+    history: Mapped[Any] = mapped_column(JSON, nullable=True)
+    suggestions: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Claude-verbruik (`AiUsage`) van deze klant bij elkaar opgeteld: promptvoorstellen en de
+    # analyse van de antwoorden bij elke meting (het verbruik van de laatste run staat ook in
+    # `analysis.usage`).
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    analysis: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Adviespunt (`key`) → kaart-id op de werkvoorraad.
+    tasks: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Start van de laatste run en einde van de laatste geslaagde run.
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker: wordt bij elke statuswissel bijgewerkt.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordPotential(Base):
+    """Instellingen van het scherm Zoekwoorden › Omzetpotentieel per klant.
+
+    Eén rij per klant; de berekening zelf wordt niet opgeslagen (PRT-posities en de CTR-curve
+    komen live binnen). `assumptions` bevat alleen wat zelf is ingesteld
+    (`visit_to_lead`, `lead_to_client` als fractie 0–1, `client_value_eur`, `ctr_mode`); een
+    ontbrekende sleutel = de standaardwaarde. `overrides` is `{keyword_key: {target, hours}}`
+    (zie `features/keywords/potential_schemas.py`).
+
+    `ahrefs_*` is de bewaarde Ahrefs-ophaling (positie 1–50, hooguit 200 zoekwoorden):
+    `ahrefs_rows` is een lijst `{keyword, position, volume, url}`; `target`/`country` horen bij de
+    stand. Na 30 dagen (of met "Ahrefs vernieuwen") wordt opnieuw opgehaald; bij een fout blijft de
+    vorige stand staan en staat de fout in `ahrefs_error` (zie `services/potential_collect.py`).
+    """
+
+    __tablename__ = "customer_keyword_potential"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    assumptions: Mapped[Any] = mapped_column(JSON, nullable=True)
+    overrides: Mapped[Any] = mapped_column(JSON, nullable=True)
+    ahrefs_rows: Mapped[Any] = mapped_column(JSON, nullable=True)
+    ahrefs_target: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ahrefs_country: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Verbruikte Ahrefs-units van de laatste geslaagde ophaling.
+    ahrefs_units: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    # Laatste geslaagde ophaling (ook bij 0 rijen); leeg zolang er nooit iets is opgehaald.
+    ahrefs_fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ahrefs_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+
+
 class CustomerKeywordDetail(Base):
     """Zoekwoorddetail per klant en zoekwoord (Zoekwoorden › Zoekwoorddetail).
 

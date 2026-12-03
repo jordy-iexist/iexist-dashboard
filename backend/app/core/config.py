@@ -305,6 +305,28 @@ class Settings(BaseSettings):
         validation_alias="WORK_QUEUE_GSC_HOUR",
     )
 
+    # AI-zichtbaarheid: wekelijkse meting (Celery beat) van alle klanten waarvan de site in de
+    # AI-tracking van ProRankTracker staat. Globale noodrem; de knop Vernieuwen werkt ook als
+    # deze uit staat.
+    ai_visibility_weekly_enabled: bool = Field(
+        default=True,
+        validation_alias="AI_VISIBILITY_WEEKLY_ENABLED",
+    )
+    # Dag van de week zoals celery `crontab(day_of_week=...)`: 0 = zondag, 1 = maandag.
+    ai_visibility_weekly_weekday: int = Field(
+        default=1,
+        ge=0,
+        le=6,
+        validation_alias="AI_VISIBILITY_WEEKLY_WEEKDAY",
+    )
+    # Uur (Europe/Amsterdam) waarop de wekelijkse meting start; vóór de werkvoorraad-ronde.
+    ai_visibility_weekly_hour: int = Field(
+        default=5,
+        ge=0,
+        le=23,
+        validation_alias="AI_VISIBILITY_WEEKLY_HOUR",
+    )
+
     # Bureau-overzicht: dagelijkse momentopname van de ProRankTracker-posities per klant
     # (Celery beat, 07:00 Europe/Amsterdam). Globale noodrem; de knop "Posities vernieuwen"
     # werkt ook als deze uit staat.
@@ -447,6 +469,10 @@ class Settings(BaseSettings):
     # Model van "Aanvullen vanuit website (AI)" op het klantprofiel (één aanroep per klik).
     customer_profile_model: str = Field(
         default="claude-sonnet-5-5", validation_alias="CUSTOMER_PROFILE_MODEL"
+    )
+    # Model van het promptvoorstel op het scherm AI-zichtbaarheid (één aanroep per klik).
+    anthropic_ai_visibility_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="ANTHROPIC_AI_VISIBILITY_MODEL"
     )
     # Grens per aanroep (de aanroepen streamen niet: dit is de hele generatietijd).
     anthropic_timeout_seconds: float = Field(

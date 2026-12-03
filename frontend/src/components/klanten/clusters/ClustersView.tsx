@@ -39,7 +39,7 @@ const CLUSTER_PARAM = "cluster"
 /** Wat er gebeurt tijdens een lopende run. */
 const STATUS_LINES: Partial<Record<ClustersStatus, string>> = {
   pending: "In de wachtrij…",
-  running: "Zoekwoorden ophalen, top 10's vergelijken en kannibalisatie controleren…",
+  running: "Zoekwoorden ophalen, indelen op onderwerp en kannibalisatie controleren…",
 }
 
 /** Terugval als de backend geen eigen uitleg meegeeft. */
@@ -57,13 +57,25 @@ function plural(count: number, one: string, many: string) {
   return `${formatInt(count)} ${count === 1 ? one : many}`
 }
 
-/** "38 zoekwoorden gegroepeerd in 6 clusters op basis van SERP-overlap · 1 kannibalisatieprobleem en … gevonden". */
+/**
+ * "120 zoekwoorden (21 gevolgd, rest uit Search Console) in 6 clusters en 14 pagina’s · 1 kannibalisatieprobleem
+ * en … gevonden".
+ */
 function summaryLine(summary: ClustersSummary, gscOk: boolean) {
-  const grouped = `${plural(summary.keyword_count, "zoekwoord", "zoekwoorden")} gegroepeerd in ${plural(
+  const rest = summary.keyword_count - summary.tracked_count
+  const source =
+    summary.tracked_count > 0 && rest > 0
+      ? ` (${formatInt(summary.tracked_count)} gevolgd, rest uit Search Console)`
+      : summary.tracked_count > 0
+        ? " (gevolgd in ProRankTracker)"
+        : summary.keyword_count > 0
+          ? " (uit Search Console)"
+          : ""
+  const grouped = `${plural(summary.keyword_count, "zoekwoord", "zoekwoorden")}${source} in ${plural(
     summary.cluster_count,
     "cluster",
     "clusters"
-  )} op basis van SERP-overlap`
+  )} en ${plural(summary.page_count, "pagina", "pagina’s")}`
   const problems: string[] = []
   if (summary.cannibalization_count > 0) {
     problems.push(plural(summary.cannibalization_count, "kannibalisatieprobleem", "kannibalisatieproblemen"))
@@ -104,18 +116,15 @@ function StartCard({
         Nog geen clusters berekend
       </h2>
       <p className="max-w-xl text-[13px] text-muted-foreground">
-        Neem de gevolgde zoekwoorden van {customerName} uit ProRankTracker, haal per zoekwoord de top 10 op uit
-        Ahrefs en groepeer de zoekwoorden die genoeg dezelfde URL&apos;s delen: die kan één pagina samen bedienen.
-        Met Search Console wordt daarna per zoekwoord gekeken of meerdere eigen pagina&apos;s om dezelfde plek
+        Neem de zoekwoorden van {customerName} uit ProRankTracker en Search Console (laatste 90 dagen). Claude deelt
+        ze in op onderwerp, met de diensten uit het klantprofiel, en kiest per zoekwoord de pagina die erop zou
+        moeten ranken. Met Search Console wordt daarna gekeken of meerdere eigen pagina&apos;s om dezelfde plek
         concurreren (kannibalisatie).
       </p>
       <Button onClick={onStart} disabled={busy} className="mt-1 font-semibold">
         {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
         {overview.status === "failed" ? "Opnieuw proberen" : "Clusters berekenen"}
       </Button>
-      <p className="text-xs text-muted-foreground">
-        Kost hooguit {formatInt(overview.max_units)} Ahrefs-units.
-      </p>
     </section>
   )
 }
@@ -212,7 +221,6 @@ export function ClustersView({ customerId, customerName }: ClustersViewProps) {
     : []
   const gscState = overview?.gsc_state ?? null
   const gscNotice = gscState && gscState !== "ok" ? overview?.gsc_message || GSC_FALLBACK[gscState] : null
-  const skipped = overview?.summary.skipped_keywords ?? []
   const statusLine = overview ? STATUS_LINES[overview.status] : undefined
   const completedAt = formatShortDate(overview?.completed_at)
   const startDisabled = !overview || active || busy
@@ -237,26 +245,12 @@ export function ClustersView({ customerId, customerName }: ClustersViewProps) {
             <p className="text-[13px] text-muted-foreground">{summaryLine(overview.summary, gscState === "ok")}</p>
           ) : (
             <p className="text-[13px] text-muted-foreground">
-              Welke gevolgde zoekwoorden kan één pagina samen bedienen, en waar concurreren eigen pagina&apos;s met
+              Welke zoekwoorden horen bij welk onderwerp en welke pagina, en waar concurreren eigen pagina&apos;s met
               elkaar of rankt de verkeerde pagina?
             </p>
           )}
-          {overview && hasResult && (completedAt || skipped.length > 0) && (
-            <p className="text-xs text-muted-foreground">
-              {completedAt && (
-                <>
-                  {`Berekend op ${completedAt}`}
-                  {overview.ahrefs_units != null &&
-                    ` · ${formatInt(overview.ahrefs_units)} Ahrefs-units (plafond ${formatInt(overview.max_units)})`}
-                </>
-              )}
-              {skipped.length > 0 && (
-                <span className="text-amber-700 dark:text-amber-400" title={skipped.join("\n")}>
-                  {completedAt && " · "}
-                  {plural(skipped.length, "zoekwoord", "zoekwoorden")} overgeslagen (unitplafond)
-                </span>
-              )}
-            </p>
+          {overview && hasResult && completedAt && (
+            <p className="text-xs text-muted-foreground">Berekend op {completedAt}</p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -265,9 +259,7 @@ export function ClustersView({ customerId, customerName }: ClustersViewProps) {
               title={
                 active
                   ? "Er loopt al een berekening; wacht tot die klaar is."
-                  : overview
-                    ? `Berekent de clusters opnieuw (hooguit ${formatInt(overview.max_units)} Ahrefs-units).`
-                    : undefined
+                  : "Haalt de zoekwoorden opnieuw op en deelt ze opnieuw in."
               }
             >
               {recalcButton()}
@@ -285,7 +277,7 @@ export function ClustersView({ customerId, customerName }: ClustersViewProps) {
             <span
               title={
                 selected?.is_rest
-                  ? "Losse zoekwoorden vormen geen cluster om samen te analyseren."
+                  ? "Overig vormt geen cluster om samen te analyseren."
                   : "Kies eerst een cluster."
               }
             >
@@ -355,8 +347,8 @@ export function ClustersView({ customerId, customerName }: ClustersViewProps) {
             <section className="rounded-xl border border-dashed bg-card px-6 py-10 text-center">
               <h2 className="text-base font-semibold">Geen zoekwoorden om te clusteren</h2>
               <p className="mx-auto mt-1 max-w-xl text-[13px] text-muted-foreground">
-                Er zijn voor {customerName} geen gevolgde zoekwoorden in ProRankTracker gevonden. Voeg ze daar toe en
-                bereken de clusters opnieuw.
+                Er zijn voor {customerName} geen zoekwoorden in ProRankTracker of Search Console gevonden. Volg ze in
+                ProRankTracker of koppel de site in Search Console en bereken de clusters opnieuw.
               </p>
             </section>
           ) : (

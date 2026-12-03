@@ -17,6 +17,7 @@ export type CustomerSection =
   | "contentBriefs"
   | "searchConsole"
   | "clusters"
+  | "potentieel"
   | "maandrapport"
   | "zoekwoordConcurrenten"
   | "zoekwoordThemakaart"
@@ -25,6 +26,7 @@ export type CustomerSection =
   | "zoekwoordDetail"
   | "zoekwoordOnderzoek"
   | "seoGeo"
+  | "aiZichtbaarheid"
   | "oplevering"
   | "analytics"
   | "blogs"
@@ -103,6 +105,8 @@ export function customerHref(
       return `/dashboard/klanten/${id}/search-console`
     case "clusters":
       return `/dashboard/klanten/${id}/clusters`
+    case "potentieel":
+      return `/dashboard/klanten/${id}/potentieel`
     case "maandrapport":
       return `/dashboard/klanten/${id}/maandrapport`
     case "zoekwoordConcurrenten":
@@ -119,6 +123,8 @@ export function customerHref(
       return `/dashboard/klanten/${id}/zoekwoorden/onderzoek`
     case "seoGeo":
       return `/dashboard/livegang/seo-geo/${id}`
+    case "aiZichtbaarheid":
+      return `/dashboard/klanten/${id}/ai-zichtbaarheid`
     case "oplevering":
       return `/dashboard/livegang/oplevering/${id}`
     case "analytics":
@@ -144,14 +150,19 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "search-console") return "searchConsole"
     // Zoekwoordclusters; klant wisselen blijft op dit scherm (het gekozen cluster vervalt).
     if (second === "clusters") return "clusters"
+    // Omzetpotentieel (ook de offerteversie); klant wisselen blijft op het scherm zelf.
+    if (second === "potentieel") return "potentieel"
     // Maandrapport; klant wisselen blijft op dit scherm (de gekozen maand vervalt).
     if (second === "maandrapport") return "maandrapport"
+    // AI-zichtbaarheid; klant wisselen blijft op dit scherm.
+    if (second === "ai-zichtbaarheid") return "aiZichtbaarheid"
     // Klantprofiel (het oude adres /bewerken stuurt door); klant wisselen blijft op het profiel.
     if (second === "profiel" || second === "bewerken") return "profiel"
-    // Zoekwoorden: elk scherm (Concurrenten, Themakaart, Content gap, Zoekwoordkansen, Zoekwoorddetail,
-    // Zoekwoordonderzoek) is een eigen onderdeel; klant wisselen blijft op hetzelfde scherm (bij
-    // Zoekwoorddetail zonder zoekwoord, dus op het zoekveld; vanaf de printpagina van het
-    // onderzoek op het onderzoek zelf). Een onbekend of leeg subpad telt als Concurrenten.
+    // Zoekwoorden: elk scherm (Concurrenten, Themakaart, Content gap, Zoekwoordkansen,
+    // Zoekwoorddetail, Zoekwoordonderzoek) is een eigen onderdeel; klant wisselen blijft op hetzelfde
+    // scherm (bij Zoekwoorddetail zonder zoekwoord, dus op het zoekveld; vanaf de printpagina van het
+    // onderzoek). Een onbekend of leeg subpad
+    // telt als Concurrenten.
     if (second === "zoekwoorden") {
       if (third === "themakaart") return "zoekwoordThemakaart"
       if (third === "content-gap") return "zoekwoordContentGap"

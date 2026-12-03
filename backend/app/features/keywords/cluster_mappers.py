@@ -3,7 +3,9 @@
 Pure functies. De weergave komt uit `cluster_compute.build_view(data, resolved, tasks)`: de
 keuzes van de specialist (opgelost, taak) worden daar op de ruwe run-uitkomst toegepast. Tijdens
 een run (`pending`/`running`) en na een mislukte run staat `data` van de vorige geslaagde run nog
-in de rij, zodat het scherm niet leeg wordt. Een lege of ongeldige `data` geldt als afwezig.
+in de rij, zodat het scherm niet leeg wordt. Een lege of ongeldige `data`, of data van een andere
+`RAW_VERSION` (van vóór de indeling op onderwerp), geldt als afwezig: het scherm vraagt dan om
+opnieuw te berekenen.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from app.core.config import settings
 from app.db.models import CustomerKeywordClusters
 from app.features.competitor_analysis.mappers import _choice
 from app.features.keywords.cluster_schemas import ClustersOverview, ClustersStatus
-from app.features.keywords.services.cluster_compute import build_view, empty_view
+from app.features.keywords.services.cluster_compute import RAW_VERSION, build_view, empty_view
 from app.features.launch_checklist.services.scan_recovery import as_utc
 
 logger = logging.getLogger(__name__)
@@ -37,7 +39,8 @@ def tasks_of(row: CustomerKeywordClusters | None) -> dict[str, str]:
 
 
 def _has_data(row: CustomerKeywordClusters | None) -> bool:
-    return row is not None and isinstance(row.data, dict) and isinstance(row.data.get("clusters"), list)
+    return (row is not None and isinstance(row.data, dict) and row.data.get("version") == RAW_VERSION
+            and isinstance(row.data.get("clusters"), list))
 
 
 def to_overview(row: CustomerKeywordClusters | None) -> ClustersOverview:

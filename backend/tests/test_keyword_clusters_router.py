@@ -23,13 +23,12 @@ from app.features.keywords.cluster_mappers import to_overview
 from app.features.keywords.cluster_router import router, task_note, task_title
 from app.features.keywords.cluster_schemas import ClustersOverview
 from app.features.keywords.services.cluster_collect import gsc_weeks
-from app.features.keywords.services.cluster_compute import build_raw
+from app.features.keywords.services.cluster_compute import ClusterDef, ClusterGrouping, build_raw, merge_keywords
 from app.features.work_queue.services.actions import TITLE_MAX
 from app.worker.tasks import run_keyword_clusters_task
 
 USER = "user-1"
 WEEKS = gsc_weeks(date(2026, 12, 2))
-SHARED = [f"https://s{n}.nl/" for n in range(6)]
 
 
 def keyword(text, volume, position, url):
@@ -40,8 +39,17 @@ KEYWORDS = [
     keyword("seo bureau", 1000, 3, "https://klant.nl/seo"),
     keyword("seo uitbesteden", 800, 8, "https://klant.nl/blog/seo"),  # verkeerde pagina
     keyword("seo specialist", 500, 12, "https://klant.nl/seo"),  # kannibalisatie (Search Console)
-    keyword("logo", 100, None, None),  # geen SERP → losse zoekwoorden
+    keyword("logo", 100, None, None),  # past in geen cluster → Overig
 ]
+SEO = "https://klant.nl/seo"
+GROUPING = ClusterGrouping(
+    clusters=[ClusterDef(id="c1", name="SEO bureau", service="SEO")],
+    assignment={"seo bureau": "c1", "seo uitbesteden": "c1", "seo specialist": "c1"},
+    targets={"seo bureau": SEO, "seo uitbesteden": SEO, "seo specialist": SEO},
+)
+CANDIDATES = [{"keyword": "seo specialist", "keyword_key": "seo specialist", "impressions": 160,
+               "pages": [{"url": SEO, "impressions": 100, "position": 12.0},
+                         {"url": "https://klant.nl/blog/seo-specialist", "impressions": 60, "position": 14.0}]}]
 
 
 def gsc_rows(first="https://klant.nl/seo", second="https://klant.nl/blog/seo-specialist"):
@@ -53,10 +61,9 @@ def gsc_rows(first="https://klant.nl/seo", second="https://klant.nl/blog/seo-spe
 
 
 def raw_data(**gsc):
-    serps = {k["keyword_key"]: {"keyword": k["keyword"], "urls": SHARED, "fetched_at": "2026-12-01T00:00:00+00:00"}
-             for k in KEYWORDS[:3]}
-    return build_raw(KEYWORDS, serps, weeks=WEEKS, gsc_state="ok", gsc_rows=gsc_rows(**gsc),
-                     skipped_keywords=["logo"])
+    keywords = merge_keywords(KEYWORDS, [], name="Klant", domain="klant.nl")
+    return build_raw(keywords, GROUPING, weeks=WEEKS, gsc_state="ok", candidates=CANDIDATES,
+                     gsc_rows=gsc_rows(**gsc))
 
 
 def _now():
@@ -140,8 +147,8 @@ class GetTest(_Base):
         self.assertEqual(data, {
             "status": "none", "error_message": None, "started_at": None, "completed_at": None, "ahrefs_units": None,
             "max_units": settings.ahrefs_clusters_max_units, "gsc_state": None, "gsc_message": None, "weeks": [],
-            "summary": {"keyword_count": 0, "cluster_count": 0, "cannibalization_count": 0, "wrong_page_count": 0,
-                        "skipped_keywords": []},
+            "summary": {"keyword_count": 0, "tracked_count": 0, "cluster_count": 0, "page_count": 0,
+                        "cannibalization_count": 0, "wrong_page_count": 0, "skipped_keywords": []},
             "clusters": [], "issues": [],
         })
 
@@ -157,16 +164,21 @@ class GetTest(_Base):
         self.assertTrue(data["completed_at"].endswith("+00:00") or data["completed_at"].endswith("Z"))
         self.assertEqual(data["weeks"][0], {"key": WEEKS[0]["key"], "label": WEEKS[0]["label"],
                                             "start": WEEKS[0]["start"]})
-        self.assertEqual(data["summary"], {"keyword_count": 4, "cluster_count": 1, "cannibalization_count": 1,
-                                           "wrong_page_count": 1, "skipped_keywords": ["logo"]})
+        self.assertEqual(data["summary"], {"keyword_count": 4, "tracked_count": 4, "cluster_count": 1,
+                                           "page_count": 1, "cannibalization_count": 1, "wrong_page_count": 1,
+                                           "skipped_keywords": []})
         cluster = data["clusters"][0]
-        self.assertEqual(set(cluster), {"id", "name", "is_rest", "target_url", "keyword_count", "volume_total",
-                                        "avg_position", "score", "open_issue_count", "shared_urls", "keywords"})
-        self.assertEqual((cluster["id"], cluster["target_url"], cluster["keyword_count"], cluster["volume_total"],
-                          cluster["open_issue_count"], cluster["shared_urls"]),
-                         ("seo-bureau", "https://klant.nl/seo", 3, 2300, 2, 4))
-        self.assertEqual(set(cluster["keywords"][0]), {"keyword", "keyword_key", "volume", "position", "ranking_url",
-                                                       "status", "competing", "issue_key"})
+        self.assertEqual(set(cluster), {"id", "name", "is_rest", "target_url", "pages", "keyword_count",
+                                        "volume_total", "impressions_total", "avg_position", "score",
+                                        "open_issue_count", "keywords"})
+        self.assertEqual((cluster["id"], cluster["name"], cluster["target_url"], cluster["pages"],
+                          cluster["keyword_count"], cluster["volume_total"], cluster["impressions_total"],
+                          cluster["open_issue_count"]),
+                         ("seo-bureau", "SEO bureau", SEO, [SEO], 3, 2300, 0, 2))
+        self.assertEqual(set(cluster["keywords"][0]), {"keyword", "keyword_key", "volume", "impressions", "clicks",
+                                                       "position", "ranking_url", "target_page", "tracked", "status",
+                                                       "competing", "issue_key"})
+        self.assertEqual((cluster["keywords"][0]["target_page"], cluster["keywords"][0]["tracked"]), (SEO, True))
         statuses = {k["keyword"]: (k["status"], k["issue_key"]) for k in cluster["keywords"]}
         self.assertEqual(statuses, {"seo bureau": ("ok", None),
                                     "seo uitbesteden": ("wrong_page", self.wrong["key"]),
@@ -175,7 +187,7 @@ class GetTest(_Base):
         self.assertEqual(competing, {"positions": [12, 14],
                                      "urls": ["https://klant.nl/seo", "https://klant.nl/blog/seo-specialist"]})
         rest = data["clusters"][-1]
-        self.assertEqual((rest["id"], rest["is_rest"], rest["target_url"]), ("losse-zoekwoorden", True, None))
+        self.assertEqual((rest["id"], rest["name"], rest["is_rest"], rest["target_url"]), ("overig", "Overig", True, None))
         self.assertEqual(rest["keywords"][0]["status"], "no_ranking")
 
         issue = next(i for i in data["issues"] if i["type"] == "cannibalization")
@@ -205,11 +217,17 @@ class GetTest(_Base):
         self.assertEqual((body.status, body.clusters, body.ahrefs_units, body.gsc_state), ("running", [], None, None))
 
     def test_invalid_data_shows_nothing(self):
-        broken = {"clusters": [{"id": "x", "keywords": [{"keyword": None}]}], "issues": []}
+        broken = {"version": 2, "clusters": [{"id": "x", "keywords": [{"keyword": None}]}], "issues": []}
         self.add_row(data=broken)
         with self.assertLogs("app.features.keywords.cluster_mappers", "WARNING"):
             body = self.get()
         self.assertEqual((body.status, body.clusters, body.ahrefs_units), ("completed", [], None))
+
+    def test_old_version_shows_nothing(self):
+        # Data van vóór de indeling op onderwerp (SERP-overlap): het scherm vraagt om herberekenen.
+        self.add_row(data={**self.raw, "version": 1}, ahrefs_units=270)
+        body = self.get()
+        self.assertEqual((body.status, body.clusters, body.issues, body.ahrefs_units), ("completed", [], [], None))
 
     def test_unknown_customer(self):
         self.assert_error(self.client.get(self.url(customer_id="bestaat-niet")), 404,

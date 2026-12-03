@@ -57,6 +57,9 @@ celery_app.conf.update(
         "app.worker.tasks.refresh_keyword_competitors_task": {"queue": "default"},
         # Zoekwoorden › Content gap: een handvol Ahrefs-aanroepen per klant, geen AI.
         "app.worker.tasks.run_content_gap_task": {"queue": "default"},
+        # AI-zichtbaarheid: een GET per prompt naar ProRankTracker, geen AI.
+        "app.worker.tasks.run_ai_visibility_task": {"queue": "default"},
+        "app.worker.tasks.run_ai_visibility_weekly_task": {"queue": "default"},
         # Werkvoorraad Search Console: per klant een paar seconden Google, niet achter scans in `audit`.
         "app.worker.tasks.run_work_queue_gsc_dispatch_task": {"queue": "default"},
         "app.worker.tasks.run_work_queue_gsc_task": {"queue": "default"},
@@ -78,6 +81,16 @@ celery_app.conf.update(
             "schedule": crontab(
                 day_of_week=settings.work_queue_gsc_weekday,
                 hour=settings.work_queue_gsc_hour,
+                minute=0,
+            ),
+        },
+        # Wekelijkse meting van de AI-zichtbaarheid (standaard maandag 05:00). De taak kijkt
+        # zelf naar AI_VISIBILITY_WEEKLY_ENABLED (noodrem) en of ProRankTracker gekoppeld is.
+        "ai-zichtbaarheid-wekelijks": {
+            "task": "app.worker.tasks.run_ai_visibility_weekly_task",
+            "schedule": crontab(
+                day_of_week=settings.ai_visibility_weekly_weekday,
+                hour=settings.ai_visibility_weekly_hour,
                 minute=0,
             ),
         },

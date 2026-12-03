@@ -3,7 +3,7 @@
  * Alles loopt via de proxy onder `/api/keywords`.
  *
  * De types volgen het contract met `backend/app/features/keywords/cluster_schemas.py` één-op-één
- * (zelfde veldnamen, snake_case). Tijdstippen ISO met tijdzone; Ahrefs in units.
+ * (zelfde veldnamen, snake_case). Tijdstippen ISO met tijdzone.
  */
 
 import { customerHref } from "@/lib/active-customer"
@@ -37,23 +37,35 @@ export type ClustersWeek = {
 
 export type ClustersSummary = {
   keyword_count: number
-  /** Zonder het restcluster "Losse zoekwoorden". */
+  /** Gevolgd in ProRankTracker; de rest komt uit Search Console. */
+  tracked_count: number
+  /** Zonder het restcluster "Overig". */
   cluster_count: number
+  /** Doelpagina's over alle clusters. */
+  page_count: number
   /** Alleen open problemen. */
   cannibalization_count: number
   /** Alleen open problemen. */
   wrong_page_count: number
-  /** Zoekwoorden zonder SERP (unitplafond bereikt of Ahrefs-fout). */
+  /** Altijd leeg (bleef staan voor het contract). */
   skipped_keywords: string[]
 }
 
 export type ClusterKeyword = {
   keyword: string
   keyword_key: string
+  /** Zoekvolume per maand (ProRankTracker). */
   volume: number | null
-  /** null = geen ranking in de top 100. */
+  /** Vertoningen in Search Console over de laatste 90 dagen. */
+  impressions: number | null
+  clicks: number | null
+  /** null = geen ranking. */
   position: number | null
   ranking_url: string | null
+  /** Pagina die op dit zoekwoord zou moeten ranken; null = nog geen geschikte pagina. */
+  target_page: string | null
+  /** Gevolgd in ProRankTracker. */
+  tracked: boolean
   /** Opgeloste problemen tellen niet mee. */
   status: ClusterKeywordStatus
   /** Alleen bij `cannibalization`. */
@@ -63,21 +75,23 @@ export type ClusterKeyword = {
 }
 
 export type Cluster = {
-  /** Stabiel: slug van het kernzoekwoord; restcluster "losse-zoekwoorden". */
+  /** Stabiel: slug van de naam; restcluster "overig". */
   id: string
   name: string
   is_rest: boolean
-  /** null = nog geen doelpagina (badge "nieuwe pagina"). */
+  /** Eerste van `pages`; null = nog geen doelpagina (badge "nieuwe pagina"). */
   target_url: string | null
+  /** Doelpagina's in het cluster, meeste zoekwoorden eerst. */
+  pages: string[]
   keyword_count: number
   volume_total: number
+  /** Vertoningen in Search Console (90 dagen). */
+  impressions_total: number
   avg_position: number | null
   /** 0–100; open problemen tellen mee. */
   score: number
   open_issue_count: number
-  /** Drempel waarop gegroepeerd is (voor de uitlegtekst). */
-  shared_urls: number
-  /** Volume aflopend. */
+  /** Volume, daarna vertoningen aflopend. */
   keywords: ClusterKeyword[]
 }
 
@@ -114,9 +128,9 @@ export type ClustersOverview = {
   error_message: string | null
   started_at: string | null
   completed_at: string | null
-  /** Verbruik van de laatste run. */
+  /** Niet meer gebruikt (altijd 0). */
   ahrefs_units: number | null
-  /** Plafond per run. */
+  /** Niet meer gebruikt (altijd 0). */
   max_units: number
   gsc_state: ClustersGscState | null
   /** Nederlandse uitleg bij `gsc_state !== "ok"`. */
@@ -165,10 +179,10 @@ export function clustersHref(customerId: string) {
 /** Maximaal aantal zoekwoorden dat de wizard van een nieuwe analyse aanneemt. */
 export const ANALYSIS_MAX_KEYWORDS = 10
 
-/** Wizard "Nieuwe analyse" met de zoekwoorden van het cluster (hoogste volume eerst, max 10). */
+/** Wizard "Nieuwe analyse" met de zoekwoorden van het cluster (hoogste volume, dan vertoningen eerst; max 10). */
 export function analyseClusterHref(customerId: string, cluster: Cluster) {
   const keywords = [...cluster.keywords]
-    .sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1))
+    .sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1) || (b.impressions ?? -1) - (a.impressions ?? -1))
     .slice(0, ANALYSIS_MAX_KEYWORDS)
     .map((keyword) => keyword.keyword)
   return newAnalysisHref(customerId, keywords)
