@@ -21,6 +21,23 @@ export type AssumptionSource = "default" | "custom"
 export type BusinessModel = "leads" | "webshop"
 /** "profile" = volgt het webshop-vinkje uit het klantprofiel. */
 export type BusinessModelSource = "profile" | "custom"
+/** Bronnen van een rij: ProRankTracker, Search Console, Ahrefs en een Zoekwoordkans (nieuwe pagina). */
+export type PotentialSource = "prt" | "gsc" | "ahrefs" | "opportunity"
+/** "ranking": de site rankt of het zoekwoord wordt gevolgd; "new_page": kans uit Zoekwoordkansen. */
+export type RowKind = "ranking" | "new_page"
+/** "page": bestaande pagina; "new_page": nieuwe-paginakans; "no_page": zoekwoord zonder bekende pagina. */
+export type PageKind = "page" | "new_page" | "no_page"
+export type SourceStateValue =
+  | "ok"
+  | "not_configured"
+  | "not_tracked"
+  | "token_expired"
+  | "no_property"
+  | "not_fetched"
+  | "none"
+  | "error"
+/** Top 3 in de werkvoorraad: zoekwoorden of pagina's (volgt de gekozen weergave). */
+export type WorkQueueMode = "keywords" | "pages"
 /** Waarom de standaardcurve geldt; null bij een eigen curve. */
 export type CurveReason = "chosen" | "not_configured" | "token_expired" | "no_property" | "error" | "no_data"
 
@@ -79,6 +96,59 @@ export type PotentialRow = {
   value_eur: number | null
   per_hour_eur: number | null
   rank: 1 | 2 | 3 | null
+  /** De pagina die rankt (PRT, dan Search Console, dan Ahrefs); null bij een kans of onbekend. */
+  url: string | null
+  /** Alle bronnen waarin het zoekwoord voorkomt. */
+  sources: PotentialSource[]
+  /** true: volume ≈ vertoningen ÷ 3 uit Search Console (toon "≈"). */
+  volume_estimated: boolean
+  /** "new_page": positie null, standaard 16 uur. */
+  kind: RowKind
+}
+
+/**
+ * Eén groep in de weergave "Per pagina" (op € per uur aflopend). `keys` verwijst naar
+ * `rows[].key` in de volgorde van de rijen. `hours` = het hoogste aantal uren van de
+ * zoekwoorden (niet te bewerken).
+ */
+export type PotentialPage = {
+  key: string
+  kind: PageKind
+  url: string | null
+  /** Bijv. "/seo/"; null bij new_page/no_page. */
+  path: string | null
+  /** Het pad, "Nieuwe pagina · {zoekwoord}" of "Geen pagina · {zoekwoord}". */
+  label: string
+  keys: string[]
+  keyword_count: number
+  visits: number
+  leads: number
+  value_eur: number | null
+  hours: number
+  per_hour_eur: number | null
+  rank: 1 | 2 | 3 | null
+}
+
+/** Toestand van één bron; `keywords` = het aantal rijen met deze bron. */
+export type SourceState = {
+  state: SourceStateValue
+  message: string | null
+  keywords: number
+}
+
+export type SourceStates = {
+  /** ok | not_configured | not_tracked | error */
+  prt: SourceState
+  /** ok | not_configured | token_expired | no_property | error */
+  gsc: SourceState
+  /** ok | not_configured | not_fetched | error; bij ok kan `message` zeggen dat vernieuwen mislukte. */
+  ahrefs: SourceState
+  /** ok | none (nog geen Zoekwoordkansen-run) */
+  opportunities: SourceState
+  /** Laatste geslaagde Ahrefs-ophaling (ISO). */
+  ahrefs_fetched_at: string | null
+  /** Units van die ophaling. */
+  ahrefs_units: number
 }
 
 /** Som over de rijen met winst; `keywords` = het aantal van die rijen. */
@@ -125,6 +195,9 @@ export type KeywordPotentialOverview = {
   rows: PotentialRow[]
   totals: PotentialTotals
   example: PotentialExample | null
+  /** Weergave "Per pagina"; op € per uur aflopend. */
+  pages: PotentialPage[]
+  source_states: SourceStates
   fetched_at: string | null
 }
 
@@ -160,6 +233,22 @@ export const HOURS_MAX = 200
 /** Bandbreedte van de schatting in de offerte (70%–130%). */
 export const BAND_LOW = 0.7
 export const BAND_HIGH = 1.3
+
+/** Bevestiging bij "Ahrefs vernieuwen". */
+export const AHREFS_COST_TEXT = "Dit kost Ahrefs-units (24 per zoekwoord, max 200 zoekwoorden)."
+
+/** Korte namen voor de badges in de kolom Bron, en wat ze betekenen. */
+export const SOURCE_BADGES: Record<PotentialSource, { label: string; title: string }> = {
+  prt: { label: "PRT", title: "Gevolgd in ProRankTracker" },
+  gsc: { label: "GSC", title: "Google Search Console" },
+  ahrefs: { label: "Ahrefs", title: "Ahrefs (organische zoekwoorden)" },
+  opportunity: { label: "Kans", title: "Nieuwe-paginakans uit Zoekwoordkansen" },
+}
+
+/** Vaste volgorde van de badges. */
+export const SOURCE_ORDER: PotentialSource[] = ["prt", "gsc", "ahrefs", "opportunity"]
+
+export const ESTIMATED_VOLUME_TITLE = "geschat uit Search Console-vertoningen"
 
 export const LET_OP_TEXT =
   "Dit is een schatting om te prioriteren en het gesprek met de klant te onderbouwen – geen belofte. " +
@@ -230,6 +319,20 @@ export function topThree(rows: PotentialRow[]) {
   return rows.filter((row) => row.rank != null).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
 }
 
+/** De huidige top 3 pagina's (badges "top 1/2/3"), op volgorde. */
+export function topThreePages(pages: PotentialPage[]) {
+  return pages.filter((page) => page.rank != null).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
+}
+
+/** Pad van een URL ("https://klant.nl/seo/" → "/seo/"); bij een ongeldige URL de URL zelf. */
+export function urlPath(url: string) {
+  try {
+    return new URL(url).pathname || "/"
+  } catch {
+    return url
+  }
+}
+
 /** Adres van het Omzetpotentieel-scherm van een klant. */
 export function potentialHref(customerId: string) {
   return customerHref("potentieel", customerId)
@@ -272,6 +375,16 @@ export function formatPercent(fraction: number | null | undefined, digits = 1) {
 /** Extra bezoek: 290 → "+ 290"; 0 → "0". */
 export function formatGain(value: number) {
   return value > 0 ? `+ ${formatNumber(value)}` : "0"
+}
+
+const shortDate = new Intl.DateTimeFormat("nl-NL", { day: "numeric", month: "short" })
+
+/** ISO-datum → "3 dec"; null of ongeldig → null. */
+export function formatShortDate(iso: string | null | undefined) {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  return shortDate.format(date).replace(/\.$/, "")
 }
 
 /** Positie nu: 9 → "9"; null → "–". */
@@ -356,7 +469,10 @@ function patchJson(body: unknown): RequestInit {
   return { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
 }
 
-/** Het overzicht; `refresh` haalt de PRT-posities en de CTR-curve opnieuw op (anders uit de cache). */
+/**
+ * Het overzicht; `refresh` haalt de gratis bronnen (PRT, Search Console) en de CTR-curve opnieuw
+ * op (anders uit de cache). Ahrefs ververst alleen vanzelf na 30 dagen of via `refreshAhrefs`.
+ */
 export function fetchPotential(customerId: string, options: { refresh?: boolean } = {}) {
   const query = options.refresh ? "?refresh=true" : ""
   return apiFetch<KeywordPotentialOverview>(`${potentialPath(customerId)}${query}`)
@@ -375,7 +491,22 @@ export function saveKeyword(customerId: string, keyword: string, patch: KeywordP
   )
 }
 
-/** Kaarten voor de huidige top 3. 422 (met uitleg) zonder klantwaarde of zonder potentieel. */
-export function toWorkQueue(customerId: string) {
-  return apiFetch<WorkQueueResult>(`${potentialPath(customerId)}/work-queue`, { method: "POST" })
+/**
+ * Kaarten voor de huidige top 3 zoekwoorden (`mode = "keywords"`) of pagina's (`"pages"`).
+ * 422 (met uitleg) zonder klantwaarde of zonder potentieel.
+ */
+export function toWorkQueue(customerId: string, mode: WorkQueueMode = "keywords") {
+  return apiFetch<WorkQueueResult>(`${potentialPath(customerId)}/work-queue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+  })
+}
+
+/**
+ * Haalt de Ahrefs-zoekwoorden opnieuw op (kost units). Altijd 200 met het hele overzicht; een
+ * mislukte ophaling staat in `source_states.ahrefs.message` (de vorige stand blijft).
+ */
+export function refreshAhrefs(customerId: string) {
+  return apiFetch<KeywordPotentialOverview>(`${potentialPath(customerId)}/ahrefs/refresh`, { method: "POST" })
 }

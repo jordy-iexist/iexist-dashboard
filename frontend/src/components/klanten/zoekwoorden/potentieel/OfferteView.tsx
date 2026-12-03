@@ -19,7 +19,9 @@ import {
   gainingRows,
   labels,
   potentialHref,
+  urlPath,
   type KeywordPotentialOverview,
+  type PotentialRow,
 } from "@/lib/keyword-potential"
 import { cn } from "@/lib/utils"
 
@@ -53,6 +55,12 @@ function Kpi({ value, label }: { value: string; label: string }) {
       <div className="mt-1 text-xs leading-snug text-slate-600">{label}</div>
     </div>
   )
+}
+
+/** Pagina in de offerte: het pad, "Nieuwe pagina" bij een kans, anders "–". */
+function pageText(row: PotentialRow) {
+  if (row.kind === "new_page") return "Nieuwe pagina"
+  return row.url ? urlPath(row.url) : "–"
 }
 
 function Content({ overview, customerName, domain }: { overview: KeywordPotentialOverview; customerName: string; domain: string }) {
@@ -93,11 +101,14 @@ function Content({ overview, customerName, domain }: { overview: KeywordPotentia
       <section className="space-y-2">
         <h2 className="text-base font-semibold text-slate-900">Per zoekwoord</h2>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[560px] text-[13px]">
+          <table className="w-full min-w-[680px] text-[13px]">
             <thead>
               <tr className="bg-slate-50">
                 <th scope="col" className={cn(th, "rounded-l-md")}>
                   Zoekwoord
+                </th>
+                <th scope="col" className={cn(th, "w-36")}>
+                  Pagina
                 </th>
                 <th scope="col" className={cn(th, "w-24")}>
                   Positie nu → doel
@@ -121,6 +132,11 @@ function Content({ overview, customerName, domain }: { overview: KeywordPotentia
                   <th scope="row" className={cn(td, "text-left font-semibold text-slate-900")}>
                     {row.keyword}
                   </th>
+                  <td
+                    className={cn(td, "text-xs break-all", row.kind === "new_page" ? "font-medium text-slate-900" : "text-slate-600")}
+                  >
+                    {pageText(row)}
+                  </td>
                   <td className={cn(td, "whitespace-nowrap")}>
                     {formatPosition(row.position)} → {row.target}
                   </td>
@@ -140,6 +156,7 @@ function Content({ overview, customerName, domain }: { overview: KeywordPotentia
                   Totaal ({formatNumber(totals.keywords)} {totals.keywords === 1 ? "zoekwoord" : "zoekwoorden"})
                 </th>
                 <td className={cn(td, "border-b-0")} />
+                <td className={cn(td, "border-b-0")} />
                 <td className={cn(td, "border-b-0 whitespace-nowrap")}>{formatNumberBand(totals.visits)}</td>
                 <td className={cn(td, "border-b-0 whitespace-nowrap", !hasValue && "rounded-r-md")}>
                   {formatDecimalBand(totals.leads)}
@@ -154,7 +171,8 @@ function Content({ overview, customerName, domain }: { overview: KeywordPotentia
           </table>
         </div>
         <p className="text-xs text-slate-500">
-          Positie &quot;–&quot; = nu niet in de top 100 van Google.
+          Positie &quot;–&quot; = nu niet in de top 100 van Google. &quot;Nieuwe pagina&quot; = een pagina die nog
+          gemaakt moet worden.
         </p>
       </section>
 

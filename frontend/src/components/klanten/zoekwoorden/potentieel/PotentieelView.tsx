@@ -8,9 +8,14 @@ import { ResultCard } from "@/components/klanten/analyses/result-parts"
 import { AannamesCard } from "@/components/klanten/zoekwoorden/potentieel/AannamesCard"
 import { BerekeningCard } from "@/components/klanten/zoekwoorden/potentieel/BerekeningCard"
 import { LetOpBanner } from "@/components/klanten/zoekwoorden/potentieel/LetOpBanner"
+import { PotentieelBronnen } from "@/components/klanten/zoekwoorden/potentieel/PotentieelBronnen"
 import { PotentieelKpis } from "@/components/klanten/zoekwoorden/potentieel/PotentieelKpis"
 import { PotentieelSkeleton } from "@/components/klanten/zoekwoorden/potentieel/PotentieelSkeleton"
-import { PotentieelTable, type SaveKeywordFn } from "@/components/klanten/zoekwoorden/potentieel/PotentieelTable"
+import {
+  PotentieelTable,
+  type PotentialView,
+  type SaveKeywordFn,
+} from "@/components/klanten/zoekwoorden/potentieel/PotentieelTable"
 import { TopDrieDialog } from "@/components/klanten/zoekwoorden/potentieel/TopDrieDialog"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
@@ -21,9 +26,12 @@ import {
   offerteHref,
   saveKeyword,
   topThree,
+  topThreePages,
   type KeywordPotentialOverview,
+  type WorkQueueMode,
   type WorkQueueResult,
 } from "@/lib/keyword-potential"
+import { cn } from "@/lib/utils"
 import { workBoardHref } from "@/lib/work-queue"
 
 export type PotentieelViewProps = {
@@ -40,7 +48,37 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`
 }
 
-/** Geen PRT-zoekwoorden: uitleg in plaats van de tabel. */
+const VIEW_OPTIONS: { key: PotentialView; label: string }[] = [
+  { key: "keywords", label: "Per zoekwoord" },
+  { key: "pages", label: "Per pagina" },
+]
+
+/** Schakelaar "Per zoekwoord" / "Per pagina". */
+function ViewToggle({ view, onChange }: { view: PotentialView; onChange: (view: PotentialView) => void }) {
+  return (
+    <div role="group" aria-label="Weergave van de tabel" className="inline-grid grid-cols-2 gap-1 rounded-lg border bg-card p-1">
+      {VIEW_OPTIONS.map((option) => {
+        const selected = option.key === view
+        return (
+          <button
+            key={option.key}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => onChange(option.key)}
+            className={cn(
+              "cursor-pointer rounded-md px-3 py-1 text-[13px] whitespace-nowrap transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+              selected ? "bg-muted font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Geen enkel zoekwoord uit een van de bronnen: uitleg in plaats van de tabel. */
 function NoPrtCard({ message }: { message: string | null }) {
   return (
     <section
@@ -51,11 +89,11 @@ function NoPrtCard({ message }: { message: string | null }) {
         <BadgeEuro className="size-5 text-muted-foreground" aria-hidden="true" />
       </span>
       <h2 id="potentieel-geen-prt" className="text-base font-semibold">
-        Geen gevolgde zoekwoorden
+        Geen zoekwoorden
       </h2>
       <p className="max-w-xl text-[13px] text-muted-foreground">
         {message ||
-          "Het omzetpotentieel rekent met de zoekwoorden die in PRT worden gevolgd, met hun positie en zoekvolume."}
+          "Het omzetpotentieel rekent met de zoekwoorden uit PRT, Search Console en Ahrefs, plus de nieuwe-paginakansen uit Zoekwoordkansen."}
       </p>
     </section>
   )
@@ -66,7 +104,9 @@ function NoPrtCard({ message }: { message: string | null }) {
  * doelpositie oplevert in extra bezoek, aanvragen (webshop: bestellingen) en euro's per maand,
  * gedeeld door de uren werk.
  *
- * - Bij het openen wordt het overzicht opgehaald; "Vernieuwen" haalt PRT en de CTR-curve opnieuw op.
+ * - Bij het openen wordt het overzicht opgehaald; "Vernieuwen" haalt PRT, Search Console en de
+ *   CTR-curve opnieuw op (gratis). "Ahrefs vernieuwen" onder de tabel kost units (met bevestiging).
+ * - Schakelaar "Per zoekwoord" / "Per pagina"; de top 3 voor de werkvoorraad volgt de weergave.
  * - Aannames en doel/uren per zoekwoord worden direct opgeslagen; het antwoord is het nieuwe
  *   overzicht (met de nieuwe volgorde).
  * - "Zet top 3 in werkvoorraad" maakt kaarten via de backend; "Exporteer naar offerte" opent de
@@ -79,7 +119,8 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
   const [refreshing, setRefreshing] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [queued, setQueued] = useState<WorkQueueResult | null>(null)
+  const [queued, setQueued] = useState<{ result: WorkQueueResult; mode: WorkQueueMode } | null>(null)
+  const [view, setView] = useState<PotentialView>("keywords")
 
   useEffect(() => {
     let ignore = false
@@ -120,17 +161,22 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
   }
 
   const ready = overview !== null && overview.state === "ok"
-  const top = overview ? topThree(overview.rows) : []
+  const byPage = view === "pages"
+  const topRows = overview ? topThree(overview.rows) : []
+  const topPages = overview ? topThreePages(overview.pages) : []
+  const topCount = byPage ? topPages.length : topRows.length
   const text = labels(overview?.assumptions.business_model)
   const canExport = ready && gainingRows(overview.rows).length > 0
   const queueBlocked = !overview
     ? "Het potentieel wordt nog geladen."
     : overview.state !== "ok"
-      ? "Er zijn geen gevolgde zoekwoorden."
+      ? "Er zijn geen zoekwoorden."
       : !overview.has_value
         ? `Vul eerst “${text.value}” in bij de aannames.`
-        : top.length === 0
-          ? "Er zijn geen zoekwoorden met potentieel."
+        : topCount === 0
+          ? byPage
+            ? "Er zijn geen pagina's met potentieel."
+            : "Er zijn geen zoekwoorden met potentieel."
           : null
   const ownCurve = overview?.curve.source === "own"
 
@@ -153,7 +199,7 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
               type="button"
               onClick={() => void refresh()}
               disabled={!overview || refreshing}
-              title="Haalt de PRT-posities en de CTR-curve opnieuw op"
+              title="Haalt PRT, Search Console en de CTR-curve opnieuw op (kost geen Ahrefs-units)"
               className="inline-flex cursor-pointer items-center gap-1 underline-offset-2 hover:text-foreground hover:underline disabled:cursor-not-allowed disabled:opacity-60"
             >
               {refreshing ? (
@@ -184,7 +230,7 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
           <span title={queueBlocked ?? undefined}>
             <Button className="font-semibold" onClick={() => setDialogOpen(true)} disabled={queueBlocked !== null}>
               <ListPlus aria-hidden="true" />
-              Zet top 3 in werkvoorraad
+              {byPage ? "Zet top 3 pagina's in werkvoorraad" : "Zet top 3 in werkvoorraad"}
             </Button>
           </span>
         </div>
@@ -222,10 +268,13 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
                   }
                 >
                   <span className="font-medium">
-                    {plural(queued.created, "kaart", "kaarten")} aangemaakt, {queued.skipped} overgeslagen.
+                    {plural(queued.result.created, "kaart", "kaarten")} aangemaakt, {queued.result.skipped} overgeslagen.
                   </span>
-                  {queued.skipped > 0 && (
-                    <span className="text-muted-foreground"> Overgeslagen zoekwoorden hebben al een open kaart.</span>
+                  {queued.result.skipped > 0 && (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      Overgeslagen {queued.mode === "pages" ? "pagina's" : "zoekwoorden"} hebben al een open kaart.
+                    </span>
                   )}
                 </Notice>
               )}
@@ -233,7 +282,15 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
           )}
 
           {overview.state === "no_prt" ? (
-            <NoPrtCard message={overview.prt_message} />
+            <div className="space-y-3">
+              <NoPrtCard message={overview.prt_message} />
+              <PotentieelBronnen
+                customerId={customerId}
+                domain={overview.customer_domain || domain}
+                states={overview.source_states}
+                onRefreshed={setOverview}
+              />
+            </div>
           ) : (
             <PotentieelKpis overview={overview} />
           )}
@@ -243,19 +300,26 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
           {overview.state === "ok" && (
             <ResultCard
               id="potentieel-per-zoekwoord"
-              title="Potentieel per zoekwoord"
-              description="Gesorteerd op waarde per uur werk: wat levert elk uur optimaliseren op? Doel en uren zijn per zoekwoord aan te passen."
+              title={byPage ? "Potentieel per pagina" : "Potentieel per zoekwoord"}
+              description={
+                byPage
+                  ? "Zoekwoorden per pagina opgeteld, gesorteerd op waarde per uur werk. Uren per pagina = het hoogste aantal van de zoekwoorden; klap een pagina uit om doel en uren per zoekwoord aan te passen."
+                  : "Gesorteerd op waarde per uur werk: wat levert elk uur optimaliseren op? Doel en uren zijn per zoekwoord aan te passen."
+              }
+              aside={overview.rows.length > 0 ? <ViewToggle view={view} onChange={setView} /> : undefined}
             >
               {!overview.has_value && (
                 <Notice tone="amber">{text.noValue}</Notice>
               )}
               {overview.rows.length === 0 ? (
                 <p className="rounded-lg border border-dashed px-4 py-5 text-[13px] text-muted-foreground">
-                  Geen gevolgde zoekwoorden met een zoekvolume.
+                  Geen zoekwoorden met een zoekvolume.
                 </p>
               ) : (
                 <PotentieelTable
+                  view={view}
                   rows={overview.rows}
+                  pages={overview.pages}
                   totals={overview.totals}
                   customerId={customerId}
                   hasValue={overview.has_value}
@@ -263,6 +327,12 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
                   onSave={saveRow}
                 />
               )}
+              <PotentieelBronnen
+                customerId={customerId}
+                domain={overview.customer_domain || domain}
+                states={overview.source_states}
+                onRefreshed={setOverview}
+              />
               {overview.example && <BerekeningCard example={overview.example} />}
             </ResultCard>
           )}
@@ -273,11 +343,13 @@ export function PotentieelView({ customerId, customerName, domain }: PotentieelV
 
       <TopDrieDialog
         customerId={customerId}
-        rows={top}
+        mode={view}
+        rows={topRows}
+        pages={topPages}
         businessModel={overview?.assumptions.business_model ?? "leads"}
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        onDone={setQueued}
+        onDone={(result) => setQueued({ result, mode: view })}
       />
     </div>
   )

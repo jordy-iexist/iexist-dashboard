@@ -1,16 +1,19 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import Link from "next/link"
-import { ChevronDown, Loader2, RotateCcw } from "lucide-react"
+import { ChevronDown, ChevronRight, Loader2, RotateCcw } from "lucide-react"
 
 import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { keywordDetailHref } from "@/lib/keyword-detail"
 import {
   DASH,
+  ESTIMATED_VOLUME_TITLE,
   HOURS_MAX,
   HOURS_MIN,
+  SOURCE_BADGES,
+  SOURCE_ORDER,
   TARGET_MAX,
   TARGET_MIN,
   formatDecimal,
@@ -21,9 +24,12 @@ import {
   labels,
   parseNumberInput,
   toInputText,
+  urlPath,
   type BusinessModel,
   type KeywordPatch,
+  type PotentialPage,
   type PotentialRow,
+  type PotentialSource,
   type PotentialTotals,
 } from "@/lib/keyword-potential"
 import { cn } from "@/lib/utils"
@@ -33,6 +39,8 @@ const PAGE_SIZE = 25
 
 // Kolombreedtes in px (inclusief de opvulling van de cel); het zoekwoord krijgt de rest.
 const KEYWORD_MIN_WIDTH = 200
+const PAGE_WIDTH = 150
+const SOURCE_WIDTH = 104
 const VOLUME_WIDTH = 76
 const NOW_WIDTH = 52
 const TARGET_WIDTH = 84
@@ -43,6 +51,8 @@ const HOURS_WIDTH = 84
 const PER_HOUR_WIDTH = 140
 const MIN_WIDTH =
   KEYWORD_MIN_WIDTH +
+  PAGE_WIDTH +
+  SOURCE_WIDTH +
   VOLUME_WIDTH +
   NOW_WIDTH +
   TARGET_WIDTH +
@@ -199,22 +209,60 @@ function EditableCell({
   )
 }
 
+/** Kolom Pagina: het pad als link (nieuw tabblad), "Nieuwe pagina" bij een kans, anders "–". */
+function PageCell({ row }: { row: PotentialRow }) {
+  if (row.kind === "new_page") return <Pill tone="amber">Nieuwe pagina</Pill>
+  if (!row.url) return <span className="text-muted-foreground">{DASH}</span>
+  return (
+    <a
+      href={row.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={row.url}
+      className="block truncate text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+    >
+      {urlPath(row.url)}
+    </a>
+  )
+}
+
+/** Kolom Bron: een badge per bron, in vaste volgorde. */
+function SourceBadges({ sources }: { sources: PotentialSource[] }) {
+  const present = SOURCE_ORDER.filter((source) => sources.includes(source))
+  if (present.length === 0) return <span className="text-muted-foreground">{DASH}</span>
+  return (
+    <span className="flex flex-wrap gap-1">
+      {present.map((source) => (
+        <span key={source} title={SOURCE_BADGES[source].title}>
+          <Pill tone="muted" className="px-1.5 text-[10px]">
+            {SOURCE_BADGES[source].label}
+          </Pill>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function PotentialTableRow({
   row,
   customerId,
   hasValue,
+  nested = false,
   onSave,
 }: {
   row: PotentialRow
   customerId: string
   hasValue: boolean
+  /** Onder een pagina (weergave "Per pagina"): ingesprongen, zonder top-badge. */
+  nested?: boolean
   onSave: SaveKeywordFn
 }) {
   const gaining = row.visits > 0
   const money = (value: number | null) => (hasValue && gaining ? formatEuro(value) : DASH)
+  const showRank = row.rank != null && !nested
   return (
-    <tr className={cn("border-b", !gaining && "text-muted-foreground")}>
-      <th scope="row" className={cn(td, "text-left font-normal")}>
+    <tr className={cn("border-b", !gaining && "text-muted-foreground", nested && "bg-muted/30")}>
+      <th scope="row" className={cn(td, "text-left font-normal", nested && "pl-9")}>
         <Link
           href={keywordDetailHref(customerId, row.keyword)}
           className={cn("block break-words underline-offset-2 hover:underline", gaining ? "font-semibold" : "font-medium")}
@@ -224,8 +272,33 @@ function PotentialTableRow({
         </Link>
         {!gaining && <span className="text-xs">staat al op of boven het doel</span>}
       </th>
-      <td className={num}>{formatNumber(row.volume)}</td>
-      <td className={num} title={row.position != null && row.position > 20 ? "Buiten de top 20: CTR 0%" : undefined}>
+      <td className={cn(td, "min-w-0")}>
+        <PageCell row={row} />
+      </td>
+      <td className={td}>
+        <SourceBadges sources={row.sources} />
+      </td>
+      <td className={cn(num, "whitespace-nowrap")}>
+        {row.volume_estimated && row.volume != null ? (
+          <span title={ESTIMATED_VOLUME_TITLE}>
+            <span aria-hidden="true">≈ </span>
+            <span className="sr-only">ongeveer </span>
+            {formatNumber(row.volume)}
+          </span>
+        ) : (
+          formatNumber(row.volume)
+        )}
+      </td>
+      <td
+        className={num}
+        title={
+          row.kind === "new_page"
+            ? "Nieuwe pagina: nog niet in Google"
+            : row.position != null && row.position > 20
+              ? "Buiten de top 20: CTR 0%"
+              : undefined
+        }
+      >
         {formatPosition(row.position)}
       </td>
       <td className={td}>
@@ -261,8 +334,8 @@ function PotentialTableRow({
       </td>
       <td className={cn(num, "whitespace-nowrap")}>
         <span className="inline-flex items-center gap-2">
-          <span className={cn(row.rank != null && "font-semibold")}>{money(row.per_hour_eur)}</span>
-          {row.rank != null && <Pill tone="blue">top {row.rank}</Pill>}
+          <span className={cn(showRank && "font-semibold")}>{money(row.per_hour_eur)}</span>
+          {showRank && <Pill tone="blue">top {row.rank}</Pill>}
         </span>
       </td>
     </tr>
@@ -270,28 +343,180 @@ function PotentialTableRow({
 }
 
 /**
- * Tabel "Potentieel per zoekwoord", in de volgorde van de backend (€ per uur aflopend, rijen
- * zonder winst onderaan). Doel en Uren zijn in de cel aan te passen. De totaalrij telt alleen
- * de rijen met winst. Toont 25 rijen per keer.
+ * Eén pagina (weergave "Per pagina"): opgetelde bezoeken, aanvragen en waarde; uren = het
+ * hoogste aantal van de zoekwoorden (niet te bewerken). Uit te klappen naar de zoekwoorden.
+ */
+function PageGroupRows({
+  page,
+  rows,
+  expanded,
+  onToggle,
+  customerId,
+  hasValue,
+  onSave,
+}: {
+  page: PotentialPage
+  rows: PotentialRow[]
+  expanded: boolean
+  onToggle: () => void
+  customerId: string
+  hasValue: boolean
+  onSave: SaveKeywordFn
+}) {
+  const gaining = page.visits > 0
+  const money = (value: number | null) => (hasValue && gaining ? formatEuro(value) : DASH)
+  return (
+    <>
+      <tr className={cn("border-b", !gaining && "text-muted-foreground")}>
+        <th scope="row" colSpan={5} className={cn(td, "text-left font-normal")}>
+          <span className="flex min-w-0 items-start gap-1.5">
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-expanded={expanded}
+              aria-label={`${expanded ? "Verberg" : "Toon"} de zoekwoorden van ${page.label}`}
+              className="mt-px shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <ChevronRight className={cn("size-4 transition-transform", expanded && "rotate-90")} aria-hidden="true" />
+            </button>
+            <span className="min-w-0">
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                {page.kind === "page" && page.url ? (
+                  <a
+                    href={page.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={page.url}
+                    className={cn(
+                      "min-w-0 truncate underline-offset-2 hover:underline",
+                      gaining ? "font-semibold" : "font-medium"
+                    )}
+                  >
+                    {page.label}
+                  </a>
+                ) : (
+                  <span className={cn("min-w-0 break-words", gaining ? "font-semibold" : "font-medium")}>
+                    {page.label}
+                  </span>
+                )}
+                {page.kind === "new_page" && <Pill tone="amber">Nieuwe pagina</Pill>}
+              </span>
+              <button
+                type="button"
+                onClick={onToggle}
+                className="cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                {page.keyword_count === 1 ? "1 zoekwoord" : `${formatNumber(page.keyword_count)} zoekwoorden`}
+                {!gaining && " · staat al op of boven het doel"}
+              </button>
+            </span>
+          </span>
+        </th>
+        <td className={td} />
+        <td className={num}>{formatGain(page.visits)}</td>
+        <td className={num}>{gaining ? formatDecimal(page.leads) : "0"}</td>
+        <td className={cn(num, "whitespace-nowrap", hasValue && gaining && "font-semibold text-green-700 dark:text-green-400")}>
+          {money(page.value_eur)}
+        </td>
+        <td className={num} title="Het hoogste aantal uren van de zoekwoorden op deze pagina; pas de uren per zoekwoord aan">
+          <span className="px-1">{formatDecimal(page.hours)}</span>
+        </td>
+        <td className={cn(num, "whitespace-nowrap")}>
+          <span className="inline-flex items-center gap-2">
+            <span className={cn(page.rank != null && "font-semibold")}>{money(page.per_hour_eur)}</span>
+            {page.rank != null && <Pill tone="blue">top {page.rank}</Pill>}
+          </span>
+        </td>
+      </tr>
+      {expanded &&
+        rows.map((row) => (
+          <PotentialTableRow
+            key={row.key}
+            row={row}
+            customerId={customerId}
+            hasValue={hasValue}
+            nested
+            onSave={onSave}
+          />
+        ))}
+    </>
+  )
+}
+
+function ShowMore({ visible, total, noun, onMore }: { visible: number; total: number; noun: string; onMore: () => void }) {
+  if (total <= visible) return null
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-xs text-muted-foreground">
+        {formatNumber(visible)} van {formatNumber(total)} {noun}
+      </p>
+      <Button variant="outline" size="sm" onClick={onMore}>
+        Toon meer
+        <ChevronDown aria-hidden="true" />
+      </Button>
+    </div>
+  )
+}
+
+export type PotentialView = "keywords" | "pages"
+
+/**
+ * Tabel "Potentieel per zoekwoord" of "per pagina", in de volgorde van de backend (€ per uur
+ * aflopend, zonder winst onderaan). Doel en Uren zijn per zoekwoord in de cel aan te passen (ook
+ * onder een uitgeklapte pagina). De totaalrij telt alleen de rijen met winst. Toont 25 rijen
+ * (zoekwoorden of pagina's) per keer.
  */
 export function PotentieelTable({
+  view,
   rows,
+  pages,
   totals,
   customerId,
   hasValue,
   businessModel,
   onSave,
 }: {
+  view: PotentialView
   rows: PotentialRow[]
+  pages: PotentialPage[]
   totals: PotentialTotals
   customerId: string
   hasValue: boolean
   businessModel: BusinessModel
   onSave: SaveKeywordFn
 }) {
-  const [visible, setVisible] = useState(PAGE_SIZE)
+  const [visibleRows, setVisibleRows] = useState(PAGE_SIZE)
+  const [visiblePages, setVisiblePages] = useState(PAGE_SIZE)
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const text = labels(businessModel)
-  const shown = rows.slice(0, visible)
+  const byPage = view === "pages"
+
+  const rowsByKey = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows])
+  // In de paginaweergave: uren = som van de paginauren (het maximum per pagina) met winst.
+  const pageTotals = useMemo(() => {
+    const gaining = pages.filter((page) => page.visits > 0)
+    const hours = gaining.reduce((sum, page) => sum + page.hours, 0)
+    return { count: gaining.length, hours }
+  }, [pages])
+
+  function toggle(key: string) {
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const footHours = byPage ? pageTotals.hours : totals.hours
+  const footAvg = byPage
+    ? totals.value_eur != null && pageTotals.hours > 0
+      ? totals.value_eur / pageTotals.hours
+      : null
+    : totals.avg_per_hour_eur
+  const footCount = byPage
+    ? `${formatNumber(pageTotals.count)} ${pageTotals.count === 1 ? "pagina" : "pagina's"} met potentieel`
+    : `${formatNumber(totals.keywords)} ${totals.keywords === 1 ? "zoekwoord" : "zoekwoorden"} met potentieel`
 
   return (
     <div className="space-y-3">
@@ -299,6 +524,8 @@ export function PotentieelTable({
         <table className="w-full table-fixed text-[13px]" style={{ minWidth: MIN_WIDTH }}>
           <colgroup>
             <col />
+            <col style={{ width: PAGE_WIDTH }} />
+            <col style={{ width: SOURCE_WIDTH }} />
             <col style={{ width: VOLUME_WIDTH }} />
             <col style={{ width: NOW_WIDTH }} />
             <col style={{ width: TARGET_WIDTH }} />
@@ -311,12 +538,18 @@ export function PotentieelTable({
           <thead>
             <tr>
               <th scope="col" className={th}>
-                Zoekwoord
+                {byPage ? "Pagina · zoekwoord" : "Zoekwoord"}
               </th>
-              <th scope="col" className={th} title="Zoekopdrachten per maand">
+              <th scope="col" className={th} title="De pagina die rankt (opent in een nieuw tabblad)">
+                Pagina
+              </th>
+              <th scope="col" className={th} title="PRT, Search Console (GSC), Ahrefs of een Zoekwoordkans">
+                Bron
+              </th>
+              <th scope="col" className={th} title="Zoekopdrachten per maand; ≈ = geschat uit Search Console-vertoningen">
                 Volume
               </th>
-              <th scope="col" className={th} title="Positie nu (PRT)">
+              <th scope="col" className={th} title="Positie nu">
                 Nu
               </th>
               <th scope="col" className={th} title="Doelpositie; klik op het getal om aan te passen">
@@ -331,7 +564,15 @@ export function PotentieelTable({
               <th scope="col" className={th}>
                 Waarde /mnd
               </th>
-              <th scope="col" className={th} title="Uren werk; klik op het getal om aan te passen">
+              <th
+                scope="col"
+                className={th}
+                title={
+                  byPage
+                    ? "Uren werk: per pagina het hoogste aantal van de zoekwoorden; per zoekwoord aan te passen"
+                    : "Uren werk; klik op het getal om aan te passen"
+                }
+              >
                 Uren
               </th>
               <th scope="col" className={th}>
@@ -340,48 +581,61 @@ export function PotentieelTable({
             </tr>
           </thead>
           <tbody>
-            {shown.map((row) => (
-              <PotentialTableRow
-                key={row.key}
-                row={row}
-                customerId={customerId}
-                hasValue={hasValue}
-                onSave={onSave}
-              />
-            ))}
+            {byPage
+              ? pages.slice(0, visiblePages).map((page) => (
+                  <PageGroupRows
+                    key={page.key}
+                    page={page}
+                    rows={page.keys.map((key) => rowsByKey.get(key)).filter((row): row is PotentialRow => row != null)}
+                    expanded={expanded.has(page.key)}
+                    onToggle={() => toggle(page.key)}
+                    customerId={customerId}
+                    hasValue={hasValue}
+                    onSave={onSave}
+                  />
+                ))
+              : rows.slice(0, visibleRows).map((row) => (
+                  <PotentialTableRow
+                    key={row.key}
+                    row={row}
+                    customerId={customerId}
+                    hasValue={hasValue}
+                    onSave={onSave}
+                  />
+                ))}
           </tbody>
           <tfoot>
             <tr className="bg-muted/60 font-semibold">
-              <th scope="row" className={cn(td, "rounded-l-md text-left")}>
+              <th scope="row" colSpan={5} className={cn(td, "rounded-l-md text-left")}>
                 Totaal
-                <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                  {formatNumber(totals.keywords)} {totals.keywords === 1 ? "zoekwoord" : "zoekwoorden"} met potentieel
-                </span>
+                <span className="ml-1.5 text-xs font-normal text-muted-foreground">{footCount}</span>
               </th>
-              <td className={td} />
-              <td className={td} />
               <td className={td} />
               <td className={num}>{formatGain(totals.visits)}</td>
               <td className={num}>{formatDecimal(totals.leads)}</td>
               <td className={cn(num, "whitespace-nowrap")}>{hasValue ? formatEuro(totals.value_eur) : DASH}</td>
-              <td className={num}>{formatDecimal(totals.hours)}</td>
+              <td className={num}>{formatDecimal(footHours)}</td>
               <td className={cn(num, "rounded-r-md whitespace-nowrap")}>
-                {hasValue && totals.avg_per_hour_eur != null ? `${formatEuro(totals.avg_per_hour_eur)} gem.` : DASH}
+                {hasValue && footAvg != null ? `${formatEuro(footAvg)} gem.` : DASH}
               </td>
             </tr>
           </tfoot>
         </table>
       </div>
-      {rows.length > visible && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-muted-foreground">
-            {formatNumber(visible)} van {formatNumber(rows.length)} zoekwoorden
-          </p>
-          <Button variant="outline" size="sm" onClick={() => setVisible((value) => value + PAGE_SIZE)}>
-            Toon meer
-            <ChevronDown aria-hidden="true" />
-          </Button>
-        </div>
+      {byPage ? (
+        <ShowMore
+          visible={visiblePages}
+          total={pages.length}
+          noun="pagina's"
+          onMore={() => setVisiblePages((value) => value + PAGE_SIZE)}
+        />
+      ) : (
+        <ShowMore
+          visible={visibleRows}
+          total={rows.length}
+          noun="zoekwoorden"
+          onMore={() => setVisibleRows((value) => value + PAGE_SIZE)}
+        />
       )}
     </div>
   )
