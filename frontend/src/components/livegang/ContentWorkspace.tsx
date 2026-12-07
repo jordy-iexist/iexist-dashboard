@@ -7,11 +7,13 @@ import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { ChecklistTab, type ChecklistItemAction } from "@/components/livegang/ChecklistTab"
 import { ContentGapTab } from "@/components/livegang/ContentGapTab"
 import { ContentPagesTab } from "@/components/livegang/ContentPagesTab"
 import { IssuesTab } from "@/components/livegang/IssuesTab"
 import {
+  CompactStat,
   CONTENT_STEPS,
   isActive,
   PanelRow,
@@ -22,6 +24,7 @@ import {
   PollingFailedNotice,
   ScanProgress,
   ScanStatusBadge,
+  StatGrid,
 } from "@/components/livegang/shared"
 import {
   API_BASE,
@@ -273,24 +276,24 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {latest && running && (
                 <Button size="sm" variant="ghost" onClick={() => void cancelScan()} disabled={busy}>
-                  <Square /> {analysing ? "Analyse stoppen" : "Annuleren"}
+                  <Square aria-hidden="true" /> {analysing ? "Analyse stoppen" : "Annuleren"}
                 </Button>
               )}
               {latest && (latest.status === "failed" || latest.status === "canceled") && (
                 <Button size="sm" variant="ghost" onClick={() => void deleteScan()} disabled={busy}>
-                  <Trash2 /> Verwijderen
+                  <Trash2 aria-hidden="true" /> Verwijderen
                 </Button>
               )}
               {scan && !scanning && (
                 <>
                   <Button size="sm" variant="outline" asChild>
                     <a href={`${API_BASE}/scans/${scan.id}/export?kind=checklist`}>
-                      <Download /> Checklist (CSV)
+                      <Download aria-hidden="true" /> Checklist (CSV)
                     </a>
                   </Button>
                   <Button size="sm" variant="outline" asChild>
                     <a href={`${API_BASE}/scans/${scan.id}/export?kind=suggestions`}>
-                      <Download /> Voorstellen (CSV)
+                      <Download aria-hidden="true" /> Voorstellen (CSV)
                     </a>
                   </Button>
                 </>
@@ -298,7 +301,7 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
               {!scanning && (
                 <Button size="sm" variant="outline" asChild>
                   <Link href={`/dashboard/livegang/seo-geo/${customerId}/checklist/print?fase=3`} target="_blank">
-                    <Printer /> Printversie / PDF
+                    <Printer aria-hidden="true" /> Printversie / PDF
                   </Link>
                 </Button>
               )}
@@ -309,22 +312,22 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
           )}
           <PollingFailedNotice failing={pollingFailed} />
           {latest?.status === "failed" && (
-            <p className="text-red-700 dark:text-red-400">Scan mislukt: {latest.error_message ?? "onbekende fout"}</p>
+            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
           )}
         </PanelRow>
 
         {scan && summary && !scanning && (
-          <div className="grid grid-cols-2 gap-y-3 sm:grid-cols-4">
-            <MiniStat label="Pagina's gescand" value={summary.pages_fetched} />
-            <MiniStat label="Met verbeterpunten" value={summary.pages_with_problems} />
-            <MiniStat label="Door AI geanalyseerd" value={summary.pages_analysed} />
-            <MiniStat label="Open AI-voorstellen" value={summary.suggestions_open} />
-          </div>
+          <StatGrid className="grid-cols-2 sm:grid-cols-4">
+            <CompactStat label="Pagina's gescand" value={summary.pages_fetched} />
+            <CompactStat label="Met verbeterpunten" value={summary.pages_with_problems} />
+            <CompactStat label="Door AI geanalyseerd" value={summary.pages_analysed} />
+            <CompactStat label="Open AI-voorstellen" value={summary.suggestions_open} />
+          </StatGrid>
         )}
 
         <PanelRow tone="muted">
-          <Button onClick={() => void startScan()} disabled={busy || running}>
-            {busy ? <Loader2 className="animate-spin" /> : <Play />}
+          <Button onClick={() => void startScan()} disabled={busy || running} className="font-semibold">
+            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
             {scanning ? "Scan loopt…" : scan ? "Opnieuw scannen" : "Start content-scan"}
           </Button>
         </PanelRow>
@@ -352,7 +355,7 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
 
       {/* Tijdens een nieuwe scan horen de resultaten van de vorige scan niet in beeld. */}
       {scanning && (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-[13px] text-muted-foreground">
           Nieuwe scan loopt — de resultaten verschijnen hier zodra de scan klaar is.
         </p>
       )}
@@ -362,10 +365,10 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
           {tab === "checklist" && (
             <>
               {!scan && (
-                <p className="text-sm text-muted-foreground">
+                <Notice tone="neutral">
                   Nog geen content-scan. Start een scan om de automatische punten te laten controleren; handmatige
                   punten kun je nu al afvinken.
-                </p>
+                </Notice>
               )}
               <ChecklistTab
                 checklist={checklist}
@@ -404,15 +407,15 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
           {tab === "issues" && scan && <IssuesTab key={refreshKey} scanId={scan.id} customerId={customerId} />}
           {tab === "report" && (
             <section className="space-y-3">
-              <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                <Bot className="size-4" /> Rapport content &amp; onpage (AI-agent)
+              <h3 className="flex items-center gap-2 text-base font-semibold">
+                <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> Rapport content &amp; onpage (AI-agent)
               </h3>
               {report?.ai_summary ? (
-                <article className="prose prose-sm max-w-none rounded-lg border bg-card p-6 leading-7 dark:prose-invert">
+                <article className="prose prose-sm max-w-none rounded-xl border bg-card px-6 py-5 leading-7 dark:prose-invert">
                   <ReactMarkdown>{report.ai_summary}</ReactMarkdown>
                 </article>
               ) : (
-                <p className="text-sm text-muted-foreground">
+                <p className="text-[13px] text-muted-foreground">
                   Het rapport wordt geschreven na de eerste AI-analyse (tabblad Pagina&apos;s &amp; voorstellen).
                 </p>
               )}
@@ -430,12 +433,3 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
   )
 }
 
-/** Cijfer in een rij; scheidingslijn links, behalve aan het begin van een rij (2 kolommen mobiel, 4 vanaf sm). */
-function MiniStat({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div className="border-l px-4 py-1 max-sm:odd:border-l-0 max-sm:odd:pl-0 sm:first:border-l-0 sm:first:pl-0">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-0.5 text-xl font-bold tracking-wide text-primary">{value}</p>
-    </div>
-  )
-}

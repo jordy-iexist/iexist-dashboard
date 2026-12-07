@@ -5,6 +5,7 @@ import { useState } from "react"
 
 import { HttpStatusBadge, Pill } from "@/components/livegang/shared"
 import { CWV_LABELS } from "@/lib/launch-checklist"
+import { cn } from "@/lib/utils"
 
 /**
  * Generieke weergave van `issue.details` voor actiepunten zonder eigen renderer.
@@ -131,6 +132,10 @@ const VALUE_LABELS: Record<string, Record<string, string>> = {
 
 const STATUS_KEYS = new Set(["status", "status_code", "http_code", "final_status"])
 
+// Tabelopmaak zoals InventoryTab (de nieuwe tabellen in het dashboard).
+const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+const td = "border-b border-[#eef0f3] px-2 py-[11px] align-middle dark:border-border"
+
 const linkClass = "inline-flex min-w-0 max-w-full items-center gap-1 break-all text-primary hover:underline"
 
 type Entry = [key: string, value: unknown]
@@ -192,7 +197,7 @@ function PageLink({ url }: { url: string }) {
   return (
     <a href={url} target="_blank" rel="noreferrer noopener" className={linkClass}>
       <span className="break-all">{url}</span>
-      <ExternalLink className="size-3 shrink-0" />
+      <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
     </a>
   )
 }
@@ -293,7 +298,7 @@ function Fields({ entries, totals = {}, depth, verbatimKeys = false }: {
   return (
     <div className="space-y-3 text-xs">
       {rows.length > 0 && (
-        <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-md border bg-card px-3 py-2">
+        <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg border bg-card px-3 py-2">
           {rows.map(([key, value]) => (
             <div key={key} className="contents">
               <dt className="text-muted-foreground">{label(key)}</dt>
@@ -333,7 +338,7 @@ function Block({ title, name, value, total, depth }: {
 function BlockContent({ name, value, total, depth }: { name: string; value: unknown; total?: number; depth: number }) {
   if (typeof value === "string") {
     return (
-      <p className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-card px-3 py-2 font-mono text-[11px]">
+      <p className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2 font-mono text-[11px]">
         {value}
       </p>
     )
@@ -372,7 +377,7 @@ function ListValue({ name, items, total }: { name: string; items: unknown[]; tot
     )
   } else {
     content = (
-      <ul className="divide-y rounded-md border bg-card">
+      <ul className="divide-y rounded-lg border bg-card">
         {shown.map((item, index) => (
           <li key={index} className="min-w-0 px-3 py-1.5">
             {isScalar(item) ? <ScalarValue name={name} value={item} /> : <span className="break-words">{inlineText(item)}</span>}
@@ -403,7 +408,7 @@ function isRedirectChain(items: Record<string, unknown>[]) {
 
 function RedirectChain({ hops }: { hops: Record<string, unknown>[] }) {
   return (
-    <ol className="divide-y rounded-md border bg-card">
+    <ol className="divide-y rounded-lg border bg-card">
       {hops.map((hop, index) => (
         <li key={`${index}-${String(hop.url)}`} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1.5">
           <span className="w-4 shrink-0 text-muted-foreground tabular-nums">{index + 1}.</span>
@@ -426,22 +431,22 @@ function ObjectTable({ rows }: { rows: Record<string, unknown>[] }) {
   }
   if (!columns.length) return null
   return (
-    <div className="overflow-x-auto rounded-md border bg-card">
+    <div className="overflow-x-auto">
       <table className="w-full">
-        <thead className="bg-muted/50 text-muted-foreground">
+        <thead>
           <tr>
             {columns.map((key) => (
-              <th key={key} className="px-3 py-1.5 text-left font-medium">
+              <th key={key} scope="col" className={th}>
                 {labelOf(key)}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y">
+        <tbody>
           {rows.map((row, index) => (
-            <tr key={index} className="align-top">
+            <tr key={index}>
               {columns.map((key) => (
-                <td key={key} className="max-w-96 px-3 py-1.5">
+                <td key={key} className={cn(td, "max-w-96")}>
                   <ScalarValue name={key} value={row[key]} />
                 </td>
               ))}

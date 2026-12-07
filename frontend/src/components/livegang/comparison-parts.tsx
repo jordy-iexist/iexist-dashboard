@@ -27,7 +27,7 @@ export function PageLink({ url, label }: { url: string; label?: string }) {
   return (
     <a href={url} target="_blank" rel="noreferrer noopener" className={linkClass}>
       <span className="truncate">{label ?? url}</span>
-      <ExternalLink className="size-3 shrink-0" />
+      <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
     </a>
   )
 }
@@ -39,36 +39,37 @@ export function formatNumber(value: number | null | undefined, digits = 0) {
 /** Verschil met pijl; `higherIsBetter` bepaalt de kleur. */
 export function Delta({ value, higherIsBetter = true, digits = 0 }: { value: number | null | undefined; higherIsBetter?: boolean; digits?: number }) {
   if (value == null) return <span className="text-muted-foreground">—</span>
-  if (value === 0) return <span className="inline-flex items-center gap-0.5 text-muted-foreground"><Minus className="size-3" />0</span>
+  if (value === 0) return <span className="inline-flex items-center gap-0.5 text-muted-foreground"><Minus className="size-3" aria-hidden="true" />0</span>
   const good = value > 0 === higherIsBetter
   const Icon = value > 0 ? ArrowUp : ArrowDown
   return (
     <span className={cn("inline-flex items-center gap-0.5 font-medium", good ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400")}>
-      <Icon className="size-3" />
+      <Icon className="size-3" aria-hidden="true" />
       {formatNumber(Math.abs(value), digits)}
     </span>
   )
 }
 
 export function SectionTitle({ children }: { children: React.ReactNode }) {
-  return <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{children}</h3>
+  return <h3 className="text-sm font-semibold">{children}</h3>
 }
 
+/** Tabel in de nieuwe dashboardstijl (zoals InventoryTab): kaart met binnenrand, grijze kopregel als balk. */
 export function Table({ head, children }: { head: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-lg border bg-card">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/50 text-xs text-muted-foreground">{head}</thead>
-        <tbody className="divide-y">{children}</tbody>
+    <div className="overflow-x-auto rounded-xl border bg-card p-2">
+      <table className="w-full text-[13px]">
+        <thead>{head}</thead>
+        <tbody>{children}</tbody>
       </table>
     </div>
   )
 }
 
-export const th = "px-3 py-2 text-left font-medium"
-export const thRight = "px-3 py-2 text-right font-medium"
-export const td = "px-3 py-2"
-export const tdRight = "px-3 py-2 text-right tabular-nums"
+export const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+export const thRight = "bg-muted p-2 text-right text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+export const td = "border-b border-[#eef0f3] px-2 py-[11px] align-middle dark:border-border"
+export const tdRight = "border-b border-[#eef0f3] px-2 py-[11px] text-right align-middle tabular-nums dark:border-border"
 
 export const CHANGE_LABELS: Record<AiCheckChange["change"], { label: string; tone: "green" | "red" | "muted" | "blue" }> = {
   better: { label: "Verbeterd", tone: "green" },
@@ -100,7 +101,7 @@ export function ComparisonSummary({
   return (
     <section className="space-y-2">
       <SectionTitle>{title}</SectionTitle>
-      {subtitle && <p className="text-xs text-muted-foreground">{subtitle}</p>}
+      {subtitle && <p className="text-[13px] text-muted-foreground">{subtitle}</p>}
       <StatGrid className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
         {ai && (
           <CompactStat
@@ -138,10 +139,10 @@ export function AiSection({ ai, labels }: { ai: AiComparison; labels?: CompareLa
       <Table
         head={
           <tr>
-            <th className={th}>Check</th>
-            <th className={th}>{labels?.before ?? "Vorige"}</th>
-            <th className={th}>{labels?.after ?? "Nu"}</th>
-            <th className={th}>Verandering</th>
+            <th scope="col" className={th}>Check</th>
+            <th scope="col" className={th}>{labels?.before ?? "Vorige"}</th>
+            <th scope="col" className={th}>{labels?.after ?? "Nu"}</th>
+            <th scope="col" className={th}>Verandering</th>
           </tr>
         }
       >
@@ -175,7 +176,7 @@ export function RankingsSection({
     <section className="space-y-2">
       <SectionTitle>Posities (SEO-tracker)</SectionTitle>
       {!rankings ? (
-        <p className="text-sm text-muted-foreground">{emptyText}</p>
+        <p className="text-[13px] text-muted-foreground">{emptyText}</p>
       ) : (
         <>
           <StatGrid className="grid-cols-2 sm:grid-cols-5">
@@ -193,11 +194,11 @@ export function RankingsSection({
           <Table
             head={
               <tr>
-                <th className={th}>Zoekwoord</th>
-                <th className={thRight}>{labels?.before ?? "Toen"}</th>
-                <th className={thRight}>{labels?.after ?? "Nu"}</th>
-                <th className={thRight}>Verschil</th>
-                <th className={th}>Pagina</th>
+                <th scope="col" className={th}>Zoekwoord</th>
+                <th scope="col" className={thRight}>{labels?.before ?? "Toen"}</th>
+                <th scope="col" className={thRight}>{labels?.after ?? "Nu"}</th>
+                <th scope="col" className={thRight}>Verschil</th>
+                <th scope="col" className={th}>Pagina</th>
               </tr>
             }
           >
@@ -225,7 +226,7 @@ export function AhrefsSection({ ahrefs, labels }: { ahrefs: AhrefsComparison | n
     <section className="space-y-2">
       <SectionTitle>Backlinks &amp; autoriteit (Ahrefs)</SectionTitle>
       {!ahrefs ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-[13px] text-muted-foreground">
           {labels ? `Geen Ahrefs-data in ${labels.before} of ${labels.after}.` : "Geen Ahrefs-data in deze of de vorige scan."}
         </p>
       ) : (
@@ -239,10 +240,10 @@ export function AhrefsSection({ ahrefs, labels }: { ahrefs: AhrefsComparison | n
           <Table
             head={
               <tr>
-                <th className={th}>Cijfer</th>
-                <th className={thRight}>{labels?.before ?? "Vorige"}</th>
-                <th className={thRight}>{labels?.after ?? "Nu"}</th>
-                <th className={thRight}>Verschil</th>
+                <th scope="col" className={th}>Cijfer</th>
+                <th scope="col" className={thRight}>{labels?.before ?? "Vorige"}</th>
+                <th scope="col" className={thRight}>{labels?.after ?? "Nu"}</th>
+                <th scope="col" className={thRight}>Verschil</th>
               </tr>
             }
           >
@@ -273,16 +274,16 @@ export function IssuesSection({ issues, labels }: { issues: IssuesComparison; la
     <section className="space-y-2">
       <SectionTitle>Veranderingen in actiepunten</SectionTitle>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Geen veranderingen in het aantal actiepunten per type.</p>
+        <p className="text-[13px] text-muted-foreground">Geen veranderingen in het aantal actiepunten per type.</p>
       ) : (
         <Table
           head={
             <tr>
-              <th className={th}>Type</th>
-              <th className={th}>Categorie</th>
-              <th className={thRight}>{labels?.before ?? "Vorige"}</th>
-              <th className={thRight}>{labels?.after ?? "Nu"}</th>
-              <th className={thRight}>Verschil</th>
+              <th scope="col" className={th}>Type</th>
+              <th scope="col" className={th}>Categorie</th>
+              <th scope="col" className={thRight}>{labels?.before ?? "Vorige"}</th>
+              <th scope="col" className={thRight}>{labels?.after ?? "Nu"}</th>
+              <th scope="col" className={thRight}>Verschil</th>
             </tr>
           }
         >

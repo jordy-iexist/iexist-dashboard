@@ -3,6 +3,7 @@
 import { AlertTriangle, Check, Copy, Loader2, Pencil, Save, WandSparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import { Pill } from "@/components/livegang/shared"
 import { formatDateTime, type SchemaGraphEntity, type SchemaMarkupResponse } from "@/lib/launch-checklist"
@@ -44,7 +45,7 @@ export function SchemaProblems({ problems }: { problems: string[] }) {
   return (
     <div className="space-y-1 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200">
       <p className="flex items-center gap-1.5 font-medium">
-        <AlertTriangle className="size-4 shrink-0" /> Controleer vóór plaatsen
+        <AlertTriangle className="size-4 shrink-0" aria-hidden="true" /> Controleer vóór plaatsen
       </p>
       <ul className="list-disc space-y-0.5 pl-5 text-xs">
         {problems.map((p, i) => (
@@ -89,13 +90,10 @@ export function SchemaTargetInfo({ result }: { result: SchemaMarkupResponse }) {
 export function SchemaStaleNotice({ stale }: { stale?: boolean }) {
   if (!stale) return null
   return (
-    <div className="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-      <p>
-        De schema-types voor deze pagina zijn gewijzigd nadat dit voorstel is gemaakt. Genereer opnieuw om een voorstel
-        voor de nieuwe keuze te krijgen.
-      </p>
-    </div>
+    <Notice tone="amber">
+      De schema-types voor deze pagina zijn gewijzigd nadat dit voorstel is gemaakt. Genereer opnieuw om een voorstel
+      voor de nieuwe keuze te krijgen.
+    </Notice>
   )
 }
 
@@ -142,7 +140,7 @@ function GraphEntity({ entity }: { entity: SchemaGraphEntity }) {
   return (
     <li
       className={cn(
-        "space-y-1 rounded-md border px-2.5 py-1.5",
+        "space-y-1 rounded-lg border bg-card px-2.5 py-1.5",
         entity.status === "new" && "border-blue-300 bg-blue-50/60 dark:border-blue-800 dark:bg-blue-950/30",
         entity.status === "lapses" && "border-amber-300 bg-amber-50/60 dark:border-amber-800 dark:bg-amber-950/30"
       )}
@@ -453,7 +451,7 @@ function SchemaEditor({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm font-medium">Nieuw blok bewerken</p>
+        <p className="text-sm font-semibold">Nieuw blok bewerken</p>
         <Button
           size="sm"
           variant="ghost"
@@ -462,7 +460,7 @@ function SchemaEditor({
           onClick={format}
           title="Springt de JSON netjes in (2 spaties)"
         >
-          <WandSparkles /> Opmaken
+          <WandSparkles aria-hidden="true" /> Opmaken
         </Button>
       </div>
 
@@ -481,7 +479,7 @@ function SchemaEditor({
         aria-invalid={!!issue}
         aria-describedby="schema-editor-status"
         className={cn(
-          "block h-[55dvh] min-h-64 w-full resize-y overflow-auto rounded-md border bg-background p-3 font-mono text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          "block h-[55dvh] min-h-64 w-full resize-y overflow-auto rounded-lg border bg-card p-3 font-mono text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
           issue && "border-red-400 dark:border-red-800",
           saving && "opacity-70"
         )}
@@ -490,21 +488,21 @@ function SchemaEditor({
       <div id="schema-editor-status" className="space-y-1 text-xs">
         {issue ? (
           <p className="flex items-start gap-1.5 text-red-700 dark:text-red-400">
-            <AlertTriangle className="mt-px size-3.5 shrink-0" />
+            <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
             <span>
               Ongeldige JSON op regel {issue.line}, kolom {issue.column}: {issue.message}.
             </span>
           </p>
         ) : (
           <p className="flex items-center gap-1.5 text-green-700 dark:text-green-400">
-            <Check className="size-3.5 shrink-0" /> Geldige JSON
+            <Check className="size-3.5 shrink-0" aria-hidden="true" /> Geldige JSON
           </p>
         )}
         <p className="text-muted-foreground">
           Alleen de JSON, zonder &lt;script&gt;-tags. Tab voegt twee spaties in. Na opslaan worden types, plaatshouders
           en problemen opnieuw berekend; een eerdere goedkeuring vervalt.
         </p>
-        {saveError && <p className="text-sm text-red-600">{saveError}</p>}
+        {saveError && <p className="text-sm text-red-700 dark:text-red-400">{saveError}</p>}
       </div>
 
       {confirmCancel ? (
@@ -527,11 +525,12 @@ function SchemaEditor({
           </Button>
           <Button
             size="sm"
+            className="font-semibold"
             disabled={!!issue || !dirty || saving}
             onClick={() => void save()}
             title={issue ? "Herstel eerst de JSON-fout" : !dirty ? "Nog niets gewijzigd" : undefined}
           >
-            {saving ? <Loader2 className="animate-spin" /> : <Save />} {saving ? "Opslaan…" : "Opslaan"}
+            {saving ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Save aria-hidden="true" />} {saving ? "Opslaan…" : "Opslaan"}
           </Button>
         </div>
       )}
@@ -544,7 +543,7 @@ export function SchemaEditedBadge({ result }: { result: SchemaMarkupResponse }) 
   if (!result.edited) return null
   return (
     <Pill tone="amber" className="gap-1">
-      <Pencil className="size-3" /> Handmatig bewerkt{result.edited_at ? ` op ${formatDateTime(result.edited_at)}` : ""}
+      <Pencil className="size-3" aria-hidden="true" /> Handmatig bewerkt{result.edited_at ? ` op ${formatDateTime(result.edited_at)}` : ""}
     </Pill>
   )
 }
@@ -630,7 +629,7 @@ export function SchemaScriptView({
       onClick={startEdit}
       title="Het nieuwe blok handmatig aanpassen; dat is wat naar de site gaat"
     >
-      <Pencil /> Bewerken
+      <Pencil aria-hidden="true" /> Bewerken
     </Button>
   ) : null
 
@@ -643,7 +642,7 @@ export function SchemaScriptView({
       )}
       {full ? (
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Weergave van de markup" className="inline-flex rounded-md border p-0.5 text-xs">
+          <div role="group" aria-label="Weergave van de markup" className="inline-flex gap-1 rounded-lg border bg-card p-1">
             {(
               [
                 ["new", "Nieuw blok"],
@@ -656,8 +655,10 @@ export function SchemaScriptView({
                 aria-pressed={effective === key}
                 onClick={() => setView(key)}
                 className={cn(
-                  "rounded px-2 py-1",
-                  effective === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"
+                  "rounded-md px-3 py-1 text-[13px] transition-colors",
+                  effective === key
+                    ? "bg-muted font-medium text-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                 )}
               >
                 {label}
@@ -673,7 +674,7 @@ export function SchemaScriptView({
             onClick={() => void copyFull()}
             title="Voor de Rich Results Test van Google; niet op de site plakken"
           >
-            {copied ? <Check /> : <Copy />} {copied ? "Gekopieerd" : "Kopieer volledig"}
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />} {copied ? "Gekopieerd" : "Kopieer volledig"}
           </Button>
         </div>
       ) : (
@@ -688,7 +689,7 @@ export function SchemaScriptView({
 
       <pre
         className={cn(
-          "overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-xs",
+          "overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-[#f9fafb] p-3 font-mono text-xs dark:bg-muted/50",
           effective === "full" && "border-dashed",
           preClassName
         )}
@@ -707,7 +708,7 @@ export function SchemaScriptView({
           bestaande schema er dubbel.
         </p>
       )}
-      {copyError && <p className="text-xs text-red-600">Kopiëren naar het klembord is mislukt.</p>}
+      {copyError && <p className="text-xs text-red-700 dark:text-red-400">Kopiëren naar het klembord is mislukt.</p>}
     </div>
   )
 }

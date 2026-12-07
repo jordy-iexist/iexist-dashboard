@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { ChangeRow, DoneRow, RejectedRow } from "@/components/livegang/ChangeRow"
 import { PanelRow, PhasePanel, Pill } from "@/components/livegang/shared"
 import { formatDateTime } from "@/lib/launch-checklist"
@@ -140,7 +141,7 @@ function SchemaLine({ schema }: { schema: NonNullable<PageDetail["schema"]> }) {
   const tone =
     schema.status === "placed" ? "green" : schema.status === "approved" ? "blue" : schema.status === "suggested" ? "amber" : "muted"
   return (
-    <div className="flex flex-wrap items-center gap-2 px-5 py-3 text-sm">
+    <div className="flex flex-wrap items-center gap-2 px-6 py-3 text-sm">
       <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Schema</span>
       <Pill tone={tone}>{SCHEMA_STATUS_LABELS[schema.status] ?? schema.status}</Pill>
       {schema.types.length > 0 && <span className="text-muted-foreground">{schema.types.join(", ")}</span>}
@@ -190,26 +191,30 @@ function DetailPanel({
   }
 
   if (error) {
-    return (
-      <p className={cn("px-5 py-10 text-center text-sm", error.status === 404 ? "text-muted-foreground" : "text-red-700")}>
-        {error.status === 404 ? "Voor deze pagina zijn geen voorstellen of actiepunten gevonden." : error.message}
+    return error.status === 404 ? (
+      <p className="px-6 py-10 text-center text-[13px] text-muted-foreground">
+        Voor deze pagina zijn geen voorstellen of actiepunten gevonden.
       </p>
+    ) : (
+      <div className="px-6 py-5">
+        <Notice tone="red">{error.message}</Notice>
+      </div>
     )
   }
-  if (!detail) return <p className="px-5 py-4 text-sm text-muted-foreground">Pagina laden…</p>
+  if (!detail) return <p className="px-6 py-4 text-[13px] text-muted-foreground">Pagina laden…</p>
 
   const openCount = detail.groups.reduce((n, g) => n + g.items.length, 0)
 
   return (
     <>
-      <header className="space-y-2 border-b px-5 py-4">
+      <header className="space-y-2 border-b px-6 py-5">
         <div className="flex flex-wrap items-start gap-3">
           <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="truncate font-semibold">{detail.path}</h3>
-            <p className="truncate text-sm text-muted-foreground">{detail.title || "Geen meta titel"}</p>
+            <h3 className="truncate text-base font-semibold">{detail.path}</h3>
+            <p className="truncate text-[13px] text-muted-foreground">{detail.title || "Geen meta titel"}</p>
           </div>
           <Button size="sm" variant="outline" disabled={checking} onClick={() => void runCheck()}>
-            {checking ? <Loader2 className="animate-spin" /> : <ScanSearch />}
+            {checking ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ScanSearch aria-hidden="true" />}
             {checking ? "Controleren…" : "Controleer pagina"}
           </Button>
         </div>
@@ -220,34 +225,30 @@ function DetailPanel({
             rel="noreferrer noopener"
             className="inline-flex items-center gap-1 text-primary hover:underline"
           >
-            Open pagina <ExternalLink className="size-3" />
+            Open pagina <ExternalLink className="size-3" aria-hidden="true" />
           </a>
           <span>
             {detail.last_checked_at ? `Laatst gecontroleerd ${formatDateTime(detail.last_checked_at)}` : "Nog niet gecontroleerd"}
           </span>
         </div>
-        {checkNotice && (
-          <p role="status" className="rounded-md bg-muted/50 px-3 py-2 text-sm">
-            {checkNotice}
-          </p>
-        )}
-        {checkError && <p className="text-sm text-red-700">Controleren is mislukt: {checkError}</p>}
+        {checkNotice && <Notice tone="neutral">{checkNotice}</Notice>}
+        {checkError && <Notice tone="red">Controleren is mislukt: {checkError}</Notice>}
       </header>
 
       <div className="divide-y [overflow-wrap:anywhere]">
         {detail.schema && <SchemaLine schema={detail.schema} />}
 
         <section className="pt-4">
-          <p className="px-5 pb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Open ({openCount})</p>
+          <p className="px-6 pb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Open ({openCount})</p>
           {detail.groups.length > 0 ? (
             <div className="space-y-4 pb-4">
               {detail.groups.map((group) => (
                 <div key={group.topic}>
-                  <div className="flex items-center gap-2 border-y bg-muted/50 px-5 py-2">
+                  <div className="flex items-center gap-2 border-y bg-[#f9fafb] px-6 py-2 dark:bg-muted/50">
                     <p className="min-w-0 flex-1 text-sm font-semibold">{group.label}</p>
                     <span className="text-xs text-muted-foreground">{group.items.length}</span>
                   </div>
-                  <ul className="divide-y divide-dashed px-5">
+                  <ul className="divide-y divide-dashed px-6">
                     {group.items.map((item) => (
                       <ChangeRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
                     ))}
@@ -256,11 +257,11 @@ function DetailPanel({
               ))}
             </div>
           ) : (
-            <p className="px-5 pb-4 text-sm text-muted-foreground">Niets open op deze pagina.</p>
+            <p className="px-6 pb-4 text-[13px] text-muted-foreground">Niets open op deze pagina.</p>
           )}
         </section>
 
-        <section className="px-5 py-4">
+        <section className="px-6 py-4">
           <p className="pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
             Gedaan ({detail.done.length})
           </p>
@@ -271,19 +272,19 @@ function DetailPanel({
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">Nog niets afgevinkt op deze pagina.</p>
+            <p className="text-[13px] text-muted-foreground">Nog niets afgevinkt op deze pagina.</p>
           )}
         </section>
 
         {detail.rejected.length > 0 && (
-          <section className="px-5 py-3">
+          <section className="px-6 py-3">
             <button
               type="button"
               onClick={() => setShowRejected(!showRejected)}
               aria-expanded={showRejected}
               className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
             >
-              <ChevronDown className={cn("size-3.5 transition-transform", showRejected && "rotate-180")} />
+              <ChevronDown className={cn("size-3.5 transition-transform", showRejected && "rotate-180")} aria-hidden="true" />
               Afgewezen ({detail.rejected.length})
             </button>
             {showRejected && (
@@ -432,7 +433,7 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
         </>
       }
     >
-      {pages === null && !pagesError && <p className="text-sm text-muted-foreground">Pagina&apos;s laden…</p>}
+      {pages === null && !pagesError && <p className="text-[13px] text-muted-foreground">Pagina&apos;s laden…</p>}
       {pagesError && (
         <PanelRow tone="error" className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="min-w-0 flex-1">De pagina&apos;s konden niet worden geladen. ({pagesError})</span>
@@ -452,8 +453,8 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
       {pages && pages.has_sources && (
         <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
           {/* Links: pagina's */}
-          <aside className="overflow-hidden rounded-lg border bg-card lg:sticky lg:top-4 lg:self-start">
-            <div className="space-y-2 border-b px-3 py-2">
+          <aside className="overflow-hidden rounded-xl border bg-card lg:sticky lg:top-4 lg:self-start">
+            <div className="space-y-2 border-b px-4 py-3">
               {totals && (
                 <p className="text-xs text-muted-foreground">
                   {totals.open} open · {totals.approved} goedgekeurd · {totals.done} gedaan
@@ -471,7 +472,7 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
               </label>
             </div>
             {visible.length === 0 ? (
-              <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+              <p className="px-4 py-6 text-center text-[13px] text-muted-foreground">
                 {allPages.length === 0 ? "Geen pagina's met voorstellen of actiepunten." : "Geen pagina's voor dit filter."}
               </p>
             ) : (
@@ -485,8 +486,8 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
                         onClick={() => selectPage(page.url)}
                         aria-current={active ? "page" : undefined}
                         className={cn(
-                          "flex w-full items-start gap-2 border-l-2 px-3 py-2 text-left",
-                          active ? "border-l-primary bg-primary/10" : "border-l-transparent hover:bg-muted/50"
+                          "flex w-full items-start gap-2 border-l-2 px-4 py-2 text-left",
+                          active ? "border-l-primary bg-muted" : "border-l-transparent hover:bg-muted/50"
                         )}
                       >
                         <span className="min-w-0 flex-1">
@@ -505,11 +506,11 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
           </aside>
 
           {/* Rechts: alle punten van de gekozen pagina */}
-          <section className="min-w-0 overflow-hidden rounded-lg border bg-card">
+          <section className="min-w-0 overflow-hidden rounded-xl border bg-card">
             {activeUrl ? (
               <>
                 {refreshError && (
-                  <p className="border-b px-5 py-2 text-xs text-amber-800 dark:text-amber-300">
+                  <p className="border-b px-6 py-2 text-xs text-amber-800 dark:text-amber-300">
                     De pagina kon niet worden ververst; wat hier staat, kan verouderd zijn. ({refreshError})
                   </p>
                 )}
@@ -524,7 +525,7 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
                 />
               </>
             ) : (
-              <p className="px-5 py-10 text-center text-sm text-muted-foreground">Kies links een pagina.</p>
+              <p className="px-6 py-10 text-center text-[13px] text-muted-foreground">Kies links een pagina.</p>
             )}
           </section>
         </div>

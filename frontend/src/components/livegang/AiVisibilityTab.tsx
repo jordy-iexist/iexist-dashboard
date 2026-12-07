@@ -4,9 +4,9 @@ import { Check, ExternalLink, Minus, X } from "lucide-react"
 import { useState } from "react"
 
 import { useRequest } from "@/components/analytics/compare/use-request"
-import { ErrorNote, Notice } from "@/components/analytics/states"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { formatNumber, SectionTitle, Table, td, tdRight, th, thRight } from "@/components/livegang/comparison-parts"
-import { CompactStat, PanelRow, Pill, StatGrid } from "@/components/livegang/shared"
+import { CompactStat, Pill, StatGrid } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import {
@@ -34,36 +34,34 @@ export function AiVisibilityTab({
 
   if (!snapshot) {
     return (
-      <PanelRow tone="muted" className="border bg-card text-muted-foreground">
+      <Notice tone="neutral">
         Deze scan is gemaakt vóór de ProRankTracker-koppeling en bevat daarom geen AI-zichtbaarheid. Een nieuwe scan
         haalt deze cijfers op.
-      </PanelRow>
+      </Notice>
     )
   }
 
   if (snapshot.state === "not_tracked") {
     return (
-      <PanelRow tone="muted" className="border bg-card text-muted-foreground">
+      <Notice tone="neutral">
         Deze site wordt (nog) niet getrackt in ProRankTracker. URL&apos;s en prompts voeg je toe in ProRankTracker zelf;
         de eerstvolgende scan haalt de cijfers daarna op.
-      </PanelRow>
+      </Notice>
     )
   }
 
   if (snapshot.state === "not_configured") {
     return (
-      <PanelRow tone="muted" className="border bg-card text-muted-foreground">
+      <Notice tone="neutral">
         ProRankTracker is niet gekoppeld: het API-token ontbreekt op de server. Na het instellen haalt de volgende scan
         de AI-zichtbaarheid op.
-      </PanelRow>
+      </Notice>
     )
   }
 
   if (snapshot.state === "error" || !snapshot.totals || !snapshot.platforms) {
     return (
-      <PanelRow tone="error">
-        ProRankTracker kon niet worden uitgelezen: {snapshot.message ?? "onbekende fout"}
-      </PanelRow>
+      <Notice tone="red">ProRankTracker kon niet worden uitgelezen: {snapshot.message ?? "onbekende fout"}</Notice>
     )
   }
 
@@ -72,8 +70,8 @@ export function AiVisibilityTab({
   const prompts = [...snapshot.prompts].sort((a, b) => (b.visibility ?? -1) - (a.visibility ?? -1))
 
   return (
-    <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">
+    <div className="space-y-4">
+      <p className="text-[13px] text-muted-foreground">
         {snapshot.url ? (
           <>
             Getrackte URL:{" "}
@@ -83,7 +81,7 @@ export function AiVisibilityTab({
               rel="noreferrer noopener"
               className="inline-flex items-center gap-1 break-all text-primary hover:underline"
             >
-              {snapshot.url} <ExternalLink className="size-3 shrink-0" />
+              {snapshot.url} <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
             </a>
           </>
         ) : (
@@ -93,13 +91,13 @@ export function AiVisibilityTab({
       </p>
 
       {snapshot.errors.length > 0 && (
-        <PanelRow tone="warning">
-          <ul className="space-y-1 text-xs">
+        <Notice tone="amber">
+          <ul className="space-y-1">
             {snapshot.errors.map((e) => (
               <li key={e}>{e}</li>
             ))}
           </ul>
-        </PanelRow>
+        </Notice>
       )}
 
       <StatGrid className="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
@@ -132,12 +130,12 @@ export function AiVisibilityTab({
         <Table
           head={
             <tr>
-              <th className={th}>Platform</th>
-              <th className={thRight}>Zichtbaarheid</th>
-              <th className={th}>Getoond bij</th>
-              <th className={thRight}>Vermeldingen</th>
-              <th className={thRight}>Links</th>
-              <th className={thRight}>Gem. linkpositie</th>
+              <th scope="col" className={th}>Platform</th>
+              <th scope="col" className={thRight}>Zichtbaarheid</th>
+              <th scope="col" className={th}>Getoond bij</th>
+              <th scope="col" className={thRight}>Vermeldingen</th>
+              <th scope="col" className={thRight}>Links</th>
+              <th scope="col" className={thRight}>Gem. linkpositie</th>
             </tr>
           }
         >
@@ -167,7 +165,7 @@ export function AiVisibilityTab({
       <section className="space-y-2">
         <SectionTitle>Prompts</SectionTitle>
         {prompts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Er staan voor deze site nog geen prompts in ProRankTracker.</p>
+          <p className="text-[13px] text-muted-foreground">Er staan voor deze site nog geen prompts in ProRankTracker.</p>
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -187,16 +185,16 @@ export function AiVisibilityTab({
             <Table
               head={
                 <tr>
-                  <th className={th}>Prompt</th>
-                  <th className={thRight}>Score</th>
+                  <th scope="col" className={th}>Prompt</th>
+                  <th scope="col" className={thRight}>Score</th>
                   {PRT_PLATFORMS.map((p) => (
-                    <th key={p.key} className="px-2 py-2 text-center text-[11px] font-medium whitespace-nowrap">
+                    <th key={p.key} scope="col" className={cn(th, "text-center text-[11px] whitespace-nowrap")}>
                       {p.label}
                     </th>
                   ))}
-                  <th className={thRight}>Vermeldingen</th>
-                  <th className={thRight}>Links</th>
-                  <th className={th}>Verloop</th>
+                  <th scope="col" className={thRight}>Vermeldingen</th>
+                  <th scope="col" className={thRight}>Links</th>
+                  <th scope="col" className={th}>Verloop</th>
                 </tr>
               }
             >
@@ -228,7 +226,7 @@ export function AiVisibilityTab({
                   {PRT_PLATFORMS.map((p) => {
                     const entry = prompt.platforms?.[p.key]
                     return (
-                      <td key={p.key} className="px-2 py-2 text-center">
+                      <td key={p.key} className={cn(td, "text-center")}>
                         <StatusDot status={entry?.status ?? "not_added"} count={entry?.count} platform={p.label} />
                       </td>
                     )
@@ -272,11 +270,11 @@ function StatusDot({ status, count, platform }: { status: PrtPromptStatus; count
       )}
     >
       {status === "shown" ? (
-        <Check className="size-3" strokeWidth={3} />
+        <Check className="size-3" strokeWidth={3} aria-hidden="true" />
       ) : status === "not_shown" ? (
-        <X className="size-3" strokeWidth={3} />
+        <X className="size-3" strokeWidth={3} aria-hidden="true" />
       ) : (
-        <Minus className="size-3" />
+        <Minus className="size-3" aria-hidden="true" />
       )}
     </span>
   )
@@ -343,12 +341,12 @@ function PromptDetailSheet({ scanId, prompt, onClose }: { scanId: string; prompt
               </SheetDescription>
             </SheetHeader>
             <div className="space-y-4 px-4 pb-6">
-              <Notice>
+              <Notice tone="neutral">
                 Actueel antwoord, live uit ProRankTracker — dit is niet de stand op het moment van de scan.
                 {detail && ` Opgehaald ${formatDateTime(detail.fetched_at)}.`}
               </Notice>
               {error ? (
-                <ErrorNote>{error}</ErrorNote>
+                <Notice tone="red">{error}</Notice>
               ) : !detail ? (
                 <p className="text-sm text-muted-foreground" aria-busy={loading}>
                   Laden…
@@ -371,7 +369,7 @@ function PlatformSection({ platform }: { platform: PrtPlatformDetail }) {
 
   if (!platform.tracked) {
     return (
-      <section className="rounded-lg border bg-card px-4 py-3 text-sm">
+      <section className="rounded-xl border bg-card px-6 py-3 text-sm">
         <span className="font-medium">{platform.label}</span>
         <span className="text-muted-foreground"> — deze prompt wordt op dit platform niet getrackt.</span>
       </section>
@@ -388,9 +386,9 @@ function PlatformSection({ platform }: { platform: PrtPlatformDetail }) {
   const long = answer.length > ANSWER_COLLAPSE_AT
 
   return (
-    <section className="space-y-3 rounded-lg border bg-card p-4">
+    <section className="space-y-3 rounded-xl border bg-card px-6 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="mr-auto font-semibold">{platform.label}</h3>
+        <h3 className="mr-auto text-sm font-semibold">{platform.label}</h3>
         <Pill tone={mentioned ? "green" : "muted"}>
           {mentioned ? `Genoemd${mentions.total ? ` (${mentions.total}×)` : ""}` : "Niet genoemd"}
           {mentions.rank != null && ` · positie ${mentions.rank}`}
@@ -433,7 +431,7 @@ function PlatformSection({ platform }: { platform: PrtPlatformDetail }) {
           <>
             <pre
               className={cn(
-                "rounded-md bg-muted/50 p-3 font-sans text-sm leading-6 break-words whitespace-pre-wrap",
+                "rounded-lg bg-[#f9fafb] p-3 font-sans text-[13px] leading-6 break-words whitespace-pre-wrap dark:bg-muted/50",
                 long && !expanded && "max-h-48 overflow-hidden"
               )}
             >
@@ -455,7 +453,7 @@ function PlatformSection({ platform }: { platform: PrtPlatformDetail }) {
         {sources.length === 0 ? (
           <p className="text-sm text-muted-foreground">Geen bronnen of links in dit antwoord.</p>
         ) : (
-          <ol className="divide-y rounded-md border text-sm">
+          <ol className="divide-y overflow-hidden rounded-lg border bg-card text-sm">
             {sources.map((link, i) => (
               <SourceRow key={`${link.url}-${i}`} link={link} />
             ))}
@@ -481,7 +479,7 @@ function SourceRow({ link }: { link: PrtLink }) {
           className="inline-flex max-w-full items-start gap-1 font-medium break-words hover:text-primary hover:underline"
         >
           <span className="min-w-0">{link.title || host}</span>
-          <ExternalLink className="mt-1 size-3 shrink-0" />
+          <ExternalLink className="mt-1 size-3 shrink-0" aria-hidden="true" />
         </a>
         <p className="truncate text-xs text-muted-foreground" title={link.url}>
           {host}

@@ -1,9 +1,12 @@
 "use client"
 
-import { Download, Loader2, Play, Printer, Square, Trash2 } from "lucide-react"
+import { Download, ExternalLink, Loader2, Play, Printer, Square, Trash2 } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
 
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { KpiCard } from "@/components/klanten/dashboard/KpiCard"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import { ChecklistTab } from "@/components/livegang/ChecklistTab"
 import { goLiveItemDetails } from "@/components/livegang/GoLiveDetails"
@@ -12,10 +15,7 @@ import { MondayBoardSetting } from "@/components/livegang/MondayBoardSetting"
 import {
   GOLIVE_STEPS,
   isActive,
-  PanelRow,
   PanelTabs,
-  PercentRing,
-  PhasePanel,
   PollingFailedNotice,
   ScanProgress,
   ScanStatusBadge,
@@ -46,7 +46,18 @@ const TAB_KEYS = TABS.map((t) => t.key)
  * afvinkbaar, ook vóór de eerste scan en tijdens een scan; tijdens een nieuwe
  * scan staan de automatische resultaten van de vorige (voltooide) scan erbij.
  */
-export function GoLiveWorkspace({ customerId }: { customerId: string }) {
+export function GoLiveWorkspace({
+  customerId,
+  customerName,
+  domain,
+  baseUrl,
+}: {
+  customerId: string
+  /** Voor de kop: kruimelpad en domeinlink. */
+  customerName: string
+  domain: string
+  baseUrl: string
+}) {
   const [checklist, setChecklist] = useState<GoLiveChecklist | null>(null)
   const [latest, setLatest] = useState<LaunchScanDetail | null>(null)
   const [storedTab, setTabState] = useState<TabKey>(() => readUrlChoice("tab", TAB_KEYS, "checklist"))
@@ -171,15 +182,144 @@ export function GoLiveWorkspace({ customerId }: { customerId: string }) {
   const tab: TabKey = completedScan ? storedTab : "checklist"
   const warnings = completedScan?.warnings ?? []
 
-  return (
-    <div className="space-y-4">
-      {/* Zelfde bord als de SEO/GEO-scan; de livegangchecklist heeft er een eigen groep op. */}
-      <section className="rounded-lg border bg-card px-4 py-3 shadow-xs sm:px-5">
-        <MondayBoardSetting customerId={customerId} />
-      </section>
+  // Cijfers voor de KPI-rij, uit de checklist die al geladen is (zelfde regels als de filters in ChecklistTab).
+  const items = checklist?.sections.flatMap((s) => s.items) ?? []
+  const openCount = items.filter((i) => i.effective === "open").length
+  const problemCount = items.filter(
+    (i) => i.effective === "open" && (i.auto?.status === "error" || i.auto?.status === "warning")
+  ).length
+  const percent = checklist?.percent ?? 0
+  const percentTone = percent >= 80 ? "good" : percent >= 50 ? "warn" : "bad"
 
-      <PhasePanel
-        title="Livegangchecklist"
+  const scanLine = latest
+    ? latest.status === "completed"
+      ? `Gescand ${formatDateTime(latest.completed_at ?? latest.created_at)}`
+      : `Gestart ${formatDateTime(latest.created_at)}`
+    : "Nog niet gescand"
+  const failedOrCanceled = latest?.status === "failed" || latest?.status === "canceled"
+  const noScanYet = !!checklist && !running && !completedScan
+  const hasNotices =
+    running || pollingFailed || latest?.status === "failed" || warnings.length > 0 || !!error || noScanYet
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 max-w-3xl space-y-1">
+          <p className="text-[13px] text-muted-foreground">
+            Website <span aria-hidden="true">/</span> {customerName}
+          </p>
+          <h1 className="text-2xl font-bold tracking-tight break-words sm:text-[28px]">Livegang</h1>
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted-foreground">
+            <a
+              href={baseUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1 underline-offset-4 hover:text-foreground hover:underline"
+            >
+              {domain}
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+            </a>
+            <span aria-hidden="true">·</span>
+            <span>{scanLine}</span>
+            {latest && (running || failedOrCanceled) && <ScanStatusBadge status={latest.status} />}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {latest && running && (
+            <Button variant="ghost" onClick={cancelScan} disabled={busy}>
+              <Square aria-hidden="true" /> Annuleren
+            </Button>
+          )}
+          {latest && failedOrCanceled && (
+            <Button variant="ghost" onClick={deleteScan} disabled={busy}>
+              <Trash2 aria-hidden="true" /> Verwijderen
+            </Button>
+          )}
+          {/* Per klant, niet per scan: de checklist bestaat ook zonder scan (alleen handmatige status). */}
+          {checklist && (
+            <Button variant="outline" asChild>
+              <a href={`${API_BASE}/customers/${customerId}/golive-checklist/export`}>
+                <Download aria-hidden="true" /> Checklist (CSV)
+              </a>
+            </Button>
+          )}
+          {checklist && (
+            <Button variant="outline" asChild>
+              <Link href={`/dashboard/livegang/oplevering/${customerId}/checklist/print`} target="_blank">
+                <Printer aria-hidden="true" /> Printversie / PDF
+              </Link>
+            </Button>
+          )}
+          {/* Uitleg als title op een span: een uitgeschakelde knop toont zelf geen tooltip. */}
+          <span title="Crawlt de live site (tot 500 pagina's) en controleert de automatische punten. Duurt een paar minuten.">
+            <Button onClick={startScan} disabled={busy || running} className="font-semibold">
+              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
+              {running ? "Scan loopt…" : completedScan || latest ? "Opnieuw scannen" : "Start livegangscan"}
+            </Button>
+          </span>
+        </div>
+      </header>
+
+      {hasNotices && (
+        <div className="space-y-2">
+          {latest && running && (
+            <div className="space-y-3 rounded-xl border bg-card px-6 py-5">
+              <ScanProgress scan={latest} steps={GOLIVE_STEPS} bare />
+              {checklist && (
+                <p className="text-[13px] text-muted-foreground">
+                  {completedScan
+                    ? `Er loopt een nieuwe scan. Hieronder staan de automatische resultaten van de vorige scan (${formatDateTime(
+                        completedScan.completed_at ?? completedScan.created_at
+                      )}); ze worden bijgewerkt zodra de scan klaar is. Afvinken kan gewoon.`
+                    : "De scan loopt: de automatische resultaten verschijnen hier zodra hij klaar is. Afvinken kan nu al."}
+                </p>
+              )}
+            </div>
+          )}
+          <PollingFailedNotice failing={pollingFailed} />
+          {latest?.status === "failed" && (
+            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
+          )}
+          {error && <Notice tone="red">{error}</Notice>}
+          {warnings.length > 0 && (
+            <Notice tone="amber">
+              <ul className="space-y-1">
+                {warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </Notice>
+          )}
+          {noScanYet && (
+            <Notice tone="neutral">
+              Nog geen livegangscan. Start een scan om de automatische punten te laten controleren, of vink de punten
+              met de hand af. De uitleg per punt vertelt wat je controleert.
+            </Notice>
+          )}
+        </div>
+      )}
+
+      {checklist && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <KpiCard
+            label="Voortgang"
+            value={`${percent}%`}
+            hint={`${checklist.done} / ${checklist.total} punten`}
+            tone={percentTone}
+          />
+          <KpiCard label="Open punten" value={String(openCount)} />
+          <KpiCard label="Problemen" value={String(problemCount)} />
+          <KpiCard
+            label="Laatste scan"
+            value={completedScan ? formatDateTime(completedScan.completed_at ?? completedScan.created_at) : "—"}
+          />
+        </div>
+      )}
+
+      {/* Zelfde bord als de SEO/GEO-scan; de livegangchecklist heeft er een eigen groep op. */}
+      <ResultCard
+        id="golive-monday"
+        title="Monday-bord"
         description={
           <>
             Controle direct na het live zetten van de nieuwe website, op het live domein: HTTPS en redirects,
@@ -187,94 +327,9 @@ export function GoLiveWorkspace({ customerId }: { customerId: string }) {
             automatische punten; je status en notities blijven per klant bewaard.
           </>
         }
-        aside={
-          checklist && (
-            <div className="flex items-center gap-3">
-              <PercentRing percent={checklist.percent} size={64} />
-              <div className="text-sm">
-                <p className="font-medium">
-                  {checklist.done} / {checklist.total}
-                </p>
-                <p className="text-xs text-muted-foreground">punten afgerond</p>
-              </div>
-            </div>
-          )
-        }
       >
-        <PanelRow className="space-y-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            {latest ? (
-              <>
-                <ScanStatusBadge status={latest.status} />
-                <span className="text-muted-foreground">
-                  {latest.status === "completed"
-                    ? `Gescand ${formatDateTime(latest.completed_at ?? latest.created_at)}`
-                    : `Gestart ${formatDateTime(latest.created_at)}`}
-                </span>
-              </>
-            ) : (
-              <span className="text-muted-foreground">Nog niet gescand.</span>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {latest && running && (
-                <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                  <Square /> Annuleren
-                </Button>
-              )}
-              {latest && (latest.status === "failed" || latest.status === "canceled") && (
-                <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy}>
-                  <Trash2 /> Verwijderen
-                </Button>
-              )}
-              {/* Per klant, niet per scan: de checklist bestaat ook zonder scan (alleen handmatige status). */}
-              {checklist && (
-                <Button size="sm" variant="outline" asChild>
-                  <a href={`${API_BASE}/customers/${customerId}/golive-checklist/export`}>
-                    <Download /> Checklist (CSV)
-                  </a>
-                </Button>
-              )}
-              {checklist && (
-                <Button size="sm" variant="outline" asChild>
-                  <Link href={`/dashboard/livegang/oplevering/${customerId}/checklist/print`} target="_blank">
-                    <Printer /> Printversie / PDF
-                  </Link>
-                </Button>
-              )}
-            </div>
-          </div>
-          {latest && running && <ScanProgress scan={latest} steps={GOLIVE_STEPS} bare />}
-          <PollingFailedNotice failing={pollingFailed} />
-          {latest?.status === "failed" && (
-            <p className="text-red-700 dark:text-red-400">Scan mislukt: {latest.error_message ?? "onbekende fout"}</p>
-          )}
-        </PanelRow>
-
-        <PanelRow tone="muted">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={startScan} disabled={busy || running}>
-              {busy ? <Loader2 className="animate-spin" /> : <Play />}
-              {running ? "Scan loopt…" : completedScan || latest ? "Opnieuw scannen" : "Start livegangscan"}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              Crawlt de live site (tot 500 pagina&apos;s) en controleert de automatische punten. Duurt een paar
-              minuten.
-            </p>
-          </div>
-        </PanelRow>
-
-        {warnings.length > 0 && (
-          <PanelRow tone="warning">
-            <ul className="space-y-1 text-xs">
-              {warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          </PanelRow>
-        )}
-
-        {error && <PanelRow tone="error">{error}</PanelRow>}
-      </PhasePanel>
+        <MondayBoardSetting customerId={customerId} />
+      </ResultCard>
 
       {checklist && (
         <PanelTabs
@@ -287,30 +342,13 @@ export function GoLiveWorkspace({ customerId }: { customerId: string }) {
       {checklist && (
         <section className="space-y-4">
           {tab === "checklist" && (
-            <>
-              {running && (
-                <p className="text-sm text-muted-foreground">
-                  {completedScan
-                    ? `Er loopt een nieuwe scan. Hieronder staan de automatische resultaten van de vorige scan (${formatDateTime(
-                        completedScan.completed_at ?? completedScan.created_at
-                      )}); ze worden bijgewerkt zodra de scan klaar is. Afvinken kan gewoon.`
-                    : "De scan loopt: de automatische resultaten verschijnen hier zodra hij klaar is. Afvinken kan nu al."}
-                </p>
-              )}
-              {!running && !completedScan && (
-                <p className="text-sm text-muted-foreground">
-                  Nog geen livegangscan. Start een scan om de automatische punten te laten controleren, of vink de
-                  punten met de hand af. De uitleg per punt vertelt wat je controleert.
-                </p>
-              )}
-              <ChecklistTab
-                checklist={checklist}
-                customerId={customerId}
-                path="golive-checklist"
-                itemDetails={goLiveItemDetails}
-                onChanged={loadChecklist}
-              />
-            </>
+            <ChecklistTab
+              checklist={checklist}
+              customerId={customerId}
+              path="golive-checklist"
+              itemDetails={goLiveItemDetails}
+              onChanged={loadChecklist}
+            />
           )}
           {tab === "pages" && completedScan && <InventoryTab scanId={completedScan.id} />}
         </section>

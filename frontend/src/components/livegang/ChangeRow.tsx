@@ -56,7 +56,7 @@ function CopyButton({ value, onError }: { value: string; onError: (message: stri
 
   return (
     <Button size="icon" variant="ghost" className="size-8" title="Kopieer" aria-label="Kopieer" onClick={() => void copy()}>
-      {copied ? <Check className="text-green-600" /> : <Copy />}
+      {copied ? <Check className="text-green-600 dark:text-green-400" aria-hidden="true" /> : <Copy aria-hidden="true" />}
     </Button>
   )
 }
@@ -71,7 +71,7 @@ function RefLink({ href }: { href: string | null }) {
       className="inline-flex max-w-full items-center gap-1 text-xs text-primary hover:underline"
     >
       <span className="truncate">{href}</span>
-      <ExternalLink className="size-3 shrink-0" />
+      <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
     </a>
   )
 }
@@ -130,7 +130,7 @@ function ValueEditor({
         rows={Math.min(12, Math.max(3, draft.split("\n").length + 1))}
         aria-label="Voorstel bewerken"
         className={cn(
-          "block w-full resize-y rounded-md border bg-background p-3 text-sm leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          "block w-full resize-y rounded-lg border bg-card p-3 text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
           saving && "opacity-70"
         )}
       />
@@ -138,7 +138,7 @@ function ValueEditor({
         {size ? `${size} · ` : ""}Opslaan keurt het voorstel goed met deze tekst.
       </p>
       {confirmCancel ? (
-        <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+        <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-900/20 dark:text-amber-200">
           <p className="font-medium">Wijzigingen weggooien?</p>
           <p className="text-xs">De aangepaste tekst is nog niet opgeslagen en gaat verloren.</p>
           <div className="flex flex-wrap justify-end gap-2 pt-1">
@@ -155,8 +155,8 @@ function ValueEditor({
           <Button size="sm" variant="ghost" disabled={saving} onClick={cancel}>
             Annuleren
           </Button>
-          <Button size="sm" disabled={saving || !draft.trim()} onClick={() => void save()}>
-            {saving && <Loader2 className="animate-spin" />} Opslaan
+          <Button size="sm" disabled={saving || !draft.trim()} onClick={() => void save()} className="font-semibold">
+            {saving && <Loader2 className="animate-spin" aria-hidden="true" />} Opslaan
           </Button>
         </div>
       )}
@@ -177,7 +177,7 @@ function ConfirmDone({
   const [note, setNote] = useState("")
   return (
     <form
-      className="space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+      className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-900/20 dark:text-amber-200"
       onSubmit={(e) => {
         e.preventDefault()
         onConfirm(note.trim())
@@ -191,14 +191,14 @@ function ConfirmDone({
         onChange={(e) => setNote(e.target.value)}
         maxLength={500}
         placeholder="Notitie (optioneel)"
-        className="h-8 bg-background text-sm text-foreground"
+        className="h-8 bg-card text-sm text-foreground"
       />
       <div className="flex flex-wrap justify-end gap-2 pt-1">
         <Button size="sm" type="button" variant="outline" disabled={busy} onClick={onCancel}>
           Annuleren
         </Button>
-        <Button size="sm" type="submit" disabled={busy}>
-          {busy && <Loader2 className="animate-spin" />} Markeer als gedaan
+        <Button size="sm" type="submit" disabled={busy} className="font-semibold">
+          {busy && <Loader2 className="animate-spin" aria-hidden="true" />} Markeer als gedaan
         </Button>
       </div>
     </form>
@@ -210,9 +210,9 @@ function NotLiveNotice({ item }: { item: ChangeItem }) {
   const detail = item.verify_detail
   if (!detail || item.verified !== false) return null
   return (
-    <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">
+    <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-900/20 dark:text-amber-200">
       <p className="flex items-start gap-1.5 font-medium">
-        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
         <span>{detail.message || "Nog niet live teruggezien."}</span>
       </p>
       {detail.live_value && (
@@ -259,7 +259,7 @@ export function ChangeRow({
   const disabled = busy !== null
 
   const spin = (action: ChangeAction, icon: React.ReactNode) =>
-    busy === action ? <Loader2 className="animate-spin" /> : icon
+    busy === action ? <Loader2 className="animate-spin" aria-hidden="true" /> : icon
 
   const doneButton = (
     <Button
@@ -270,7 +270,7 @@ export function ChangeRow({
       onClick={() => setConfirmDone(true)}
       title="Afvinken zonder dat het dashboard de live pagina controleert"
     >
-      <CheckCheck /> Gedaan zonder controle
+      <CheckCheck aria-hidden="true" /> Gedaan zonder controle
     </Button>
   )
 
@@ -280,7 +280,7 @@ export function ChangeRow({
       <>
         {doneButton}
         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={disabled} onClick={() => void run("reject")}>
-          {spin("reject", <X />)} Negeren
+          {spin("reject", <X aria-hidden="true" />)} Negeren
         </Button>
       </>
     )
@@ -289,11 +289,11 @@ export function ChangeRow({
       <>
         {shownValue && <CopyButton value={shownValue} onError={setError} />}
         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={disabled} onClick={() => setEditing(true)}>
-          <Pencil /> Bewerken
+          <Pencil aria-hidden="true" /> Bewerken
         </Button>
         {doneButton}
         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={disabled} onClick={() => void run("reopen")}>
-          {spin("reopen", <RotateCcw />)} Heropenen
+          {spin("reopen", <RotateCcw aria-hidden="true" />)} Heropenen
         </Button>
       </>
     )
@@ -301,13 +301,13 @@ export function ChangeRow({
     actions = (
       <>
         <Button size="sm" variant="outline" className="h-7 px-2" disabled={disabled} onClick={() => void run("approve")}>
-          {spin("approve", <Check />)} Goedkeuren
+          {spin("approve", <Check aria-hidden="true" />)} Goedkeuren
         </Button>
         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={disabled} onClick={() => setEditing(true)}>
-          <Pencil /> Bewerken
+          <Pencil aria-hidden="true" /> Bewerken
         </Button>
         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={disabled} onClick={() => void run("reject")}>
-          {spin("reject", <X />)} Afwijzen
+          {spin("reject", <X aria-hidden="true" />)} Afwijzen
         </Button>
         {shownValue && <CopyButton value={shownValue} onError={setError} />}
       </>
@@ -336,7 +336,7 @@ export function ChangeRow({
         <div className="space-y-2 text-sm">
           {item.description && <p className="[overflow-wrap:anywhere]">{item.description}</p>}
           {item.rationale && (
-            <p className="rounded-md bg-primary/5 p-2">
+            <p className="rounded-lg bg-[#f9fafb] p-2 dark:bg-muted/50">
               <span className="font-medium">Aanpak: </span>
               {item.rationale}
             </p>
@@ -410,7 +410,7 @@ export function ChangeRow({
           }}
         />
       )}
-      {error && <p className="text-xs text-red-700">{error}</p>}
+      {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
     </li>
   )
 }
@@ -454,11 +454,11 @@ export function DoneRow({
         )}
         {item.note && <p className="text-xs text-muted-foreground">Notitie: {item.note}</p>}
         {item.done_by && <p className="text-xs text-muted-foreground">Door {item.done_by}</p>}
-        {error && <p className="text-xs text-red-700">{error}</p>}
+        {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
       </div>
       <div>
         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={busy !== null} onClick={() => void run("reopen")}>
-          {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />} Heropenen
+          {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />} Heropenen
         </Button>
       </div>
     </li>
@@ -494,10 +494,10 @@ export function RejectedRow({
             {item.reviewed_at ? ` op ${formatDateTime(item.reviewed_at)}` : ""}
           </p>
         )}
-        {error && <p className="text-xs text-red-700">{error}</p>}
+        {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
       </div>
       <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2" disabled={busy !== null} onClick={() => void run("reopen")}>
-        {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />} Heropenen
+        {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />} Heropenen
       </Button>
     </li>
   )

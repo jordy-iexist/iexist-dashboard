@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { createFixPrompt, formatDateTime, type FixPromptResponse, type LaunchScanIssue } from "@/lib/launch-checklist"
 
 /**
@@ -94,19 +95,19 @@ export function FixPromptDialog({
         </DialogHeader>
 
         {loading && (
-          <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-6 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+          <div className="flex items-center gap-2 rounded-lg border bg-[#f9fafb] px-4 py-6 text-[13px] text-muted-foreground dark:bg-muted/50">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             {result ? "Nieuwe prompt maken… dit kan even duren." : "Prompt ophalen of maken… dit kan even duren."}
           </div>
         )}
 
         {!loading && result && (
-          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-xs">
+          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-[#f9fafb] p-3 font-mono text-xs dark:bg-muted/50">
             {result.prompt}
           </pre>
         )}
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <Notice tone="red">{error}</Notice>}
 
         <DialogFooter className="sm:items-center">
           {result && !loading && (
@@ -115,10 +116,10 @@ export function FixPromptDialog({
             </p>
           )}
           <Button size="sm" variant="outline" disabled={loading} onClick={regenerate}>
-            <RefreshCw /> {retry ? "Opnieuw proberen" : "Opnieuw genereren"}
+            <RefreshCw aria-hidden="true" /> {retry ? "Opnieuw proberen" : "Opnieuw genereren"}
           </Button>
-          <Button size="sm" disabled={loading || !result} onClick={() => void copyPrompt()}>
-            {copied ? <Check /> : <Copy />} {copied ? "Gekopieerd" : "Kopieer"}
+          <Button size="sm" className="font-semibold" disabled={loading || !result} onClick={() => void copyPrompt()}>
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />} {copied ? "Gekopieerd" : "Kopieer"}
           </Button>
         </DialogFooter>
       </DialogContent>

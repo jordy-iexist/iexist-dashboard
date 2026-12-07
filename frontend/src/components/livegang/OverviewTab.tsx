@@ -1,9 +1,10 @@
 "use client"
 
 import ReactMarkdown from "react-markdown"
-import { Bot, ChevronDown, TriangleAlert } from "lucide-react"
+import { Bot, ChevronDown } from "lucide-react"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { formatCount, type AhrefsScan, type LaunchScanDetail } from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
 
@@ -14,8 +15,8 @@ function pct(part: number, total: number) {
 /** Groep binnen de cijfer-card: kopje met daaronder de items als lijst. */
 function StatGroup({ title, footer, children }: { title: string; footer?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="px-4 py-3">
-      <h3 className="pb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+    <section className="px-6 py-4">
+      <h3 className="pb-1 text-sm font-semibold">{title}</h3>
       {children}
       {footer && <p className="pt-2 text-[11px] text-muted-foreground">{footer}</p>}
     </section>
@@ -45,7 +46,7 @@ function StatRow({
           tone === "good" && "text-green-700 dark:text-green-400",
           tone === "warn" && "text-amber-700 dark:text-amber-400",
           tone === "bad" && "text-red-700 dark:text-red-400",
-          !tone && "text-primary"
+          !tone && "text-foreground"
         )}
       >
         {value}
@@ -115,19 +116,18 @@ export function OverviewTab({ scan }: { scan: LaunchScanDetail }) {
   return (
     <div className="space-y-6">
       {scan.warnings && scan.warnings.length > 0 && (
-        <div className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-          {scan.warnings.map((w) => (
-            <p key={w} className="flex gap-2">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-              {w}
-            </p>
-          ))}
-        </div>
+        <Notice tone="amber">
+          <ul className="space-y-1">
+            {scan.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </Notice>
       )}
 
       <div className={cn("grid items-start gap-6", stats && "lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]")}>
         {stats && (
-          <div className="divide-y rounded-lg border bg-card">
+          <div className="divide-y rounded-xl border bg-card">
             <StatGroup title="Inventaris">
               <ul className="divide-y">
                 <StatRow
@@ -170,7 +170,7 @@ export function OverviewTab({ scan }: { scan: LaunchScanDetail }) {
 
             <StatGroup title="Core Web Vitals (mobiel)">
               {stats.cwv.measured === 0 ? (
-                <p className="text-sm text-muted-foreground">Er zijn geen Core Web Vitals gemeten.</p>
+                <p className="text-[13px] text-muted-foreground">Er zijn geen Core Web Vitals gemeten.</p>
               ) : (
                 <ul className="divide-y">
                   <StatRow
@@ -197,16 +197,16 @@ export function OverviewTab({ scan }: { scan: LaunchScanDetail }) {
         )}
 
         <div className="min-w-0 space-y-3">
-          <section className="rounded-lg border bg-card">
-            <h3 className="flex items-center gap-2 border-b px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <Bot className="size-4" /> Nulmeting-rapport (AI-agent)
+          <section className="rounded-xl border bg-card">
+            <h3 className="flex items-center gap-2 border-b px-6 py-4 text-base font-semibold">
+              <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> Nulmeting-rapport (AI-agent)
             </h3>
             {scan.ai_summary ? (
               <article className="prose prose-sm max-w-none p-6 leading-7 dark:prose-invert">
                 <ReactMarkdown>{scan.ai_summary}</ReactMarkdown>
               </article>
             ) : (
-              <p className="px-4 py-3 text-sm text-muted-foreground">
+              <p className="px-6 py-4 text-[13px] text-muted-foreground">
                 {scan.status === "completed"
                   ? "Er is geen AI-rapport gegenereerd (zie waarschuwingen)."
                   : "Het rapport wordt geschreven zodra de scan klaar is."}
@@ -215,16 +215,16 @@ export function OverviewTab({ scan }: { scan: LaunchScanDetail }) {
           </section>
 
           {trace?.steps && trace.steps.length > 0 && (
-            <Collapsible className="group/trace rounded-lg border bg-card">
-              <CollapsibleTrigger className="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-muted-foreground">
+            <Collapsible className="group/trace rounded-xl border bg-card">
+              <CollapsibleTrigger className="flex w-full items-center justify-between px-6 py-3 text-left text-[13px] text-muted-foreground">
                 <span>
                   Agent-stappen: {trace.steps.length} tool-aanroepen · {trace.model} ·{" "}
                   {(trace.usage?.input_tokens ?? 0) + (trace.usage?.output_tokens ?? 0)} tokens
                 </span>
-                <ChevronDown className="size-4 transition-transform group-data-[state=open]/trace:rotate-180" />
+                <ChevronDown className="size-4 transition-transform group-data-[state=open]/trace:rotate-180" aria-hidden="true" />
               </CollapsibleTrigger>
               <CollapsibleContent>
-                <ol className="space-y-2 border-t px-4 py-3 text-xs">
+                <ol className="space-y-2 border-t bg-[#f9fafb] px-6 py-3 text-xs dark:bg-muted/50">
                   {trace.steps.map((step, index) => (
                     <li key={index} className="space-y-1">
                       <p>

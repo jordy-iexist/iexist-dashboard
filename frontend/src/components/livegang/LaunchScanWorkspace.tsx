@@ -7,7 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { Button } from "@/components/ui/button"
 import { ChangesNavProvider } from "@/components/livegang/ChangesWorkspace"
 import { MondayBoardSetting } from "@/components/livegang/MondayBoardSetting"
-import { PanelRow } from "@/components/livegang/shared"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { apiFetch, type LaunchScan } from "@/lib/launch-checklist"
 import { seoGeoSlugForPhase, type SeoGeoPhase, type SeoGeoSlug } from "@/lib/seo-geo-sections"
 import { changesHref } from "@/lib/site-changes"
@@ -169,24 +169,26 @@ export function LaunchScanWorkspace({
   if (phaseState === null && loadError) {
     return (
       <div className="space-y-6">
-        <header className="space-y-2">{header}</header>
-        <PanelRow tone="error" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="min-w-0 flex-1">
-            De fases van deze klant konden niet worden geladen, dus we weten niet welke fase klaar is. ({loadError})
-          </span>
-          <Button size="sm" variant="outline" onClick={retryLoad}>
-            <RefreshCw /> Opnieuw proberen
-          </Button>
-        </PanelRow>
+        <header className="min-w-0 max-w-3xl space-y-1">{header}</header>
+        <Notice
+          tone="red"
+          action={
+            <Button size="sm" variant="outline" onClick={retryLoad}>
+              <RefreshCw aria-hidden="true" /> Opnieuw proberen
+            </Button>
+          }
+        >
+          De fases van deze klant konden niet worden geladen, dus we weten niet welke fase klaar is. ({loadError})
+        </Notice>
       </div>
     )
   }
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0 space-y-2">{header}</div>
-        <div className="space-y-2 lg:shrink-0">
+      <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 max-w-3xl space-y-1">{header}</div>
+        <div className="space-y-2">
           {refreshError && (
             <p className="text-xs text-amber-800 lg:text-right dark:text-amber-300">
               De fasestatus kon niet worden ververst; of een fase open of verouderd is, kan achterlopen.

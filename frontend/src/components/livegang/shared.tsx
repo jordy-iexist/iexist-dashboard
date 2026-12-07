@@ -53,9 +53,9 @@ export function HttpStatusBadge({ status, error }: { status: number | null; erro
   return <Pill tone={tone}>{status}</Pill>
 }
 
-/** Compacte cijfergroep: één rand eromheen en lijnen tussen de cellen (gap-px op bg-border). */
+/** Cijfergroep: losse tegels (CompactStat) in een raster; de kolommen geeft de aanroeper mee via `className`. */
 export function StatGrid({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <div className={cn("grid gap-px overflow-hidden rounded-lg border bg-border", className)}>{children}</div>
+  return <div className={cn("grid gap-3", className)}>{children}</div>
 }
 
 export function CompactStat({
@@ -70,23 +70,23 @@ export function CompactStat({
   tone?: "good" | "warn" | "bad"
 }) {
   return (
-    <div className="min-w-0 bg-card px-3 py-2">
-      <p className="truncate text-xs text-muted-foreground" title={label}>
+    <div className="min-w-0 rounded-xl border bg-card px-4 py-3">
+      <p className="truncate text-[13px] font-medium text-muted-foreground" title={label}>
         {label}
       </p>
       <p
         className={cn(
-          "text-xl font-bold tracking-wide",
+          "text-2xl font-bold tabular-nums",
           tone === "good" && "text-green-700 dark:text-green-400",
           tone === "warn" && "text-amber-700 dark:text-amber-400",
           tone === "bad" && "text-red-700 dark:text-red-400",
-          !tone && "text-primary"
+          !tone && "text-foreground"
         )}
       >
         {value}
       </p>
       {hint && (
-        <p className="truncate text-[11px] text-muted-foreground" title={hint}>
+        <p className="truncate text-xs text-muted-foreground" title={hint}>
           {hint}
         </p>
       )}
@@ -183,9 +183,9 @@ export function ScanProgress({
   }
 
   return (
-    <div className={cn("space-y-3", !bare && "rounded-lg border bg-card p-4")}>
+    <div className={cn("space-y-3", !bare && "rounded-xl border bg-card px-6 py-5")}>
       <div className="flex items-center gap-2 text-sm font-medium">
-        <Loader2 className="size-4 animate-spin text-primary" />
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
         {STATUS_LABELS[scan.status]}
         {detail && <span className="font-normal text-muted-foreground">· {detail}</span>}
       </div>
@@ -215,7 +215,7 @@ export function PollingFailedNotice({ failing, className }: { failing: boolean; 
       role="status"
       className={cn("flex items-start gap-2 text-sm", ROW_TONES.warning, className)}
     >
-      <WifiOff className="mt-0.5 size-4 shrink-0" />
+      <WifiOff className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span>
         De status wordt niet meer bijgewerkt: de server reageert niet. We blijven het op de achtergrond proberen; wat
         hier staat, kan verouderd zijn.
@@ -224,7 +224,7 @@ export function PollingFailedNotice({ failing, className }: { failing: boolean; 
   )
 }
 
-/** Blok per fase (geen kaart): kop met titel/omschrijving, daaronder rijen (PanelRow) en eventueel tabs (PanelTabs). */
+/** Kaart per fase: kop met titel/omschrijving, daaronder rijen (PanelRow) en eventueel tabs (PanelTabs). */
 export function PhasePanel({
   title,
   description,
@@ -237,11 +237,11 @@ export function PhasePanel({
   children?: React.ReactNode
 }) {
   return (
-    <section className="space-y-4 rounded-lg border bg-card p-4 shadow-xs sm:p-5">
+    <section className="flex flex-col gap-4 rounded-xl border bg-card px-6 py-5">
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1 space-y-1">
-          <h2 className="text-lg font-bold tracking-wide text-primary">{title}</h2>
-          <p className="text-sm text-muted-foreground">{description}</p>
+          <h2 className="text-base font-semibold">{title}</h2>
+          <p className="text-[13px] text-muted-foreground">{description}</p>
         </div>
         {aside}
       </div>
@@ -252,9 +252,11 @@ export function PhasePanel({
 
 const ROW_TONES = {
   default: "",
-  muted: "rounded-lg bg-muted/50 px-4 py-3",
-  warning: "rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200",
-  error: "rounded-md border border-red-300 bg-card px-3 py-2 text-red-700 dark:text-red-300",
+  muted: "rounded-lg bg-[#f9fafb] px-4 py-3 dark:bg-muted/50",
+  // Zelfde rand en kleuren als Notice (amber en red).
+  warning:
+    "rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-500/50 dark:bg-amber-900/20 dark:text-amber-200",
+  error: "rounded-md border border-red-300 bg-card px-3 py-2 text-red-700 dark:border-red-500/60 dark:text-red-300",
 } as const
 
 export function PanelRow({
@@ -269,6 +271,17 @@ export function PanelRow({
   return <div className={cn("text-sm", ROW_TONES[tone], className)}>{children}</div>
 }
 
+/**
+ * Classes van de pillenbalk (zoals de scope-filter op Blogs). Gedeeld door PanelTabs en de
+ * filterknoppen in ChecklistTab en InventoryTab.
+ */
+export const SEGMENTED = {
+  container: "inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border bg-card p-0.5",
+  item: "inline-flex h-8 shrink-0 items-center rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+  active: "bg-foreground text-background",
+  inactive: "text-muted-foreground hover:bg-muted hover:text-foreground",
+} as const
+
 export function PanelTabs<K extends string>({
   tabs,
   active,
@@ -279,7 +292,7 @@ export function PanelTabs<K extends string>({
   onSelect: (key: K) => void
 }) {
   return (
-    <div role="tablist" className="flex gap-1 overflow-x-auto border-b">
+    <div role="tablist" className={SEGMENTED.container}>
       {tabs.map((t) => (
         <button
           key={t.key}
@@ -289,11 +302,9 @@ export function PanelTabs<K extends string>({
           disabled={t.disabled}
           onClick={() => onSelect(t.key)}
           className={cn(
-            "-mb-px whitespace-nowrap border-b-2 px-4 py-2 text-sm transition-colors",
-            active === t.key
-              ? "border-primary font-medium text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground",
-            t.disabled && "cursor-not-allowed opacity-50 hover:text-muted-foreground"
+            SEGMENTED.item,
+            active === t.key ? SEGMENTED.active : SEGMENTED.inactive,
+            t.disabled && "cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground"
           )}
         >
           {t.label}

@@ -131,7 +131,7 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
                 setLoadAttempt((n) => n + 1)
               }}
             >
-              <RefreshCw /> Opnieuw proberen
+              <RefreshCw aria-hidden="true" /> Opnieuw proberen
             </Button>
           </PanelRow>
         ) : (
@@ -147,7 +147,7 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
   const noBaseline = status.total_urls === 0
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <PhasePanel
         title="Monitor · Dagelijkse sitemapcontrole"
         description={<MonitorDescription />}
@@ -170,11 +170,12 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
             <div className="ml-auto">
               <Button
                 size="sm"
+                className="font-semibold"
                 onClick={() => void runNow()}
                 disabled={starting || checking || !status.has_nulmeting}
                 title={status.has_nulmeting ? undefined : "Voer eerst een voltooide nulmeting (fase 1) uit."}
               >
-                {starting || checking ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                {starting || checking ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
                 {checking ? "Controle loopt…" : "Nu controleren"}
               </Button>
             </div>
@@ -236,9 +237,7 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
 
       {status.scan_id && (
         <section className="space-y-3">
-          <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-            Actiepunten uit de monitor
-          </h3>
+          <h2 className="text-base font-semibold">Actiepunten uit de monitor</h2>
           <IssuesTab key={`${status.scan_id}:${issuesVersion}`} scanId={status.scan_id} customerId={customerId} />
         </section>
       )}
@@ -290,7 +289,7 @@ function RecentChanges({ changes }: { changes: SitemapMonitorStatus["recent_chan
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Recente wijzigingen</h3>
+        <h2 className="text-base font-semibold">Recente wijzigingen</h2>
         {changes.length > 0 &&
           (Object.keys(counts) as SitemapChangeKind[])
             .filter((kind) => counts[kind] > 0)
@@ -303,9 +302,9 @@ function RecentChanges({ changes }: { changes: SitemapMonitorStatus["recent_chan
       {changes.length === 0 ? (
         <p className="text-sm text-muted-foreground">Nog geen wijzigingen in de sitemap gezien.</p>
       ) : (
-        <ul className="max-h-96 divide-y overflow-y-auto rounded-lg border bg-card text-sm">
+        <ul className="max-h-96 divide-y overflow-y-auto rounded-xl border bg-card text-[13px]">
           {changes.map((change, index) => (
-            <li key={`${change.kind}:${change.url}:${change.detected_at}:${index}`} className="flex items-center gap-3 px-4 py-2">
+            <li key={`${change.kind}:${change.url}:${change.detected_at}:${index}`} className="flex items-center gap-3 px-6 py-2.5">
               <Pill tone={CHANGE_TONES[change.kind]} className="w-20 justify-center">
                 {SITEMAP_CHANGE_LABELS[change.kind]}
               </Pill>
@@ -320,7 +319,7 @@ function RecentChanges({ changes }: { changes: SitemapMonitorStatus["recent_chan
                 title={change.url}
               >
                 {change.url}
-                <ExternalLink className="ml-1 inline size-3 align-baseline opacity-60" />
+                <ExternalLink className="ml-1 inline size-3 align-baseline opacity-60" aria-hidden="true" />
               </a>
               <span
                 className="shrink-0 text-xs text-muted-foreground"

@@ -4,6 +4,7 @@ import { Loader2, RefreshCw, Search } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Pill } from "@/components/livegang/shared"
 import {
   fetchSearchConsoleSettings,
@@ -69,7 +70,7 @@ export function SearchConsoleSetting({
 
   const label = (
     <span className="flex items-center gap-2 font-medium">
-      <Search className="size-4 text-muted-foreground" />
+      <Search className="size-4 text-muted-foreground" aria-hidden="true" />
       Search Console
     </span>
   )
@@ -82,7 +83,7 @@ export function SearchConsoleSetting({
           <span className="text-red-700 dark:text-red-400">{error}</span>
         ) : (
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Status laden…
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> Status laden…
           </span>
         )}
       </div>
@@ -127,7 +128,7 @@ export function SearchConsoleSetting({
           <div className="ml-auto flex flex-wrap gap-2">
             {settings.error && (
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => load(true))}>
-                {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Opnieuw proberen
+                {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />} Opnieuw proberen
               </Button>
             )}
             {manual && (
@@ -158,7 +159,7 @@ export function SearchConsoleSetting({
           <select
             value={choice}
             onChange={(e) => setChoice(e.target.value)}
-            className="h-8 max-w-full rounded-md border bg-background px-2 text-sm sm:max-w-md"
+            className="h-8 max-w-full rounded-lg border bg-card px-2 text-sm sm:max-w-md"
             aria-label="Search Console-property"
             disabled={busy}
           >
@@ -182,8 +183,8 @@ export function SearchConsoleSetting({
               </optgroup>
             )}
           </select>
-          <Button size="sm" type="submit" disabled={busy || !choice}>
-            {busy ? <Loader2 className="animate-spin" /> : null} Opslaan
+          <Button size="sm" type="submit" disabled={busy || !choice} className="font-semibold">
+            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null} Opslaan
           </Button>
           <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
             Annuleren
@@ -196,17 +197,19 @@ export function SearchConsoleSetting({
             title="Haal de lijst met properties opnieuw op bij Google"
             onClick={() => void run(() => load(true), false, true)}
           >
-            <RefreshCw /> Lijst verversen
+            <RefreshCw aria-hidden="true" /> Lijst verversen
           </Button>
           <p className="w-full text-xs text-muted-foreground">{note ?? "De keuze geldt vanaf de volgende scan."}</p>
         </form>
       )}
 
       {(settings.error || error) && (
-        <div className="space-y-1 rounded-md border border-red-300 bg-background px-3 py-2 text-red-700 dark:text-red-400">
-          {settings.error && <p>{settings.error}</p>}
-          {error && <p>{error}</p>}
-        </div>
+        <Notice tone="red">
+          <span className="block space-y-1">
+            {settings.error && <span className="block">{settings.error}</span>}
+            {error && <span className="block">{error}</span>}
+          </span>
+        </Notice>
       )}
     </div>
   )

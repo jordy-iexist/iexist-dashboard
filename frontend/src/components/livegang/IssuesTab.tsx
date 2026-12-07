@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { CheckDetails, DETAIL_ITEM_KEYS } from "@/components/livegang/CheckDetails"
 import { ChangesLink } from "@/components/livegang/ChangesWorkspace"
 import { FixPromptDialog } from "@/components/livegang/FixPromptDialog"
@@ -90,7 +91,7 @@ function IssueRow({
   // Binnen een groep is de URL de hoofdregel; zonder URL vallen we terug op de titel.
   const headline = grouped ? issue.url ?? issue.title : issue.title
   return (
-    <li className={cn("py-2 pr-3", grouped ? "pl-10" : "pl-3")}>
+    <li className={cn("py-3 pr-6", grouped ? "pl-12" : "pl-6")}>
       <div className="flex items-start gap-3">
         <input
           type="checkbox"
@@ -123,7 +124,10 @@ function IssueRow({
                 </Pill>
               )}
               <span className={cn("text-sm font-medium", grouped && "min-w-0 break-all")}>{headline}</span>
-              <ChevronDown className={cn("ml-auto size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
+              <ChevronDown
+                className={cn("ml-auto size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
+                aria-hidden="true"
+              />
             </div>
           </button>
           {/* Buiten de uitklapknop: een link mag niet in een button staan. */}
@@ -137,7 +141,7 @@ function IssueRow({
                 className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline"
               >
                 {grouped ? <span>Pagina openen</span> : <span className="truncate">{issue.url}</span>}
-                <ExternalLink className="size-3 shrink-0" />
+                <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
               </a>
               <ChangesLink url={issue.url} />
             </div>
@@ -151,7 +155,7 @@ function IssueRow({
           aria-label="Maak prompt"
           onClick={onPrompt}
         >
-          <Bot className={cn(issue.fix_prompt_at && "text-primary")} />
+          <Bot className={cn(issue.fix_prompt_at && "text-primary")} aria-hidden="true" />
         </Button>
         {issue.external_url ? (
           <a
@@ -160,7 +164,7 @@ function IssueRow({
             rel="noreferrer noopener"
             className="inline-flex h-7 items-center gap-1 text-xs text-primary hover:underline"
           >
-            Monday <ExternalLink className="size-3" />
+            Monday <ExternalLink className="size-3" aria-hidden="true" />
           </a>
         ) : (
           <Button
@@ -172,7 +176,7 @@ function IssueRow({
             aria-label="Doorzetten naar Monday"
             onClick={onPush}
           >
-            <Send />
+            <Send aria-hidden="true" />
           </Button>
         )}
         <select
@@ -180,7 +184,7 @@ function IssueRow({
           disabled={busy}
           onChange={(e) => onStatus(e.target.value as IssueStatus)}
           aria-label="Status"
-          className="h-7 rounded-md border bg-background px-1.5 text-xs"
+          className="h-7 rounded-lg border bg-card px-1.5 text-xs"
         >
           {STATUS_OPTIONS.map((s) => (
             <option key={s} value={s}>{ISSUE_STATUS_LABELS[s]}</option>
@@ -188,12 +192,12 @@ function IssueRow({
         </select>
       </div>
       {open && (
-        <div className="ml-7 mt-2 space-y-2 text-sm">
+        <div className="ml-7 mt-2 space-y-2 text-[13px]">
           {/* De titel kan extra informatie bevatten, bijv. "(72 tekens)". */}
           {grouped && <p className="font-medium">{issue.title}</p>}
           <p>{issue.description}</p>
           {issue.recommendation && (
-            <p className="rounded-md bg-primary/5 p-2"><span className="font-medium">Aanpak: </span>{issue.recommendation}</p>
+            <p className="rounded-lg border bg-card px-3 py-2"><span className="font-medium">Aanpak: </span>{issue.recommendation}</p>
           )}
           {issueDetailData(issue) !== null ? (
             <CheckDetails itemKey={issue.issue_type} details={issueDetailData(issue)} />
@@ -246,7 +250,7 @@ function IssueGroupRow({
   return (
     <li>
       <Collapsible open={open} onOpenChange={onOpenChange} className="group/issues">
-        <div className="flex items-start gap-3 px-3 py-2">
+        <div className="flex items-start gap-3 px-6 py-3">
           <input
             ref={checkboxRef}
             type="checkbox"
@@ -276,12 +280,12 @@ function IssueGroupRow({
                 title="Hoofditem in Monday openen"
                 className="inline-flex h-7 items-center gap-1 text-xs text-primary hover:underline"
               >
-                Monday <ExternalLink className="size-3" />
+                Monday <ExternalLink className="size-3" aria-hidden="true" />
               </a>
             )}
             {unpushed.length > 0 && (
               <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={() => onPush(unpushed)}>
-                <Send /> Doorzetten naar Monday ({unpushed.length})
+                <Send aria-hidden="true" /> Doorzetten naar Monday ({unpushed.length})
               </Button>
             )}
             <select
@@ -291,7 +295,7 @@ function IssueGroupRow({
                 if (e.target.value) onStatus(e.target.value as IssueStatus)
               }}
               aria-label={`Status van alle pagina's van ${bucket.label}`}
-              className="h-7 rounded-md border bg-background px-1.5 text-xs"
+              className="h-7 rounded-lg border bg-card px-1.5 text-xs"
             >
               <option value="" disabled>Status…</option>
               {STATUS_OPTIONS.map((s) => (
@@ -299,12 +303,15 @@ function IssueGroupRow({
               ))}
             </select>
             <CollapsibleTrigger aria-label={open ? "Pagina's inklappen" : "Pagina's uitklappen"} className="h-7">
-              <ChevronDown className="size-4 text-muted-foreground transition-transform group-data-[state=open]/issues:rotate-180" />
+              <ChevronDown
+                className="size-4 text-muted-foreground transition-transform group-data-[state=open]/issues:rotate-180"
+                aria-hidden="true"
+              />
             </CollapsibleTrigger>
           </div>
         </div>
         <CollapsibleContent>
-          <ul className="divide-y border-t bg-muted/20">{children}</ul>
+          <ul className="divide-y border-t bg-[#f9fafb] dark:bg-muted/50">{children}</ul>
         </CollapsibleContent>
       </Collapsible>
     </li>
@@ -535,49 +542,55 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
 
   return (
     <div className="grid gap-6 lg:grid-cols-[260px_1fr]">
-      <aside className="space-y-1">
+      <aside className="space-y-0.5 self-start rounded-xl border bg-card p-2">
         <button
           type="button"
+          aria-pressed={issueType === null}
           onClick={() => selectIssueType(null)}
           className={cn(
-            "flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm",
-            issueType === null ? "bg-primary/10 font-medium" : "hover:bg-card"
+            "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] transition-colors",
+            issueType === null ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
           )}
         >
           Alle types
-          <span className="text-xs text-muted-foreground">{data?.groups.reduce((n, g) => n + g.open, 0) ?? 0} open</span>
+          <span className="text-xs text-muted-foreground tabular-nums">{data?.groups.reduce((n, g) => n + g.open, 0) ?? 0} open</span>
         </button>
         {visibleGroups.map((group) => (
           <button
             key={group.issue_type}
             type="button"
+            aria-pressed={issueType === group.issue_type}
             onClick={() => selectIssueType(group.issue_type)}
             className={cn(
-              "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm",
-              issueType === group.issue_type ? "bg-primary/10 font-medium" : "hover:bg-card"
+              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] transition-colors",
+              issueType === group.issue_type
+                ? "bg-muted font-medium text-foreground"
+                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
             )}
           >
             <span
+              aria-hidden="true"
               className={cn(
                 "size-2 shrink-0 rounded-full",
                 group.severity === "hoog" ? "bg-red-500" : group.severity === "middel" ? "bg-amber-500" : "bg-muted-foreground/40"
               )}
             />
             <span className="min-w-0 flex-1 truncate">{group.label}</span>
-            <span className="text-xs text-muted-foreground">{group.open}/{group.count}</span>
+            <span className="text-xs text-muted-foreground tabular-nums">{group.open}/{group.count}</span>
           </button>
         ))}
       </aside>
 
-      <div className="space-y-3">
+      <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={category}
+            aria-label="Filter op categorie"
             onChange={(e) => {
               setCategory(e.target.value)
               setAnchor(null)
             }}
-            className="h-8 rounded-md border bg-background px-2 text-sm"
+            className="h-8 rounded-lg border bg-card px-2 text-[13px]"
           >
             <option value="">Alle categorieën</option>
             {Object.entries(CATEGORY_LABELS).map(([value, label]) => (
@@ -586,11 +599,12 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
           </select>
           <select
             value={severity}
+            aria-label="Filter op ernst"
             onChange={(e) => {
               setSeverity(e.target.value)
               setAnchor(null)
             }}
-            className="h-8 rounded-md border bg-background px-2 text-sm"
+            className="h-8 rounded-lg border bg-card px-2 text-[13px]"
           >
             <option value="">Alle ernst</option>
             <option value="hoog">Hoog</option>
@@ -599,21 +613,22 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
           </select>
           <select
             value={status}
+            aria-label="Filter op status"
             onChange={(e) => {
               setStatus(e.target.value)
               setAnchor(null)
             }}
-            className="h-8 rounded-md border bg-background px-2 text-sm"
+            className="h-8 rounded-lg border bg-card px-2 text-[13px]"
           >
             <option value="">Alle statussen</option>
             {STATUS_OPTIONS.map((s) => (
               <option key={s} value={s}>{ISSUE_STATUS_LABELS[s]}</option>
             ))}
           </select>
-          <span className="text-sm text-muted-foreground">{data?.total ?? 0} actiepunten</span>
+          <span className="text-[13px] text-muted-foreground tabular-nums">{data?.total ?? 0} actiepunten</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-6 py-2 text-[13px]">
           <label className="flex items-center gap-2">
             <input
               type="checkbox"
@@ -629,32 +644,44 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
                 Markeer {ISSUE_STATUS_LABELS[s].toLowerCase()}
               </Button>
             ))}
-            <Button size="sm" variant="secondary" disabled={busy || pushable.length === 0} onClick={() => void pushIssues(pushable)}>
-              {pushing ? <Loader2 className="animate-spin" /> : <Send />}
+            <Button size="sm" variant="outline" disabled={busy || pushable.length === 0} onClick={() => void pushIssues(pushable)}>
+              {pushing ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
               {pushing ? `Doorzetten… ${pushing}` : `Doorzetten naar Monday${pushable.length ? ` (${pushable.length})` : ""}`}
             </Button>
           </div>
         </div>
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <Notice tone="red">{error}</Notice>}
         {notice && (
-          <div className="rounded-md border bg-card px-3 py-2 text-sm">
-            <p>
-              {notice.text}{" "}
-              {notice.boardUrl && (
-                <a href={notice.boardUrl} target="_blank" rel="noreferrer noopener" className="text-primary hover:underline">
-                  Open het bord
-                </a>
-              )}
-            </p>
+          <div className="space-y-1">
+            <Notice
+              tone="neutral"
+              action={
+                notice.boardUrl && (
+                  <a
+                    href={notice.boardUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    Open het bord
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                  </a>
+                )
+              }
+            >
+              {notice.text}
+            </Notice>
             {notice.details.map((detail) => (
-              <p key={detail} className="text-xs text-red-700">{detail}</p>
+              <p key={detail} className="px-3 text-xs text-red-700 dark:text-red-400">
+                {detail}
+              </p>
             ))}
           </div>
         )}
-        {!data && !error && <p className="text-sm text-muted-foreground">Laden…</p>}
+        {!data && !error && <p className="text-[13px] text-muted-foreground">Laden…</p>}
 
-        <ul className="divide-y rounded-lg border bg-card">
+        <ul className="divide-y overflow-hidden rounded-xl border bg-card">
           {buckets.map((bucket) => {
             if (isSingle(bucket)) return renderRow(bucket.issues[0], false)
             const ids = bucket.issues.map((i) => i.id)
@@ -676,7 +703,7 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
             )
           })}
           {data && issues.length === 0 && (
-            <li className="px-3 py-8 text-center text-sm text-muted-foreground">Geen actiepunten voor deze filters.</li>
+            <li className="px-6 py-8 text-center text-[13px] text-muted-foreground">Geen actiepunten voor deze filters.</li>
           )}
         </ul>
       </div>

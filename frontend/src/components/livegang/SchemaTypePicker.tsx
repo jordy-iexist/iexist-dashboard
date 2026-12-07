@@ -240,7 +240,7 @@ export function SchemaTypePicker({
         }}
         aria-label={heading}
       >
-        <p className="text-sm font-medium">{heading}</p>
+        <p className="text-sm font-semibold">{heading}</p>
 
         <div className="flex min-h-7 flex-wrap items-center gap-1" aria-live="polite">
           {draft.length === 0 ? (
@@ -261,7 +261,7 @@ export function SchemaTypePicker({
                   title={`${t} weghalen`}
                   className="rounded-full p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/50"
                 >
-                  <X className="size-3" />
+                  <X className="size-3" aria-hidden="true" />
                 </button>
               </span>
             ))
@@ -285,11 +285,11 @@ export function SchemaTypePicker({
                   className={cn(
                     "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
                     complete
-                      ? "border-primary bg-primary/10 font-medium text-primary"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      ? "border-foreground bg-foreground font-medium text-background"
+                      : "bg-card text-muted-foreground hover:bg-muted hover:text-foreground"
                   )}
                 >
-                  {complete && <Check className="size-3" />}
+                  {complete && <Check className="size-3" aria-hidden="true" />}
                   {preset.label}
                 </button>
               )
@@ -298,7 +298,10 @@ export function SchemaTypePicker({
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
           <Input
             ref={inputRef}
             value={query}
@@ -327,7 +330,7 @@ export function SchemaTypePicker({
           role="listbox"
           aria-multiselectable="true"
           aria-label="Schema.org-types"
-          className="max-h-60 overflow-y-auto rounded-md border"
+          className="max-h-60 overflow-y-auto rounded-lg border bg-card"
         >
           {items.map((t, i) => {
             const chosen = draft.includes(t)
@@ -346,7 +349,7 @@ export function SchemaTypePicker({
                   chosen && "font-medium"
                 )}
               >
-                <Check className={cn("size-3.5 shrink-0 text-primary", !chosen && "invisible")} />
+                <Check className={cn("size-3.5 shrink-0 text-primary", !chosen && "invisible")} aria-hidden="true" />
                 {t}
               </li>
             )
@@ -373,7 +376,7 @@ export function SchemaTypePicker({
             onClick={() => void save(null)}
             title="Eigen keuze wissen; de types volgen weer uit het paginatype"
           >
-            {saving === "auto" ? <Loader2 className="animate-spin" /> : <RotateCcw />} Terug naar automatisch
+            {saving === "auto" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />} Terug naar automatisch
           </Button>
           <Button
             size="sm"
@@ -386,11 +389,11 @@ export function SchemaTypePicker({
           </Button>
           <Button
             size="sm"
-            className="h-7 px-2"
+            className="h-7 px-2 font-semibold"
             disabled={saving !== null || draft.length === 0 || !changed}
             onClick={() => void save(draft)}
           >
-            {saving === "apply" && <Loader2 className="animate-spin" />} Toepassen
+            {saving === "apply" && <Loader2 className="animate-spin" aria-hidden="true" />} Toepassen
           </Button>
         </div>
       </PopoverContent>

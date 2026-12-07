@@ -2,10 +2,15 @@
 
 import { useCallback, useEffect, useState } from "react"
 
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { CwvBadge, PollingFailedNotice } from "@/components/livegang/shared"
 import { apiFetch, type CwvRating, type LaunchScanPage } from "@/lib/launch-checklist"
 import { usePolling } from "@/hooks/use-polling"
 import { cn } from "@/lib/utils"
+
+// Tabelopmaak zoals InventoryTab (de nieuwe tabellen in het dashboard).
+const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+const td = "border-b border-[#eef0f3] px-2 py-[11px] align-middle dark:border-border"
 
 const THRESHOLDS: Record<string, [number, number]> = {
   lcp: [2500, 4000],
@@ -26,7 +31,8 @@ function Cell({ metric, value, format }: { metric: string; value: number | null 
   return (
     <td
       className={cn(
-        "px-3 py-2 text-xs font-medium tabular-nums",
+        td,
+        "text-xs font-medium tabular-nums",
         rating === "good" && "text-green-700 dark:text-green-400",
         rating === "needs_improvement" && "text-amber-700 dark:text-amber-400",
         rating === "poor" && "text-red-700 dark:text-red-400"
@@ -62,7 +68,7 @@ export function VitalsTab({ scanId, measuring }: { scanId: string; measuring: bo
   // Tijdens het meten elke 5 s verversen.
   const { failing: pollingFailed } = usePolling(async () => setPages((await fetchPages()).pages), measuring, 5000)
 
-  if (error) return <p className="text-sm text-red-600">{error}</p>
+  if (error) return <Notice tone="red">{error}</Notice>
   if (!pages) return <p className="text-sm text-muted-foreground">Laden…</p>
 
   const sorted = [...pages].sort(
@@ -71,7 +77,7 @@ export function VitalsTab({ scanId, measuring }: { scanId: string; measuring: bo
 
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
+      <p className="text-[13px] text-muted-foreground">
         Gemeten met Google PageSpeed Insights (mobiel). Velddata (echte Chrome-gebruikers, CrUX) is leidend als
         die voor de pagina beschikbaar is, anders labdata (Lighthouse). INP bestaat alleen als velddata; in het lab is
         TBT de vervanger.
@@ -82,39 +88,39 @@ export function VitalsTab({ scanId, measuring }: { scanId: string; measuring: bo
           {measuring ? "Metingen lopen…" : "Er zijn geen Core Web Vitals gemeten."}
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border bg-card">
-          <table className="w-full min-w-[860px] text-sm">
-            <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
+        <div className="overflow-x-auto rounded-xl border bg-card p-2">
+          <table className="w-full min-w-[860px] text-[13px]">
+            <thead>
               <tr>
-                <th className="px-3 py-2 font-medium">Pagina</th>
-                <th className="px-3 py-2 font-medium">Status</th>
-                <th className="px-3 py-2 font-medium">Score</th>
-                <th className="px-3 py-2 font-medium">LCP</th>
-                <th className="px-3 py-2 font-medium">CLS</th>
-                <th className="px-3 py-2 font-medium">TBT</th>
-                <th className="px-3 py-2 font-medium">FCP</th>
-                <th className="px-3 py-2 font-medium">Veld LCP</th>
-                <th className="px-3 py-2 font-medium">Veld INP</th>
-                <th className="px-3 py-2 font-medium">Veld CLS</th>
+                <th scope="col" className={th}>Pagina</th>
+                <th scope="col" className={th}>Status</th>
+                <th scope="col" className={th}>Score</th>
+                <th scope="col" className={th}>LCP</th>
+                <th scope="col" className={th}>CLS</th>
+                <th scope="col" className={th}>TBT</th>
+                <th scope="col" className={th}>FCP</th>
+                <th scope="col" className={th}>Veld LCP</th>
+                <th scope="col" className={th}>Veld INP</th>
+                <th scope="col" className={th}>Veld CLS</th>
               </tr>
             </thead>
-            <tbody className="divide-y">
+            <tbody>
               {sorted.map((page) => {
                 const lab = page.cwv?.lab
                 const field = page.cwv?.field && !page.cwv.field.origin_fallback ? page.cwv.field : null
                 return (
                   <tr key={page.id}>
-                    <td className="max-w-[260px] px-3 py-2">
+                    <td className={cn(td, "max-w-[260px]")}>
                       <a href={page.url} target="_blank" rel="noreferrer noopener" className="block truncate hover:underline" title={page.url}>
                         {page.path}
                       </a>
-                      {page.cwv?.error && <p className="truncate text-xs text-red-600">{page.cwv.error}</p>}
+                      {page.cwv?.error && <p className="truncate text-xs text-red-600 dark:text-red-400">{page.cwv.error}</p>}
                     </td>
-                    <td className="px-3 py-2">
+                    <td className={td}>
                       <CwvBadge rating={page.cwv_status} />
                       {page.cwv?.source && <span className="ml-1 text-[10px] text-muted-foreground">{page.cwv.source === "field" ? "veld" : "lab"}</span>}
                     </td>
-                    <td className="px-3 py-2 text-xs font-semibold tabular-nums">{lab?.performance_score ?? "—"}</td>
+                    <td className={cn(td, "text-xs font-semibold tabular-nums")}>{lab?.performance_score ?? "—"}</td>
                     <Cell metric="lcp" value={lab?.lcp} format={seconds} />
                     <Cell metric="cls" value={lab?.cls} format={(v) => v.toFixed(2)} />
                     <Cell metric="tbt" value={lab?.tbt} format={ms} />

@@ -6,7 +6,8 @@ import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { CwvBadge, HttpStatusBadge, Pill } from "@/components/livegang/shared"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
+import { CwvBadge, HttpStatusBadge, Pill, SEGMENTED } from "@/components/livegang/shared"
 import { apiFetch, formatCount, type LaunchScanIssue, type LaunchScanPage } from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
 
@@ -31,6 +32,10 @@ const AHREFS_FILTERS: { value: string; label: string }[] = [
 const AHREFS_FILTER_VALUES = new Set(AHREFS_FILTERS.map((f) => f.value))
 
 const PAGE_SIZE = 50
+
+// Tabelopmaak zoals de nieuwe tabellen in het dashboard (o.a. de lijst met analyses).
+const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+const td = "border-b border-[#eef0f3] px-2 py-[11px] align-middle dark:border-border"
 
 function lengthTone(length: number | null, min: number, max: number) {
   if (length === null || length === 0) return "text-red-600"
@@ -72,71 +77,71 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        {(hasAhrefs ? [...FILTERS, ...AHREFS_FILTERS] : FILTERS).map((f) => (
-          <button
-            key={f.value}
-            type="button"
-            onClick={() => {
-              setFilter(f.value)
-              setOffset(0)
-            }}
-            className={cn(
-              "rounded-full border px-3 py-1 text-xs transition-colors",
-              filter === f.value ? "border-primary bg-primary text-primary-foreground" : "bg-white hover:bg-muted"
-            )}
-          >
-            {f.label}
-          </button>
-        ))}
+        <div className={SEGMENTED.container}>
+          {(hasAhrefs ? [...FILTERS, ...AHREFS_FILTERS] : FILTERS).map((f) => (
+            <button
+              key={f.value}
+              type="button"
+              aria-pressed={filter === f.value}
+              onClick={() => {
+                setFilter(f.value)
+                setOffset(0)
+              }}
+              className={cn(SEGMENTED.item, filter === f.value ? SEGMENTED.active : SEGMENTED.inactive)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
         <div className="relative ml-auto w-full sm:w-64">
-          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Zoek URL of title…" className="pl-9" />
         </div>
       </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && <Notice tone="red">{error}</Notice>}
 
-      <div className="overflow-x-auto rounded-lg border bg-card">
-        <table className={cn("w-full text-sm", hasAhrefs ? "min-w-[1040px]" : "min-w-[900px]")}>
-          <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
+      <div className="overflow-x-auto rounded-xl border bg-card p-2">
+        <table className={cn("w-full text-[13px]", hasAhrefs ? "min-w-[1040px]" : "min-w-[900px]")}>
+          <thead>
             <tr>
-              <th className="px-3 py-2 font-medium">URL</th>
-              <th className="px-3 py-2 font-medium">Status</th>
+              <th scope="col" className={th}>URL</th>
+              <th scope="col" className={th}>Status</th>
               {hasAhrefs && (
                 <>
-                  <th className="px-3 py-2 font-medium" title="Geschat organisch verkeer per maand (Ahrefs)">Verkeer</th>
-                  <th className="px-3 py-2 font-medium" title="Verwijzende domeinen (Ahrefs)">Ref. dom.</th>
+                  <th scope="col" className={th} title="Geschat organisch verkeer per maand (Ahrefs)">Verkeer</th>
+                  <th scope="col" className={th} title="Verwijzende domeinen (Ahrefs)">Ref. dom.</th>
                 </>
               )}
-              <th className="px-3 py-2 font-medium">Indexeerbaar</th>
-              <th className="px-3 py-2 font-medium">Title</th>
-              <th className="px-3 py-2 font-medium">Meta</th>
-              <th className="px-3 py-2 font-medium">H1</th>
-              <th className="px-3 py-2 font-medium">Woorden</th>
-              <th className="px-3 py-2 font-medium">CWV</th>
-              <th className="px-3 py-2 font-medium">Issues</th>
+              <th scope="col" className={th}>Indexeerbaar</th>
+              <th scope="col" className={th}>Title</th>
+              <th scope="col" className={th}>Meta</th>
+              <th scope="col" className={th}>H1</th>
+              <th scope="col" className={th}>Woorden</th>
+              <th scope="col" className={th}>CWV</th>
+              <th scope="col" className={th}>Issues</th>
             </tr>
           </thead>
-          <tbody className="divide-y">
+          <tbody>
             {data?.pages.map((page) => (
               <tr key={page.id} onClick={() => setSelected(page)} className="cursor-pointer hover:bg-muted/40">
-                <td className="max-w-[280px] px-3 py-2">
+                <td className={cn(td, "max-w-[280px]")}>
                   <p className="truncate font-medium" title={page.url}>{page.path}</p>
                   {page.final_url && page.redirect_chain?.length ? (
                     <p className="truncate text-xs text-muted-foreground">→ {page.final_url}</p>
                   ) : null}
                   {page.ahrefs?.source === "ahrefs" && <Pill tone="blue">Niet in crawl</Pill>}
                 </td>
-                <td className="px-3 py-2"><HttpStatusBadge status={page.status_code} error={page.error} /></td>
+                <td className={td}><HttpStatusBadge status={page.status_code} error={page.error} /></td>
                 {hasAhrefs && (
                   <>
-                    <td className="px-3 py-2 text-xs tabular-nums" title={page.ahrefs?.top_keyword ? `Topzoekwoord: ${page.ahrefs.top_keyword}` : undefined}>
+                    <td className={cn(td, "text-xs tabular-nums")} title={page.ahrefs?.top_keyword ? `Topzoekwoord: ${page.ahrefs.top_keyword}` : undefined}>
                       {page.org_traffic ? formatCount(page.org_traffic) : "—"}
                     </td>
-                    <td className="px-3 py-2 text-xs tabular-nums">{page.refdomains ? formatCount(page.refdomains) : "—"}</td>
+                    <td className={cn(td, "text-xs tabular-nums")}>{page.refdomains ? formatCount(page.refdomains) : "—"}</td>
                   </>
                 )}
-                <td className="px-3 py-2">
+                <td className={td}>
                   {page.indexable === true ? (
                     <Pill tone="green">Ja</Pill>
                   ) : page.indexable === false ? (
@@ -145,26 +150,26 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
                     <span className="text-xs text-muted-foreground">{page.indexability_reason ?? "—"}</span>
                   )}
                 </td>
-                <td className="max-w-[240px] px-3 py-2">
+                <td className={cn(td, "max-w-[240px]")}>
                   <p className="truncate" title={page.title ?? ""}>{page.title || "—"}</p>
                   {page.indexable && (
                     <p className={cn("text-xs", lengthTone(page.title_length, 30, 60))}>{page.title_length ?? 0} tekens</p>
                   )}
                 </td>
-                <td className={cn("px-3 py-2 text-xs", page.indexable ? lengthTone(page.meta_description_length, 70, 160) : "text-muted-foreground")}>
+                <td className={cn(td, "text-xs", page.indexable ? lengthTone(page.meta_description_length, 70, 160) : "text-muted-foreground")}>
                   {page.indexable ? `${page.meta_description_length ?? 0} tekens` : "—"}
                 </td>
-                <td className={cn("px-3 py-2 text-xs", page.indexable && page.h1_count !== 1 && "font-semibold text-red-600")}>
+                <td className={cn(td, "text-xs", page.indexable && page.h1_count !== 1 && "font-semibold text-red-600")}>
                   {page.h1_count ?? "—"}
                 </td>
-                <td className="px-3 py-2 text-xs">{page.word_count ?? "—"}</td>
-                <td className="px-3 py-2"><CwvBadge rating={page.cwv_status} /></td>
-                <td className="px-3 py-2 text-xs">{page.issue_count || "—"}</td>
+                <td className={cn(td, "text-xs")}>{page.word_count ?? "—"}</td>
+                <td className={td}><CwvBadge rating={page.cwv_status} /></td>
+                <td className={cn(td, "text-xs")}>{page.issue_count || "—"}</td>
               </tr>
             ))}
             {data && data.pages.length === 0 && (
               <tr>
-                <td colSpan={hasAhrefs ? 11 : 9} className="px-3 py-8 text-center text-sm text-muted-foreground">Geen URL&apos;s voor dit filter.</td>
+                <td colSpan={hasAhrefs ? 11 : 9} className="px-2 py-8 text-center text-[13px] text-muted-foreground">Geen URL&apos;s voor dit filter.</td>
               </tr>
             )}
           </tbody>

@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
@@ -622,15 +623,15 @@ export function SchemaBulkDialog({
             const skipped = s.key === "generate" && skippedGenerate && genIds.length === 0
             return (
               <li key={s.key} className="flex items-center gap-2">
-                {i > 0 && <ArrowRight className="size-3.5 text-muted-foreground" />}
+                {i > 0 && <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden="true" />}
                 <button
                   type="button"
                   disabled={!loaded || running || state === "current"}
                   onClick={() => goStep(s.key)}
                   aria-current={state === "current" ? "step" : undefined}
                   className={cn(
-                    "flex items-center gap-1.5 rounded-full border px-3 py-1 disabled:cursor-default",
-                    state === "current" && "border-primary bg-primary/10 font-medium text-foreground",
+                    "flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 transition-colors disabled:cursor-default",
+                    state === "current" && "bg-muted font-medium text-foreground shadow-xs",
                     state === "done" && "text-foreground hover:bg-muted/50",
                     state === "todo" && "text-muted-foreground hover:bg-muted/50"
                   )}
@@ -638,10 +639,10 @@ export function SchemaBulkDialog({
                   <span
                     className={cn(
                       "flex size-5 items-center justify-center rounded-full text-[11px] tabular-nums",
-                      state === "current" ? "bg-primary text-primary-foreground" : "bg-muted"
+                      state === "current" ? "bg-foreground text-background" : "bg-muted"
                     )}
                   >
-                    {state === "done" ? <Check className="size-3" /> : i + 1}
+                    {state === "done" ? <Check className="size-3" aria-hidden="true" /> : i + 1}
                   </span>
                   {s.label}
                   {skipped && <span className="text-xs text-muted-foreground">(overgeslagen)</span>}
@@ -663,7 +664,7 @@ export function SchemaBulkDialog({
               <Button size="sm" variant="outline" onClick={() => setConfirmClose(false)}>
                 Doorgaan
               </Button>
-              <Button size="sm" onClick={forceClose}>
+              <Button size="sm" className="font-semibold" onClick={forceClose}>
                 Toch sluiten
               </Button>
             </div>
@@ -696,17 +697,21 @@ export function SchemaBulkDialog({
           {step === "generate" && (
             <div className="flex h-full flex-col gap-3">
               {!loaded && !loadError && (
-                <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-6 text-sm text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" /> Bestaande voorstellen ophalen…
+                <div className="flex items-center gap-2 rounded-xl border bg-[#f9fafb] px-4 py-6 text-sm text-muted-foreground dark:bg-muted/50">
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Bestaande voorstellen ophalen…
                 </div>
               )}
               {loadError && (
-                <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-300 px-3 py-2 text-sm text-red-700">
-                  <span className="flex-1">{loadError}</span>
-                  <Button size="sm" variant="outline" onClick={retryOverview}>
-                    <RefreshCw /> Opnieuw proberen
-                  </Button>
-                </div>
+                <Notice
+                  tone="red"
+                  action={
+                    <Button size="sm" variant="outline" onClick={retryOverview}>
+                      <RefreshCw aria-hidden="true" /> Opnieuw proberen
+                    </Button>
+                  }
+                >
+                  {loadError}
+                </Notice>
               )}
               {loaded && (
                 <>
@@ -719,17 +724,17 @@ export function SchemaBulkDialog({
                     {hadProposalCount > 0 && ` ${hadProposalCount} pagina's hadden al een voorstel en worden niet opnieuw gemaakt.`}
                   </p>
                   {genIds.length > 0 && <ProgressBar done={genDone} total={genIds.length} />}
-                  <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-lg border">
+                  <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-xl border bg-card">
                     {genList.map((e) => {
                       const badge = genBadge(e)
                       return (
                         <li key={e.id} className="flex items-start gap-3 px-3 py-2 text-sm">
                           <div className="min-w-0 flex-1">
                             <p className="truncate">{e.path || e.url}</p>
-                            {e.gen === "error" && e.genError && <p className="text-xs text-red-700">{e.genError}</p>}
+                            {e.gen === "error" && e.genError && <p className="text-xs text-red-700 dark:text-red-400">{e.genError}</p>}
                           </div>
                           <Pill tone={badge.tone}>
-                            {e.gen === "busy" && <Loader2 className="size-3 animate-spin" />}
+                            {e.gen === "busy" && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
                             {badge.label}
                           </Pill>
                         </li>
@@ -739,7 +744,7 @@ export function SchemaBulkDialog({
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     {generating ? (
                       <Button size="sm" variant="outline" disabled={stopping} onClick={stop}>
-                        {stopping ? <Loader2 className="animate-spin" /> : <Square />}
+                        {stopping ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Square aria-hidden="true" />}
                         {stopping ? "Stoppen… lopende aanvragen maken af" : "Stoppen"}
                       </Button>
                     ) : (
@@ -750,13 +755,13 @@ export function SchemaBulkDialog({
                             variant="outline"
                             onClick={() => void runGeneration(missingIds, new Set(missingStaleIds))}
                           >
-                            <RefreshCw />{" "}
+                            <RefreshCw aria-hidden="true" />{" "}
                             {missingStaleIds.length > 0 ? "Ontbrekende en verouderde voorstellen maken" : "Ontbrekende voorstellen maken"}{" "}
                             ({missingIds.length})
                           </Button>
                         )}
-                        <Button size="sm" onClick={() => setStep("review")}>
-                          Naar controleren <ArrowRight />
+                        <Button size="sm" className="font-semibold" onClick={() => setStep("review")}>
+                          Naar controleren <ArrowRight aria-hidden="true" />
                         </Button>
                       </>
                     )}
@@ -768,7 +773,7 @@ export function SchemaBulkDialog({
 
           {step === "review" && (
             <div className="grid h-full min-h-0 gap-3 lg:grid-cols-[320px_1fr]">
-              <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
+              <aside className="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card">
                 <p className="border-b px-3 py-2 text-xs text-muted-foreground">
                   {reviewedCount} van {reviewTotal} beoordeeld, {approvedCount} goedgekeurd · ↑/↓ wisselt van pagina
                 </p>
@@ -787,7 +792,7 @@ export function SchemaBulkDialog({
                           onClick={() => select(e.id)}
                           className={cn(
                             "flex w-full items-start gap-2 border-l-2 px-3 py-2 text-left outline-none focus-visible:bg-muted/50",
-                            active ? "border-l-primary bg-primary/10" : "border-l-transparent hover:bg-muted/50"
+                            active ? "border-l-foreground bg-muted" : "border-l-transparent hover:bg-muted/50"
                           )}
                         >
                           <span className="min-w-0 flex-1">
@@ -795,7 +800,7 @@ export function SchemaBulkDialog({
                             {e.title && <span className="block truncate text-xs text-muted-foreground">{e.title}</span>}
                           </span>
                           <Pill tone={badge.tone} className="mt-0.5 shrink-0">
-                            {e.action && <Loader2 className="size-3 animate-spin" />}
+                            {e.action && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
                             {badge.label}
                           </Pill>
                         </button>
@@ -804,13 +809,13 @@ export function SchemaBulkDialog({
                   })}
                 </ul>
                 <div className="border-t p-2">
-                  <Button size="sm" className="w-full" onClick={() => goStep("place")}>
-                    Naar doorzetten ({toPlace.length}) <ArrowRight />
+                  <Button size="sm" className="w-full font-semibold" onClick={() => goStep("place")}>
+                    Naar doorzetten ({toPlace.length}) <ArrowRight aria-hidden="true" />
                   </Button>
                 </div>
               </aside>
 
-              <section className="min-h-0 overflow-y-auto rounded-lg border bg-card">
+              <section className="min-h-0 overflow-y-auto rounded-xl border bg-card">
                 {current ? (
                   <ReviewPane
                     key={current.id}
@@ -874,7 +879,7 @@ export function SchemaBulkDialog({
                 </div>
               )}
 
-              <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-lg border">
+              <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-xl border bg-card">
                 {(placeIds.length > 0
                   ? [...placeList, ...toPlace.filter((e) => !placeIds.includes(e.id))]
                   : toPlace
@@ -892,15 +897,15 @@ export function SchemaBulkDialog({
                             Standaardschema van Rank Math vervalt: {replaces.join(", ")}
                           </p>
                         )}
-                        {e.place === "error" && e.placeError && <p className="text-xs text-red-700">{e.placeError}</p>}
+                        {e.place === "error" && e.placeError && <p className="text-xs text-red-700 dark:text-red-400">{e.placeError}</p>}
                       </div>
                       <Pill tone={badge.tone} className="shrink-0">
-                        {e.place === "busy" && <Loader2 className="size-3 animate-spin" />}
+                        {e.place === "busy" && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
                         {badge.label}
                       </Pill>
                       {e.place === "error" && !placing && (
                         <Button size="sm" variant="outline" className="h-7" onClick={() => void runPlacement([e.id])}>
-                          <RotateCcw /> Opnieuw proberen
+                          <RotateCcw aria-hidden="true" /> Opnieuw proberen
                         </Button>
                       )}
                     </li>
@@ -925,7 +930,7 @@ export function SchemaBulkDialog({
                   </p>
                   {replacingDefaults > 0 && (
                     <p className="flex items-center gap-1.5 text-xs">
-                      <AlertTriangle className="size-3.5 shrink-0" /> Bij {replacingDefaults} pagina&apos;s vervalt het
+                      <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" /> Bij {replacingDefaults} pagina&apos;s vervalt het
                       standaardschema van Rank Math.
                     </p>
                   )}
@@ -933,8 +938,8 @@ export function SchemaBulkDialog({
                     <Button size="sm" variant="outline" onClick={() => setConfirmPlace(false)}>
                       Annuleren
                     </Button>
-                    <Button size="sm" onClick={() => void runPlacement(toPlace.map((e) => e.id))}>
-                      <Upload /> Ja, zet {toPlace.length} door
+                    <Button size="sm" className="font-semibold" onClick={() => void runPlacement(toPlace.map((e) => e.id))}>
+                      <Upload aria-hidden="true" /> Ja, zet {toPlace.length} door
                     </Button>
                   </div>
                 </div>
@@ -943,7 +948,7 @@ export function SchemaBulkDialog({
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {placing ? (
                   <Button size="sm" variant="outline" disabled={stopping} onClick={stop}>
-                    {stopping ? <Loader2 className="animate-spin" /> : <Square />}
+                    {stopping ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Square aria-hidden="true" />}
                     {stopping ? "Stoppen… lopende plaatsing maakt af" : "Stoppen"}
                   </Button>
                 ) : (
@@ -951,8 +956,13 @@ export function SchemaBulkDialog({
                     <Button size="sm" variant="outline" onClick={() => setStep("review")}>
                       Terug naar controleren
                     </Button>
-                    <Button size="sm" disabled={toPlace.length === 0 || confirmPlace} onClick={() => setConfirmPlace(true)}>
-                      <Upload /> Zet {toPlace.length} goedgekeurde schema&apos;s door
+                    <Button
+                      size="sm"
+                      className="font-semibold"
+                      disabled={toPlace.length === 0 || confirmPlace}
+                      onClick={() => setConfirmPlace(true)}
+                    >
+                      <Upload aria-hidden="true" /> Zet {toPlace.length} goedgekeurde schema&apos;s door
                     </Button>
                   </>
                 )}
@@ -1022,14 +1032,14 @@ function ReviewPane({
           rel="noreferrer noopener"
           className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
         >
-          <ExternalLink className="size-3" /> Open de live pagina
+          <ExternalLink className="size-3" aria-hidden="true" /> Open de live pagina
         </a>
       </div>
 
       <div className="flex-1 space-y-3 px-4 py-3">
         {entry.action === "regenerate" && (
-          <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-4 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" /> Nieuw schema maken… dit kan even duren.
+          <div className="flex items-center gap-2 rounded-xl border bg-[#f9fafb] px-4 py-4 text-sm text-muted-foreground dark:bg-muted/50">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Nieuw schema maken… dit kan even duren.
           </div>
         )}
 
@@ -1037,10 +1047,10 @@ function ReviewPane({
           <div className="space-y-2 text-sm">
             {generating ? (
               <p className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> Voorstel wordt gemaakt…
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Voorstel wordt gemaakt…
               </p>
             ) : entry.gen === "error" ? (
-              <p className="text-red-700">Maken mislukt: {entry.genError}</p>
+              <p className="text-red-700 dark:text-red-400">Maken mislukt: {entry.genError}</p>
             ) : (
               <p className="text-muted-foreground">Voor deze pagina is nog geen voorstel gemaakt.</p>
             )}
@@ -1049,7 +1059,7 @@ function ReviewPane({
 
         {result?.nothing_missing && entry.action !== "regenerate" && (
           <div className="flex items-start gap-2 rounded-md border border-green-300 bg-green-50 px-3 py-3 text-sm text-green-900 dark:border-green-800 dark:bg-green-950/40 dark:text-green-200">
-            <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <p>
               {result.notes || "Het verwachte schema voor dit paginatype staat al op de pagina."} Er is niets gemaakt en
               er hoeft niets geplaatst te worden.
@@ -1068,7 +1078,7 @@ function ReviewPane({
                     : "border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
                 )}
               >
-                {status === "approved" ? <ThumbsUp className="size-4" /> : <ThumbsDown className="size-4" />}
+                {status === "approved" ? <ThumbsUp className="size-4" aria-hidden="true" /> : <ThumbsDown className="size-4" aria-hidden="true" />}
                 {status === "approved" ? "Goedgekeurd" : "Afgekeurd"}
                 {result.reviewed_at ? ` op ${formatDateTime(result.reviewed_at)}` : ""}
               </p>
@@ -1084,7 +1094,7 @@ function ReviewPane({
                 )}
               >
                 <p className="flex items-center gap-1.5 font-medium">
-                  {placementOk ? <CheckCircle2 className="size-4 shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
+                  {placementOk ? <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" /> : <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />}
                   Geplaatst in Rank Math op {formatDateTime(placement.placed_at)}
                   {placement.site_name ? ` (${placement.site_name})` : ""}
                 </p>
@@ -1113,7 +1123,7 @@ function ReviewPane({
             {replaces.length > 0 && (
               <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
                 <p className="flex items-center gap-1.5 font-medium">
-                  <AlertTriangle className="size-4 shrink-0" /> Het standaardschema van Rank Math voor deze pagina vervalt
+                  <AlertTriangle className="size-4 shrink-0" aria-hidden="true" /> Het standaardschema van Rank Math voor deze pagina vervalt
                 </p>
                 <ReplacedDefaultTypes types={replaces} />
               </div>
@@ -1121,7 +1131,7 @@ function ReviewPane({
 
             {result.edited && status === "pending" && result.can_place && (
               <p className="flex items-start gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
-                <Pencil className="mt-0.5 size-4 shrink-0" />
+                <Pencil className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>
                   Dit voorstel is handmatig bewerkt
                   {result.edited_at ? ` op ${formatDateTime(result.edited_at)}` : ""} en moet (opnieuw) goedgekeurd worden
@@ -1151,11 +1161,11 @@ function ReviewPane({
             {result.notes && <p className="text-xs text-muted-foreground">{result.notes}</p>}
 
             {!result.can_place && (
-              <div className="space-y-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+              <div className="space-y-2 rounded-lg border bg-[#f9fafb] px-3 py-2 text-sm dark:bg-muted/50">
                 <p className="font-medium">Kan niet via Rank Math geplaatst worden</p>
                 {blockedReason && <p className="text-xs text-muted-foreground">{blockedReason}</p>}
                 <Button size="sm" variant="outline" onClick={onCopy}>
-                  {copied ? <Check /> : <Copy />} {copied ? "Gekopieerd" : "Kopieer script"}
+                  {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />} {copied ? "Gekopieerd" : "Kopieer script"}
                 </Button>
               </div>
             )}
@@ -1164,7 +1174,7 @@ function ReviewPane({
           </>
         )}
 
-        {entry.actionError && <p className="text-sm text-red-600">{entry.actionError}</p>}
+        {entry.actionError && <Notice tone="red">{entry.actionError}</Notice>}
       </div>
 
       <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t bg-card px-4 py-3">
@@ -1182,12 +1192,13 @@ function ReviewPane({
               </Button>
               <Button
                 size="sm"
+                className="font-semibold"
                 onClick={() => {
                   setConfirmRegenerate(false)
                   onRegenerate()
                 }}
               >
-                <RefreshCw /> Opnieuw genereren
+                <RefreshCw aria-hidden="true" /> Opnieuw genereren
               </Button>
             </div>
           </div>
@@ -1199,17 +1210,17 @@ function ReviewPane({
             onClick={() => onReview("approved")}
             className="bg-green-700 text-white hover:bg-green-800 dark:bg-green-600 dark:text-white dark:hover:bg-green-700"
           >
-            {entry.action === "approved" ? <Loader2 className="animate-spin" /> : <ThumbsUp />} Goedkeuren
+            {entry.action === "approved" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ThumbsUp aria-hidden="true" />} Goedkeuren
           </Button>
         )}
         {proposal && (
           <Button size="sm" variant="outline" disabled={locked || status === "rejected"} onClick={() => onReview("rejected")}>
-            {entry.action === "rejected" ? <Loader2 className="animate-spin" /> : <ThumbsDown />} Afkeuren
+            {entry.action === "rejected" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ThumbsDown aria-hidden="true" />} Afkeuren
           </Button>
         )}
         {proposal && status !== "pending" && (
           <Button size="sm" variant="ghost" disabled={locked} onClick={() => onReview("pending")}>
-            {entry.action === "pending" ? <Loader2 className="animate-spin" /> : <RotateCcw />} Beoordeling wissen
+            {entry.action === "pending" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />} Beoordeling wissen
           </Button>
         )}
         {!generating && (
@@ -1226,11 +1237,11 @@ function ReviewPane({
                   : undefined
             }
           >
-            <RefreshCw /> {result ? "Opnieuw genereren" : entry.gen === "error" ? "Opnieuw proberen" : "Voorstel maken"}
+            <RefreshCw aria-hidden="true" /> {result ? "Opnieuw genereren" : entry.gen === "error" ? "Opnieuw proberen" : "Voorstel maken"}
           </Button>
         )}
         <Button size="sm" variant="outline" className="ml-auto" disabled={!hasNextToReview} onClick={onNext}>
-          Volgende te beoordelen <ArrowRight />
+          Volgende te beoordelen <ArrowRight aria-hidden="true" />
         </Button>
       </div>
     </div>

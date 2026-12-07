@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { BingWebmasterSetting } from "@/components/livegang/BingWebmasterSetting"
 import { ChecklistTab } from "@/components/livegang/ChecklistTab"
 import { IssuesTab } from "@/components/livegang/IssuesTab"
@@ -226,7 +227,7 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
                 <select
                   value={checklist.period}
                   onChange={(e) => setPeriod(e.target.value === checklist.current_period ? null : e.target.value)}
-                  className="h-8 rounded-md border bg-background px-2 text-sm"
+                  className="h-8 rounded-lg border bg-card px-2 text-sm"
                   disabled={running}
                 >
                   {checklist.periods.map((option) => (
@@ -254,25 +255,25 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {latest && running && (
                 <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                  <Square /> Annuleren
+                  <Square aria-hidden="true" /> Annuleren
                 </Button>
               )}
               {latest && (latest.status === "failed" || latest.status === "canceled") && (
                 <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy}>
-                  <Trash2 /> Verwijderen
+                  <Trash2 aria-hidden="true" /> Verwijderen
                 </Button>
               )}
               {completedScan && !running && (
                 <Button size="sm" variant="outline" asChild>
                   <a href={`${API_BASE}/scans/${completedScan.id}/export?kind=checklist`}>
-                    <Download /> Checklist (CSV)
+                    <Download aria-hidden="true" /> Checklist (CSV)
                   </a>
                 </Button>
               )}
               {checklist && !running && (
                 <Button size="sm" variant="outline" asChild>
                   <Link href={`/dashboard/livegang/seo-geo/${customerId}/checklist/print?fase=4&ronde=${checklist.period}`} target="_blank">
-                    <Printer /> Printversie / PDF
+                    <Printer aria-hidden="true" /> Printversie / PDF
                   </Link>
                 </Button>
               )}
@@ -281,14 +282,14 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
           {latest && running && <ScanProgress scan={latest} steps={QUARTERLY_STEPS} bare />}
           <PollingFailedNotice failing={pollingFailed} />
           {latest?.status === "failed" && (
-            <p className="text-red-700 dark:text-red-400">Scan mislukt: {latest.error_message ?? "onbekende fout"}</p>
+            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
           )}
         </PanelRow>
 
         <PanelRow tone="muted">
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={startScan} disabled={busy || running}>
-              {busy ? <Loader2 className="animate-spin" /> : <Play />}
+            <Button onClick={startScan} disabled={busy || running} className="font-semibold">
+              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
               {running
                 ? "Scan loopt…"
                 : currentScanned
@@ -334,7 +335,7 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
 
       {/* Tijdens een nieuwe scan horen de resultaten van de vorige scan niet in beeld. */}
       {running && (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-[13px] text-muted-foreground">
           Nieuwe scan loopt — de resultaten verschijnen hier zodra de scan klaar is.
         </p>
       )}
@@ -344,10 +345,10 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
           {tab === "checklist" && (
             <>
               {!completedScan && (
-                <p className="text-sm text-muted-foreground">
+                <Notice tone="neutral">
                   Nog geen scan in {checklist.period_label}. Start een scan om de automatische punten te laten controleren;
                   handmatige punten kun je nu al afvinken.
-                </p>
+                </Notice>
               )}
               <ChecklistTab
                 key={checklist.period}
@@ -365,16 +366,16 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
           {tab === "report" && (
             <section className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
-                <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                  <Bot className="size-4" /> Conceptrapport {checklist.period_label} (AI-agent)
+                <h3 className="flex items-center gap-2 text-base font-semibold">
+                  <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> Conceptrapport {checklist.period_label} (AI-agent)
                 </h3>
                 {report?.ai_summary && (
                   <Button size="sm" variant="outline" className="ml-auto" onClick={() => void copyReport()}>
-                    {copied ? <Check /> : <Copy />} {copied ? "Gekopieerd" : "Kopieer (Markdown)"}
+                    {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />} {copied ? "Gekopieerd" : "Kopieer (Markdown)"}
                   </Button>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-[13px] text-muted-foreground">
                 Concept op basis van{" "}
                 {[
                   "de scan",
@@ -397,11 +398,11 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
                 zelf aan en vink daarna &quot;Maandrapportage opstellen&quot; af.
               </p>
               {report?.ai_summary ? (
-                <article className="prose prose-sm max-w-none rounded-lg border bg-card p-6 leading-7 dark:prose-invert">
+                <article className="prose prose-sm max-w-none rounded-xl border bg-card px-6 py-5 leading-7 dark:prose-invert">
                   <ReactMarkdown>{report.ai_summary}</ReactMarkdown>
                 </article>
               ) : (
-                <p className="text-sm text-muted-foreground">Er is geen conceptrapport gegenereerd (zie waarschuwingen).</p>
+                <p className="text-[13px] text-muted-foreground">Er is geen conceptrapport gegenereerd (zie waarschuwingen).</p>
               )}
               {report?.agent_trace?.steps && (
                 <p className="text-xs text-muted-foreground">

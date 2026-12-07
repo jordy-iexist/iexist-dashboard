@@ -6,6 +6,8 @@ import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { ResultCard } from "@/components/klanten/analyses/result-parts"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import { AiVisibilityTab } from "@/components/livegang/AiVisibilityTab"
 import { ChecklistTab } from "@/components/livegang/ChecklistTab"
@@ -225,25 +227,25 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {latest && running && (
                 <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                  <Square /> Annuleren
+                  <Square aria-hidden="true" /> Annuleren
                 </Button>
               )}
               {latest && (latest.status === "failed" || latest.status === "canceled") && (
                 <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy}>
-                  <Trash2 /> Verwijderen
+                  <Trash2 aria-hidden="true" /> Verwijderen
                 </Button>
               )}
               {completedScan && !running && (
                 <Button size="sm" variant="outline" asChild>
                   <a href={`${API_BASE}/scans/${completedScan.id}/export?kind=checklist`}>
-                    <Download /> Checklist (CSV)
+                    <Download aria-hidden="true" /> Checklist (CSV)
                   </a>
                 </Button>
               )}
               {!running && (
                 <Button size="sm" variant="outline" asChild>
                   <Link href={`/dashboard/livegang/seo-geo/${customerId}/checklist/print`} target="_blank">
-                    <Printer /> Printversie / PDF
+                    <Printer aria-hidden="true" /> Printversie / PDF
                   </Link>
                 </Button>
               )}
@@ -252,14 +254,14 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
           {latest && running && <ScanProgress scan={latest} steps={GEO_STEPS} bare />}
           <PollingFailedNotice failing={pollingFailed} />
           {latest?.status === "failed" && (
-            <p className="text-red-700 dark:text-red-400">Scan mislukt: {latest.error_message ?? "onbekende fout"}</p>
+            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
           )}
         </PanelRow>
 
         <PanelRow tone="muted">
           <div className="flex flex-wrap items-end gap-3">
-            <Button onClick={startScan} disabled={busy || running}>
-              {busy ? <Loader2 className="animate-spin" /> : <Play />}
+            <Button onClick={startScan} disabled={busy || running} className="font-semibold">
+              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
               {running ? "Scan loopt…" : completedScan ? "Opnieuw scannen" : "Start GEO/SEO-scan"}
             </Button>
             {checklist && (
@@ -268,7 +270,7 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
                 <select
                   value={checklist.webshop_override === null ? "auto" : checklist.webshop_override ? "ja" : "nee"}
                   onChange={(e) => void setWebshop(e.target.value)}
-                  className="block h-9 rounded-md border bg-background px-2 text-sm"
+                  className="block h-9 rounded-lg border bg-card px-2 text-sm"
                   title={checklist.webshop_reasons.join(", ") || undefined}
                 >
                   <option value="auto">
@@ -305,7 +307,7 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
 
       {/* Tijdens een nieuwe scan horen de resultaten van de vorige scan niet in beeld. */}
       {running && (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-[13px] text-muted-foreground">
           Nieuwe scan loopt — de resultaten verschijnen hier zodra de scan klaar is.
         </p>
       )}
@@ -315,10 +317,10 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
           {tab === "checklist" && (
             <>
               {!completedScan && (
-                <p className="text-sm text-muted-foreground">
+                <Notice tone="neutral">
                   Nog geen GEO/SEO-scan. Start een scan om de automatische punten te laten controleren; handmatige
                   punten kun je nu al afvinken.
-                </p>
+                </Notice>
               )}
               <ChecklistTab checklist={checklist} customerId={customerId} onChanged={loadChecklist} />
             </>
@@ -341,16 +343,20 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
               <p className="text-sm text-muted-foreground">Laden…</p>
             ))}
           {tab === "report" && (
-            <section className="space-y-3">
-              <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                <Bot className="size-4" /> GEO/SEO-rapport (AI-agent)
-              </h3>
+            <ResultCard
+              id="geo-rapport"
+              title={
+                <span className="flex items-center gap-2">
+                  <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> GEO/SEO-rapport (AI-agent)
+                </span>
+              }
+            >
               {report?.ai_summary ? (
-                <article className="prose prose-sm max-w-none rounded-lg border bg-card p-6 leading-7 dark:prose-invert">
+                <article className="prose prose-sm max-w-none leading-7 dark:prose-invert">
                   <ReactMarkdown>{report.ai_summary}</ReactMarkdown>
                 </article>
               ) : (
-                <p className="text-sm text-muted-foreground">Er is geen AI-rapport gegenereerd (zie waarschuwingen).</p>
+                <p className="text-[13px] text-muted-foreground">Er is geen AI-rapport gegenereerd (zie waarschuwingen).</p>
               )}
               {report?.agent_trace?.steps && (
                 <p className="text-xs text-muted-foreground">
@@ -358,7 +364,7 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
                   {(report.agent_trace.usage?.input_tokens ?? 0) + (report.agent_trace.usage?.output_tokens ?? 0)} tokens
                 </p>
               )}
-            </section>
+            </ResultCard>
           )}
         </section>
       )}

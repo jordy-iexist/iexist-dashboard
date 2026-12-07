@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { AiChecksTab } from "@/components/livegang/AiChecksTab"
 import { AiVisibilityTab } from "@/components/livegang/AiVisibilityTab"
 import { InventoryTab } from "@/components/livegang/InventoryTab"
@@ -157,7 +158,7 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
   const hasResults = scan !== null && (scan.status === "completed" || scan.status === "analyzing" || scan.status === "vitals")
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <PhasePanel
         title="Fase 1 · Nulmeting & AI scan"
         description={
@@ -189,7 +190,7 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
                     onChange={(e) => setSelectedId(e.target.value)}
                     aria-label="Scangeschiedenis"
                     title="Scangeschiedenis"
-                    className="h-8 rounded-md border bg-background px-2 text-sm"
+                    className="h-8 rounded-lg border bg-card px-2 text-[13px]"
                   >
                     {scans.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -200,7 +201,7 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
                 )}
                 {running ? (
                   <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                    <Square /> Annuleren
+                    <Square aria-hidden="true" /> Annuleren
                   </Button>
                 ) : (
                   <>
@@ -208,18 +209,18 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
                       <>
                         <Button size="sm" variant="outline" asChild>
                           <a href={`${API_BASE}/scans/${scan.id}/export?kind=inventory`}>
-                            <Download /> Inventaris (CSV)
+                            <Download aria-hidden="true" /> Inventaris (CSV)
                           </a>
                         </Button>
                         <Button size="sm" variant="outline" asChild>
                           <a href={`${API_BASE}/scans/${scan.id}/export?kind=issues`}>
-                            <Download /> Actiepunten (CSV)
+                            <Download aria-hidden="true" /> Actiepunten (CSV)
                           </a>
                         </Button>
                       </>
                     )}
                     <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy} title="Scan verwijderen">
-                      <Trash2 /> Verwijderen
+                      <Trash2 aria-hidden="true" /> Verwijderen
                     </Button>
                   </>
                 )}
@@ -228,7 +229,7 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
             {running && <ScanProgress scan={scan} bare />}
             <PollingFailedNotice failing={pollingFailed} />
             {scan.status === "failed" && (
-              <p className="text-red-700 dark:text-red-400">Scan mislukt: {scan.error_message ?? "onbekende fout"}</p>
+              <Notice tone="red">Scan mislukt: {scan.error_message ?? "onbekende fout"}</Notice>
             )}
           </PanelRow>
         )}
@@ -237,14 +238,14 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
           <div className="flex flex-wrap items-end gap-3">
             <label className="space-y-1">
               <span className="block text-xs text-muted-foreground">Max. pagina&apos;s</span>
-              <Input type="number" min={1} max={2000} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value) || 1)} className="w-28 bg-background" />
+              <Input type="number" min={1} max={2000} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value) || 1)} className="w-28 bg-card" />
             </label>
             <label className="space-y-1">
               <span className="block text-xs text-muted-foreground">Max. CWV-metingen</span>
-              <Input type="number" min={0} max={500} value={vitalsMax} onChange={(e) => setVitalsMax(Math.max(0, Number(e.target.value) || 0))} className="w-28 bg-background" />
+              <Input type="number" min={0} max={500} value={vitalsMax} onChange={(e) => setVitalsMax(Math.max(0, Number(e.target.value) || 0))} className="w-28 bg-card" />
             </label>
-            <Button onClick={startScan} disabled={busy || anyRunning}>
-              {busy ? <Loader2 className="animate-spin" /> : <Play />}
+            <Button onClick={startScan} disabled={busy || anyRunning} className="font-semibold">
+              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
               {anyRunning ? "Scan loopt…" : "Start nieuwe scan"}
             </Button>
           </div>

@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { ChangesLink } from "@/components/livegang/ChangesWorkspace"
 import { CheckDetails } from "@/components/livegang/CheckDetails"
-import { AutoStatusBadge, Pill, PollingFailedNotice } from "@/components/livegang/shared"
+import { AutoStatusBadge, Pill, PollingFailedNotice, SEGMENTED } from "@/components/livegang/shared"
 import { SuggestionRow } from "@/components/livegang/SuggestionRow"
 import {
   ANALYSIS_STATUS_LABELS,
@@ -64,7 +65,7 @@ function AnalysisBadge({ status }: { status: AnalysisStatus }) {
   const tone = status === "done" ? "green" : status === "failed" ? "red" : "blue"
   return (
     <Pill tone={tone}>
-      {status === "running" && <Loader2 className="mr-1 inline size-3 animate-spin" />}
+      {status === "running" && <Loader2 className="mr-1 inline size-3 animate-spin" aria-hidden="true" />}
       {ANALYSIS_STATUS_LABELS[status]}
     </Pill>
   )
@@ -74,7 +75,7 @@ function AnalysisBadge({ status }: { status: AnalysisStatus }) {
 function PageAiStatus({ page }: { page: ContentPage }) {
   if (page.analysis_status === "running" || page.analysis_status === "queued")
     return <Loader2 className="size-3 shrink-0 animate-spin text-blue-600" aria-label="Analyse loopt" />
-  if (page.analysis_status === "failed") return <span className="shrink-0 text-red-700">mislukt</span>
+  if (page.analysis_status === "failed") return <span className="shrink-0 text-red-700 dark:text-red-400">mislukt</span>
   if (page.analysis_status !== "done") return null
   return (
     <span className="shrink-0">
@@ -153,7 +154,7 @@ function KeywordEditor({
               setEditing(true)
             }}
           >
-            <Pencil /> {detail.focus_keyword ? "Wijzigen" : "Instellen"}
+            <Pencil aria-hidden="true" /> {detail.focus_keyword ? "Wijzigen" : "Instellen"}
           </Button>
         </div>
         {ranking && ranking.keyword !== detail.focus_keyword && (
@@ -191,7 +192,7 @@ function KeywordEditor({
         <select
           value={intent}
           onChange={(e) => setIntent(e.target.value)}
-          className="h-8 rounded-md border bg-background px-2 text-xs"
+          className="h-8 rounded-lg border bg-card px-2 text-xs"
           aria-label="Zoekintentie"
         >
           <option value="">Intentie: door AI</option>
@@ -201,8 +202,8 @@ function KeywordEditor({
             </option>
           ))}
         </select>
-        <Button size="sm" type="submit" disabled={busy || !keyword.trim()}>
-          {busy && <Loader2 className="animate-spin" />} Opslaan
+        <Button size="sm" type="submit" disabled={busy || !keyword.trim()} className="font-semibold">
+          {busy && <Loader2 className="animate-spin" aria-hidden="true" />} Opslaan
         </Button>
         <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
           Annuleren
@@ -213,7 +214,7 @@ function KeywordEditor({
           </Button>
         )}
       </div>
-      {error && <p className="text-xs text-red-700">{error}</p>}
+      {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
     </form>
   )
 }
@@ -252,8 +253,13 @@ function PageDetail({
     }
   }, [scanId, page.id, page.analysis_status, page.analyzed_at])
 
-  if (error) return <p className="px-5 py-4 text-sm text-red-700">{error}</p>
-  if (!detail) return <p className="px-5 py-4 text-sm text-muted-foreground">Pagina laden…</p>
+  if (error)
+    return (
+      <div className="px-6 py-4">
+        <Notice tone="red">{error}</Notice>
+      </div>
+    )
+  if (!detail) return <p className="px-6 py-4 text-[13px] text-muted-foreground">Pagina laden…</p>
 
   // Volgorde van de checklist aanhouden; punten die n.v.t. zijn weglaten.
   const keys = Object.keys(itemLabels).filter(
@@ -273,7 +279,7 @@ function PageDetail({
     return (
       <li key={key}>
         {/* Kopbalk per actiepunt; de streep links volgt de status. */}
-        <div className={cn("flex items-start gap-3 border-y border-l-4 bg-muted/50 px-5 py-2.5", STATUS_STRIPE[check.status])}>
+        <div className={cn("flex items-start gap-3 border-y border-l-4 bg-[#f9fafb] px-6 py-2.5 dark:bg-muted/50", STATUS_STRIPE[check.status])}>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold">{itemLabels[key]}</p>
             {check.message && <p className="text-xs text-muted-foreground">{check.message}</p>}
@@ -287,9 +293,9 @@ function PageDetail({
             <AutoStatusBadge status={check.status} />
           </span>
         </div>
-        {needsWork(key) && <CheckDetails itemKey={key} details={check.details} className="px-5 py-3" />}
+        {needsWork(key) && <CheckDetails itemKey={key} details={check.details} className="px-6 py-3" />}
         {suggestions.length > 0 ? (
-          <ul className="divide-y divide-dashed px-5 pb-2">
+          <ul className="divide-y divide-dashed px-6 pb-2">
             {suggestions.map((s) => (
               <SuggestionRow
                 key={s.id}
@@ -309,7 +315,7 @@ function PageDetail({
         ) : (
           needsWork(key) &&
           !RULE_ONLY_KEYS.has(key) && (
-            <p className="px-5 py-3 text-xs text-muted-foreground">
+            <p className="px-6 py-3 text-xs text-muted-foreground">
               {detail!.analysis_status === "done"
                 ? "Geen AI-voorstellen voor dit punt."
                 : "Nog geen AI-voorstellen: selecteer deze pagina en start de analyse."}
@@ -322,7 +328,7 @@ function PageDetail({
 
   return (
     <div className="divide-y">
-      <section className="px-5 py-4">
+      <section className="px-6 py-4">
         <dl className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-[auto_1fr]">
           <dt className="text-muted-foreground">Meta titel</dt>
           <dd className="min-w-0 break-words">{detail.title || "—"}</dd>
@@ -354,31 +360,31 @@ function PageDetail({
             {detail.analyzed_at ? ` · geanalyseerd ${formatDateTime(detail.analyzed_at)}` : ""}
           </dd>
         </dl>
-        {detail.analysis_error && <p className="mt-2 text-xs text-red-700">AI-analyse: {detail.analysis_error}</p>}
+        {detail.analysis_error && <p className="mt-2 text-xs text-red-700 dark:text-red-400">AI-analyse: {detail.analysis_error}</p>}
       </section>
 
       <section className="pt-4">
-        <p className="px-5 pb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <p className="px-6 pb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
           Actiepunten ({todo.length})
         </p>
         {todo.length > 0 ? (
           <ul className="space-y-4 pb-4">{todo.map(renderItem)}</ul>
         ) : (
-          <p className="px-5 pb-4 text-sm text-muted-foreground">Geen verbeterpunten of voorstellen voor deze pagina.</p>
+          <p className="px-6 pb-4 text-[13px] text-muted-foreground">Geen verbeterpunten of voorstellen voor deze pagina.</p>
         )}
       </section>
 
       {fine.length > 0 && (
-        <section className="px-5 py-3">
+        <section className="px-6 py-3">
           <button
             type="button"
             onClick={() => setShowFine(!showFine)}
             className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
           >
-            <ChevronDown className={cn("size-3.5 transition-transform", (showFine || focusKey) && "rotate-180")} />
+            <ChevronDown className={cn("size-3.5 transition-transform", (showFine || focusKey) && "rotate-180")} aria-hidden="true" />
             {fine.length} {fine.length === 1 ? "punt" : "punten"} zonder verbeterpunt
           </button>
-          {(showFine || focusKey) && <ul className="-mx-5 mt-3 space-y-2">{fine.map(renderItem)}</ul>}
+          {(showFine || focusKey) && <ul className="-mx-6 mt-3 space-y-2">{fine.map(renderItem)}</ul>}
         </section>
       )}
     </div>
@@ -492,53 +498,55 @@ export function ContentPagesTab({
 
   if (pages === null) {
     return error ? (
-      <p className="rounded-md border border-red-300 bg-card px-3 py-2 text-sm text-red-700">{error}</p>
+      <Notice tone="red">{error}</Notice>
     ) : (
-      <p className="text-sm text-muted-foreground">Pagina&apos;s laden…</p>
+      <p className="text-[13px] text-muted-foreground">Pagina&apos;s laden…</p>
     )
   }
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">
+      <p className="text-[13px] text-muted-foreground">
         De regelcontrole heeft alle pagina&apos;s bekeken. Vink de pagina&apos;s aan die de AI-agents inhoudelijk moeten
         beoordelen (maximaal {maxPages} per keer); per pagina krijg je voorstellen per checklistpunt. Je kunt later
         meer pagina&apos;s laten analyseren zonder opnieuw te scannen.
       </p>
 
       {itemFilter && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
-          <span className="min-w-0 flex-1">
-            Pagina&apos;s met een verbeterpunt of open voorstel voor: <b>{itemLabels[itemFilter] ?? itemFilter}</b>. Klap
-            een pagina uit om de bevinding en de voorstellen te zien.
-          </span>
-          <Button size="sm" variant="ghost" onClick={onClearItemFilter}>
-            <X /> Toon alle punten
-          </Button>
-        </div>
+        <Notice
+          tone="neutral"
+          action={
+            <Button size="sm" variant="ghost" onClick={onClearItemFilter}>
+              <X aria-hidden="true" /> Toon alle punten
+            </Button>
+          }
+        >
+          Pagina&apos;s met een verbeterpunt of open voorstel voor: <b>{itemLabels[itemFilter] ?? itemFilter}</b>. Klap
+          een pagina uit om de bevinding en de voorstellen te zien.
+        </Notice>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        {FILTERS.map((f) => (
-          <button
-            key={f.key}
-            type="button"
-            onClick={() => {
-              setFilter(f.key)
-              onClearItemFilter()
-            }}
-            className={cn(
-              "rounded-full border px-3 py-1 text-xs transition-colors",
-              !itemFilter && filter === f.key ? "border-primary bg-primary font-medium text-primary-foreground" : "bg-white text-muted-foreground hover:bg-muted"
-            )}
-          >
-            {f.label} ({counts[f.key]})
-          </button>
-        ))}
+        <div className={SEGMENTED.container}>
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              aria-pressed={!itemFilter && filter === f.key}
+              onClick={() => {
+                setFilter(f.key)
+                onClearItemFilter()
+              }}
+              className={cn(SEGMENTED.item, !itemFilter && filter === f.key ? SEGMENTED.active : SEGMENTED.inactive)}
+            >
+              {f.label} ({counts[f.key]})
+            </button>
+          ))}
+        </div>
         <select
           value={pageType}
           onChange={(e) => setPageType(e.target.value)}
-          className="h-8 rounded-md border bg-background px-2 text-xs"
+          className="h-8 rounded-lg border bg-card px-2 text-xs"
           aria-label="Paginatype"
         >
           <option value="">Alle paginatypes</option>
@@ -556,27 +564,27 @@ export function ContentPagesTab({
         />
         <Button
           size="sm"
-          className="ml-auto"
+          className="ml-auto font-semibold"
           disabled={analysing || starting || selected.size === 0 || tooMany}
           onClick={() => void start()}
           title={tooMany ? `Maximaal ${maxPages} pagina's per analyse` : undefined}
         >
-          {analysing || starting ? <Loader2 className="animate-spin" /> : <Sparkles />}
+          {analysing || starting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
           {analysing ? "Analyse loopt…" : `Analyseer geselecteerde (${selected.size})`}
         </Button>
       </div>
       {tooMany && (
-        <p className="text-xs text-red-700">
+        <p className="text-xs text-red-700 dark:text-red-400">
           Je hebt {selected.size} pagina&apos;s geselecteerd; maximaal {maxPages} per analyse.
         </p>
       )}
-      {error && <p className="rounded-md border border-red-300 bg-card px-3 py-2 text-sm text-red-700">{error}</p>}
+      {error && <Notice tone="red">{error}</Notice>}
       <PollingFailedNotice failing={pollingFailed} />
 
       <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
         {/* Links: pagina's als tabs */}
-        <aside className="overflow-hidden rounded-lg border bg-card lg:sticky lg:top-4 lg:self-start">
-          <label className="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
+        <aside className="overflow-hidden rounded-xl border bg-card lg:sticky lg:top-4 lg:self-start">
+          <label className="flex items-center gap-2 border-b px-4 py-2.5 text-xs text-muted-foreground">
             <input
               type="checkbox"
               checked={allVisibleSelected}
@@ -586,7 +594,7 @@ export function ContentPagesTab({
             {selected.size > 0 ? `${selected.size} geselecteerd voor analyse` : `${visible.length} pagina's`}
           </label>
           {visible.length === 0 ? (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">Geen pagina&apos;s voor dit filter.</p>
+            <p className="px-4 py-6 text-center text-[13px] text-muted-foreground">Geen pagina&apos;s voor dit filter.</p>
           ) : (
             <ul className="max-h-[70vh] divide-y overflow-y-auto">
               {visible.map((page) => {
@@ -595,8 +603,8 @@ export function ContentPagesTab({
                   <li
                     key={page.id}
                     className={cn(
-                      "flex items-start gap-2 border-l-2 px-3 py-2",
-                      active ? "border-l-primary bg-primary/10" : "border-l-transparent hover:bg-muted/50"
+                      "flex items-start gap-2 border-l-2 px-4 py-2",
+                      active ? "border-l-primary bg-muted" : "border-l-transparent hover:bg-muted/50"
                     )}
                   >
                     <input
@@ -631,12 +639,12 @@ export function ContentPagesTab({
         </aside>
 
         {/* Rechts: alle punten van de gekozen pagina */}
-        <section className="min-w-0 overflow-hidden rounded-lg border bg-card">
+        <section className="min-w-0 overflow-hidden rounded-xl border bg-card">
           {openPage ? (
             <>
-              <header className="space-y-1 border-b px-5 py-4">
-                <h3 className="truncate font-semibold">{openPage.path}</h3>
-                <p className="truncate text-sm text-muted-foreground">{openPage.title || "Geen meta titel"}</p>
+              <header className="space-y-1 border-b px-6 py-5">
+                <h3 className="truncate text-base font-semibold">{openPage.path}</h3>
+                <p className="truncate text-[13px] text-muted-foreground">{openPage.title || "Geen meta titel"}</p>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <AnalysisBadge status={openPage.analysis_status} />
                   <span>{PAGE_TYPE_LABELS[openPage.page_type ?? "overig"] ?? openPage.page_type}</span>
@@ -646,7 +654,7 @@ export function ContentPagesTab({
                     rel="noreferrer noopener"
                     className="inline-flex items-center gap-1 text-primary hover:underline"
                   >
-                    Open pagina <ExternalLink className="size-3" />
+                    Open pagina <ExternalLink className="size-3" aria-hidden="true" />
                   </a>
                   <ChangesLink url={openPage.url} />
                 </div>
@@ -666,7 +674,7 @@ export function ContentPagesTab({
               </div>
             </>
           ) : (
-            <p className="px-5 py-10 text-center text-sm text-muted-foreground">Kies links een pagina.</p>
+            <p className="px-6 py-10 text-center text-[13px] text-muted-foreground">Kies links een pagina.</p>
           )}
         </section>
       </div>

@@ -3,6 +3,7 @@
 import { Braces, ListChecks, Search, Shapes } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SchemaBulkDialog } from "@/components/livegang/SchemaBulkDialog"
@@ -18,6 +19,10 @@ import {
   type SchemaMarkupResponse,
 } from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
+
+// Tabelopmaak zoals de nieuwe tabellen in het dashboard (zelfde als InventoryTab).
+const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+const td = "border-b border-[#eef0f3] px-2 py-[11px] align-middle dark:border-border"
 
 const SOURCE_LABELS: Record<string, string> = { rule: "regel", ai: "AI", manual: "handmatig" }
 
@@ -258,30 +263,30 @@ export function SchemaTab({
     }
   }
 
-  if (error && !pages) return <p className="rounded-md border border-red-300 bg-card px-3 py-2 text-sm text-red-700">{error}</p>
+  if (error && !pages) return <Notice tone="red">{error}</Notice>
   if (!pages) return <p className="text-sm text-muted-foreground">Pagina&apos;s laden…</p>
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <section className="space-y-3">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Verwacht schema per paginatype</h3>
-        <div className="overflow-x-auto rounded-lg border bg-card">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
+        <h3 className="text-sm font-semibold">Verwacht schema per paginatype</h3>
+        <div className="overflow-x-auto rounded-xl border bg-card p-2">
+          <table className="w-full text-[13px]">
+            <thead>
               <tr>
-                <th className="px-3 py-2 text-left font-medium">Paginatype</th>
-                <th className="px-3 py-2 text-right font-medium">Pagina&apos;s</th>
+                <th scope="col" className={th}>Paginatype</th>
+                <th scope="col" className={cn(th, "text-right")}>Pagina&apos;s</th>
                 {columns.map((c) => (
-                  <th key={c} className="px-3 py-2 text-center font-medium">
+                  <th key={c} scope="col" className={cn(th, "text-center")}>
                     {c.replace("|", " / ")}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y">
+            <tbody>
               {matrix.map((row) => (
                 <tr key={row.type}>
-                  <td className="px-3 py-2">
+                  <td className={td}>
                     <button
                       type="button"
                       onClick={() => setTypeFilter(row.type)}
@@ -290,9 +295,9 @@ export function SchemaTab({
                       {PAGE_TYPE_LABELS[row.type] ?? row.type}
                     </button>
                   </td>
-                  <td className="px-3 py-2 text-right tabular-nums">{row.pages.length}</td>
+                  <td className={cn(td, "text-right tabular-nums")}>{row.pages.length}</td>
                   {columns.map((c) => (
-                    <td key={c} className="px-3 py-2 text-center">
+                    <td key={c} className={cn(td, "text-center")}>
                       {(EXPECTED_SCHEMA[row.type] ?? []).includes(c) ? (
                         <CoverageCell have={row.pages.filter((p) => hasSchema(p, c)).length} total={row.pages.length} />
                       ) : (
@@ -315,13 +320,13 @@ export function SchemaTab({
       <section className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative max-w-xs flex-1">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Zoek URL of title…" className="pl-9" />
           </div>
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
-            className="h-9 rounded-md border bg-background px-2 text-sm"
+            className="h-9 rounded-lg border bg-card px-2 text-sm"
           >
             <option value="">Alle paginatypes</option>
             {Object.entries(PAGE_TYPE_LABELS).map(([key, label]) => (
@@ -334,9 +339,9 @@ export function SchemaTab({
             {visible.length} pagina&apos;s{total > pages.length ? ` (eerste ${pages.length} van ${total})` : ""}
           </span>
         </div>
-        {error && <p className="text-sm text-red-700">{error}</p>}
+        {error && <Notice tone="red">{error}</Notice>}
         {selected.size > 0 && (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-[#f9fafb] px-4 py-2 text-sm dark:bg-muted/50">
             <span className="font-medium">{selected.size} pagina&apos;s geselecteerd</span>
             <Button size="sm" variant="ghost" className="h-7 px-2" onClick={clearSelection}>
               Selectie wissen
@@ -365,21 +370,21 @@ export function SchemaTab({
               }
               trigger={
                 <Button size="sm" variant="outline">
-                  <Shapes /> Schema-types voor selectie
+                  <Shapes aria-hidden="true" /> Schema-types voor selectie
                 </Button>
               }
             />
-            <Button size="sm" onClick={openBulk}>
-              <ListChecks /> Schema genereren en controleren
+            <Button size="sm" className="font-semibold" onClick={openBulk}>
+              <ListChecks aria-hidden="true" /> Schema genereren en controleren
             </Button>
           </div>
         )}
-        {selectionNotice && <p className="text-xs text-amber-700 dark:text-amber-400">{selectionNotice}</p>}
-        <div className="overflow-x-auto rounded-lg border bg-card">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
+        {selectionNotice && <Notice tone="amber">{selectionNotice}</Notice>}
+        <div className="overflow-x-auto rounded-xl border bg-card p-2">
+          <table className="w-full text-[13px]">
+            <thead>
               <tr>
-                <th className="w-8 px-3 py-2 text-left">
+                <th scope="col" className={cn(th, "w-8")}>
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
@@ -392,23 +397,23 @@ export function SchemaTab({
                     title="Selecteer alle zichtbare indexeerbare pagina's"
                   />
                 </th>
-                <th className="px-3 py-2 text-left font-medium">Pagina</th>
-                <th className="px-3 py-2 text-left font-medium">Type</th>
-                <th className="px-3 py-2 text-right font-medium" title="Klikdiepte vanaf de homepage">Diepte</th>
-                <th className="px-3 py-2 text-right font-medium" title="Aantal pagina's dat hiernaar linkt">Inlinks</th>
-                <th className="px-3 py-2 text-left font-medium">Schema</th>
-                <th className="px-3 py-2 text-left font-medium" title="Schema-types die bij Maak schema gemaakt worden">
+                <th scope="col" className={th}>Pagina</th>
+                <th scope="col" className={th}>Type</th>
+                <th scope="col" className={cn(th, "text-right")} title="Klikdiepte vanaf de homepage">Diepte</th>
+                <th scope="col" className={cn(th, "text-right")} title="Aantal pagina's dat hiernaar linkt">Inlinks</th>
+                <th scope="col" className={th}>Schema</th>
+                <th scope="col" className={th} title="Schema-types die bij Maak schema gemaakt worden">
                   Te maken
                 </th>
-                <th className="px-3 py-2">
+                <th scope="col" className={th}>
                   <span className="sr-only">Acties</span>
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y">
+            <tbody>
               {visible.map((page) => (
                 <tr key={page.id} className={cn(!page.indexable && "opacity-60", selected.has(page.id) && "bg-primary/5")}>
-                  <td className="px-3 py-2">
+                  <td className={td}>
                     {page.indexable && (
                       <input
                         type="checkbox"
@@ -418,19 +423,19 @@ export function SchemaTab({
                       />
                     )}
                   </td>
-                  <td className="max-w-xs px-3 py-2">
+                  <td className={cn(td, "max-w-xs")}>
                     <a href={page.url} target="_blank" rel="noreferrer noopener" className="block truncate text-primary hover:underline">
                       {page.path}
                     </a>
                     {page.title && <p className="truncate text-xs text-muted-foreground">{page.title}</p>}
                   </td>
-                  <td className="px-3 py-2">
+                  <td className={td}>
                     <div className="flex items-center gap-1.5">
                       <select
                         value={page.page_type ?? "overig"}
                         disabled={saving === page.id}
                         onChange={(e) => void changeType(page, e.target.value)}
-                        className="h-8 rounded-md border bg-background px-1.5 text-xs"
+                        className="h-8 rounded-lg border bg-card px-1.5 text-xs"
                       >
                         {Object.entries(PAGE_TYPE_LABELS).map(([key, label]) => (
                           <option key={key} value={key}>
@@ -445,16 +450,17 @@ export function SchemaTab({
                   </td>
                   <td
                     className={cn(
-                      "px-3 py-2 text-right tabular-nums",
+                      td,
+                      "text-right tabular-nums",
                       (page.click_depth === null || (page.click_depth ?? 0) > 3) && page.indexable && "text-red-700 dark:text-red-400"
                     )}
                   >
                     {page.click_depth ?? "∞"}
                   </td>
-                  <td className={cn("px-3 py-2 text-right tabular-nums", page.inlinks === 0 && page.indexable && "text-amber-700 dark:text-amber-400")}>
+                  <td className={cn(td, "text-right tabular-nums", page.inlinks === 0 && page.indexable && "text-amber-700 dark:text-amber-400")}>
                     {page.inlinks ?? "—"}
                   </td>
-                  <td className="px-3 py-2">
+                  <td className={td}>
                     <div className="flex max-w-sm flex-wrap gap-1">
                       {(page.schema_all ?? [])
                         .filter((t) => !["ListItem", "ImageObject", "EntryPoint", "SearchAction", "ReadAction", "WebPage", "PropertyValue", "GeoCoordinates", "Country", "Place", "PostalAddress", "ContactPoint", "Language"].includes(t))
@@ -465,7 +471,7 @@ export function SchemaTab({
                       {page.schema_all !== null && page.schema_all.length === 0 && <Pill tone="red">Geen schema</Pill>}
                     </div>
                   </td>
-                  <td className="px-3 py-2">
+                  <td className={td}>
                     {page.indexable && (
                       <SchemaTypePicker
                         value={targetTypesOf(page)}
@@ -497,7 +503,7 @@ export function SchemaTab({
                       />
                     )}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right">
+                  <td className={cn(td, "whitespace-nowrap text-right")}>
                     {page.indexable && page.schema_review_status === "approved" && (
                       <Pill tone="green" className="mr-1 align-middle">
                         <span title="Huidig schemavoorstel is goedgekeurd">Goedgekeurd</span>
@@ -518,6 +524,7 @@ export function SchemaTab({
                         onClick={() => setSchemaPage(page)}
                       >
                         <Braces
+                          aria-hidden="true"
                           className={cn(
                             page.schema_placed_at
                               ? "text-green-700 dark:text-green-400"

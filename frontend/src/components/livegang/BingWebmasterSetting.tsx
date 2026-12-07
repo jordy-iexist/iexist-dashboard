@@ -1,9 +1,10 @@
 "use client"
 
-import { Globe, Link2, Loader2, RefreshCw, Unlink } from "lucide-react"
+import { CircleCheck, Globe, Link2, Loader2, RefreshCw, Unlink } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Pill } from "@/components/livegang/shared"
 import {
   bingWebmasterConnectUrl,
@@ -14,10 +15,10 @@ import {
 } from "@/lib/launch-checklist"
 import { readUrlParam, writeUrlParams } from "@/lib/url-state"
 
-type Notice = { tone: "ok" | "error"; text: string }
+type CallbackNotice = { tone: "ok" | "error"; text: string }
 
 /** Resultaat van de OAuth-callback (`?bing=`); na het lezen halen we het uit de URL. */
-function readCallbackNotice(): Notice | null {
+function readCallbackNotice(): CallbackNotice | null {
   const result = readUrlParam("bing")
   if (!result) return null
   const detail = readUrlParam("bing_melding")
@@ -35,7 +36,7 @@ export function BingWebmasterSetting({ customerId }: { customerId: string }) {
   const [settings, setSettings] = useState<BingWebmasterSettings | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<Notice | null>(readCallbackNotice)
+  const [notice, setNotice] = useState<CallbackNotice | null>(readCallbackNotice)
 
   const load = useCallback(
     async (refresh = false) => {
@@ -78,7 +79,7 @@ export function BingWebmasterSetting({ customerId }: { customerId: string }) {
 
   const label = (
     <span className="flex items-center gap-2 font-medium">
-      <Globe className="size-4 text-muted-foreground" />
+      <Globe className="size-4 text-muted-foreground" aria-hidden="true" />
       Bing Webmaster
     </span>
   )
@@ -91,7 +92,7 @@ export function BingWebmasterSetting({ customerId }: { customerId: string }) {
           <span className="text-red-700 dark:text-red-400">{error}</span>
         ) : (
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Status laden…
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> Status laden…
           </span>
         )}
       </div>
@@ -102,7 +103,7 @@ export function BingWebmasterSetting({ customerId }: { customerId: string }) {
     <Button size="sm" variant="outline" asChild>
       {/* Gewone navigatie: de route zet een cookie en stuurt door naar Bing. */}
       <a href={bingWebmasterConnectUrl(customerId)}>
-        <Link2 /> {text}
+        <Link2 aria-hidden="true" /> {text}
       </a>
     </Button>
   )
@@ -168,14 +169,14 @@ export function BingWebmasterSetting({ customerId }: { customerId: string }) {
                 title="Haal de lijst met sites opnieuw op bij Bing"
                 onClick={() => void run(() => load(true))}
               >
-                {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Verversen
+                {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />} Verversen
               </Button>
             )}
             {!viaKey && settings.oauth_available && !settings.connected &&
               connectButton(settings.error ? "Opnieuw koppelen" : "Koppel Bing Webmaster")}
             {!viaKey && settings.connected && (
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void disconnect()}>
-                <Unlink /> Ontkoppelen
+                <Unlink aria-hidden="true" /> Ontkoppelen
               </Button>
             )}
           </div>
@@ -191,22 +192,24 @@ export function BingWebmasterSetting({ customerId }: { customerId: string }) {
         <p className="text-xs text-muted-foreground">Gekoppeld op {formatDateTime(settings.connected_at)}; geldt voor alle klanten.</p>
       )}
 
-      {notice && (
-        <div
-          className={
-            notice.tone === "ok"
-              ? "rounded-md border border-green-300 bg-background px-3 py-2 text-green-800 dark:text-green-300"
-              : "rounded-md border border-red-300 bg-background px-3 py-2 text-red-700 dark:text-red-400"
-          }
-        >
-          {notice.text}
-        </div>
-      )}
+      {notice &&
+        (notice.tone === "ok" ? (
+          <Notice
+            tone="neutral"
+            icon={<CircleCheck className="size-4 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />}
+          >
+            {notice.text}
+          </Notice>
+        ) : (
+          <Notice tone="red">{notice.text}</Notice>
+        ))}
       {(settings.error || error) && (
-        <div className="space-y-1 rounded-md border border-red-300 bg-background px-3 py-2 text-red-700 dark:text-red-400">
-          {settings.error && <p>{settings.error}</p>}
-          {error && <p>{error}</p>}
-        </div>
+        <Notice tone="red">
+          <span className="block space-y-1">
+            {settings.error && <span className="block">{settings.error}</span>}
+            {error && <span className="block">{error}</span>}
+          </span>
+        </Notice>
       )}
     </div>
   )

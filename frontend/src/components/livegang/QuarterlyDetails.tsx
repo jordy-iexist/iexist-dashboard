@@ -76,9 +76,9 @@ function NewPagesList({ details }: { details: NewPagesDetails }) {
       {details.broken.length > 0 && (
         <div>
           <p className="mb-1 font-medium text-muted-foreground">Werkte eerder, geeft nu een fout ({details.broken_total})</p>
-          <ul className="divide-y rounded-md border bg-card">
+          <ul className="divide-y rounded-xl border bg-card">
             {details.broken.slice(0, MAX_ROWS).map((row) => (
-              <li key={row.url} className="flex min-w-0 items-center gap-2 px-2 py-1.5">
+              <li key={row.url} className="flex min-w-0 items-center gap-2 px-3 py-2">
                 <HttpStatusBadge status={row.status_code} />
                 <span className="shrink-0 text-muted-foreground">was {row.before ?? "—"}</span>
                 <PageLink url={row.url} label={row.path} />
@@ -90,9 +90,9 @@ function NewPagesList({ details }: { details: NewPagesDetails }) {
       {problems.length > 0 && (
         <div>
           <p className="mb-1 font-medium text-muted-foreground">Nieuwe pagina&apos;s met een probleem ({problems.length})</p>
-          <ul className="divide-y rounded-md border bg-card">
+          <ul className="divide-y rounded-xl border bg-card">
             {problems.slice(0, MAX_ROWS).map((row) => (
-              <li key={row.url} className="space-y-0.5 px-2 py-1.5">
+              <li key={row.url} className="space-y-0.5 px-3 py-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <Pill tone={row.result === "error" ? "red" : "amber"}>{row.result === "error" ? "Fout" : "Let op"}</Pill>
                   <PageLink url={row.url} label={row.path} />
@@ -132,9 +132,9 @@ function SchemaList({ details }: { details: SchemaValidationDetails }) {
         {details.warning_pages} met een aandachtspunt.
       </p>
       {details.pages.length > 0 && (
-        <ul className="divide-y rounded-md border bg-card">
+        <ul className="divide-y rounded-xl border bg-card">
           {details.pages.slice(0, MAX_ROWS).map((row) => (
-            <li key={row.url} className="space-y-1 px-2 py-1.5">
+            <li key={row.url} className="space-y-1 px-3 py-2">
               <div className="flex min-w-0 items-center gap-2">
                 <Pill tone={row.result === "error" ? "red" : "amber"}>{row.result === "error" ? "Fout" : "Let op"}</Pill>
                 <PageLink url={row.url} label={row.path} />
@@ -169,9 +169,9 @@ function SchemaList({ details }: { details: SchemaValidationDetails }) {
 
 function AiChangeList({ checks }: { checks: AiCheckChange[] }) {
   return (
-    <ul className="divide-y rounded-md border bg-card text-xs">
+    <ul className="divide-y rounded-xl border bg-card text-xs">
       {checks.map((check) => (
-        <li key={check.key} className="flex flex-wrap items-center gap-2 px-2 py-1.5">
+        <li key={check.key} className="flex flex-wrap items-center gap-2 px-3 py-2">
           <span className="min-w-32 font-medium">{check.label}</span>
           <AutoStatusBadge status={check.before ?? undefined} />
           <span className="text-muted-foreground">→</span>
@@ -189,7 +189,7 @@ function AiChangeList({ checks }: { checks: AiCheckChange[] }) {
 export function ComparisonTab({ checklist }: { checklist: QuarterlyChecklist }) {
   const comparison = checklist.comparison
   if (!comparison) {
-    return <p className="text-sm text-muted-foreground">Nog geen vergelijking: start een scan voor deze ronde.</p>
+    return <p className="text-[13px] text-muted-foreground">Nog geen vergelijking: start een scan voor deze ronde.</p>
   }
   return (
     <div className="space-y-6">
@@ -253,11 +253,11 @@ function GscMoversTable({ title, rows, isUrl }: { title: string; rows: GscMovers
       <Table
         head={
           <tr>
-            <th className={th}>{isUrl ? "Pagina" : "Zoekopdracht"}</th>
-            <th className={thRight}>Vorige</th>
-            <th className={thRight}>Nu</th>
-            <th className={thRight}>Verschil</th>
-            <th className={thRight}>Positie</th>
+            <th scope="col" className={th}>{isUrl ? "Pagina" : "Zoekopdracht"}</th>
+            <th scope="col" className={thRight}>Vorige</th>
+            <th scope="col" className={thRight}>Nu</th>
+            <th scope="col" className={thRight}>Verschil</th>
+            <th scope="col" className={thRight}>Positie</th>
           </tr>
         }
       >
@@ -283,7 +283,7 @@ function SearchConsoleSection({ comparison }: { comparison: QuarterlyComparison 
     return (
       <section className="space-y-2">
         <SectionTitle>Search Console (Google)</SectionTitle>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-[13px] text-muted-foreground">
           Geen Search Console-data in deze scan: de koppeling ontbreekt of er is geen property voor dit domein gevonden
           (zie de waarschuwingen bij de scan).
         </p>
@@ -305,11 +305,11 @@ function SearchConsoleSection({ comparison }: { comparison: QuarterlyComparison 
         <Table
           head={
             <tr>
-              <th className={th}>Cijfer</th>
-              <th className={thRight}>Vorige periode</th>
-              <th className={thRight}>Deze periode</th>
-              <th className={thRight}>Verschil</th>
-              <th className={thRight}>Zelfde periode vorig jaar</th>
+              <th scope="col" className={th}>Cijfer</th>
+              <th scope="col" className={thRight}>Vorige periode</th>
+              <th scope="col" className={thRight}>Deze periode</th>
+              <th scope="col" className={thRight}>Verschil</th>
+              <th scope="col" className={thRight}>Zelfde periode vorig jaar</th>
             </tr>
           }
         >
@@ -335,7 +335,7 @@ function SearchConsoleSection({ comparison }: { comparison: QuarterlyComparison 
           })}
         </Table>
       ) : (
-        <p className="text-sm text-muted-foreground">De prestatiecijfers konden niet worden opgehaald (zie de waarschuwingen).</p>
+        <p className="text-[13px] text-muted-foreground">De prestatiecijfers konden niet worden opgehaald (zie de waarschuwingen).</p>
       )}
 
       <div className="grid gap-4 xl:grid-cols-2">
@@ -401,9 +401,9 @@ function SearchConsoleLink({ href }: { href: string | null }) {
 function GscSitemapList({ rows }: { rows: GscSitemap[] }) {
   if (!rows.length) return null
   return (
-    <ul className="divide-y rounded-md border bg-card text-xs">
+    <ul className="divide-y rounded-xl border bg-card text-xs">
       {rows.slice(0, MAX_ROWS).map((sitemap) => (
-        <li key={sitemap.path} className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5">
+        <li key={sitemap.path} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
           <Pill tone={sitemap.errors ? "red" : "amber"}>
             {sitemap.errors
               ? `${sitemap.errors} ${sitemap.errors === 1 ? "fout" : "fouten"}`
@@ -419,9 +419,9 @@ function GscSitemapList({ rows }: { rows: GscSitemap[] }) {
 function GscNotIndexedList({ rows }: { rows: GscNotIndexed[] }) {
   if (!rows.length) return null
   return (
-    <ul className="divide-y rounded-md border bg-card text-xs">
+    <ul className="divide-y rounded-xl border bg-card text-xs">
       {rows.slice(0, MAX_ROWS).map((row) => (
-        <li key={row.url} className="space-y-0.5 px-2 py-1.5">
+        <li key={row.url} className="space-y-0.5 px-3 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <Pill tone={row.state === "blocked" ? "red" : "amber"}>
               {row.state === "blocked" ? "Geblokkeerd" : "Niet geïndexeerd"}
@@ -442,9 +442,9 @@ function GscNotIndexedList({ rows }: { rows: GscNotIndexed[] }) {
 function GscRichResultsList({ rows }: { rows: GscRichResultRow[] }) {
   if (!rows.length) return null
   return (
-    <ul className="divide-y rounded-md border bg-card text-xs">
+    <ul className="divide-y rounded-xl border bg-card text-xs">
       {rows.slice(0, MAX_ROWS).map((row) => (
-        <li key={row.url} className="space-y-0.5 px-2 py-1.5">
+        <li key={row.url} className="space-y-0.5 px-3 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <Pill tone={row.errors ? "red" : "amber"}>
               {row.errors ? `${row.errors} ${row.errors === 1 ? "fout" : "fouten"}` : "Waarschuwing"}
@@ -521,9 +521,9 @@ const SITEMAP_STATE: Record<BingSitemap["state"], { tone: "green" | "amber" | "r
 function BingSitemapList({ rows }: { rows: BingSitemap[] }) {
   if (!rows.length) return null
   return (
-    <ul className="divide-y rounded-md border bg-card text-xs">
+    <ul className="divide-y rounded-xl border bg-card text-xs">
       {rows.slice(0, MAX_ROWS).map((sitemap) => (
-        <li key={sitemap.url} className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5">
+        <li key={sitemap.url} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
           <Pill tone={SITEMAP_STATE[sitemap.state].tone}>
             {sitemap.state === "error" ? sitemap.status || "Fout" : SITEMAP_STATE[sitemap.state].label}
           </Pill>
@@ -541,9 +541,9 @@ function BingSitemapList({ rows }: { rows: BingSitemap[] }) {
 function BingCrawlIssueList({ rows }: { rows: BingCrawlIssue[] }) {
   if (!rows.length) return null
   return (
-    <ul className="divide-y rounded-md border bg-card text-xs">
+    <ul className="divide-y rounded-xl border bg-card text-xs">
       {rows.slice(0, MAX_ROWS).map((row) => (
-        <li key={row.url} className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5">
+        <li key={row.url} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
           <Pill tone={row.severe ? "red" : "amber"}>{row.issues.map((i) => i.label).join(", ") || "Crawlfout"}</Pill>
           <PageLink url={row.url} />
           {row.in_links > 0 && <span className="text-muted-foreground">{formatNumber(row.in_links)} inkomende links</span>}
@@ -605,9 +605,9 @@ function BingWebmasterItemDetails({ details }: { details: BingWebmasterDetails }
         </p>
       )}
       {signals.length > 0 && (
-        <ul className="divide-y rounded-md border bg-card">
+        <ul className="divide-y rounded-xl border bg-card">
           {signals.map((signal) => (
-            <li key={signal.label} className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5">
+            <li key={signal.label} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
               <Pill tone={signal.tone}>{signal.label}</Pill>
               <span>{signal.text}</span>
             </li>
@@ -717,10 +717,10 @@ function BingWebmasterSection({ comparison }: { comparison: QuarterlyComparison 
         <Table
           head={
             <tr>
-              <th className={th}>Cijfer</th>
-              <th className={thRight}>Vorige periode</th>
-              <th className={thRight}>Deze periode</th>
-              <th className={thRight}>Verschil</th>
+              <th scope="col" className={th}>Cijfer</th>
+              <th scope="col" className={thRight}>Vorige periode</th>
+              <th scope="col" className={thRight}>Deze periode</th>
+              <th scope="col" className={thRight}>Verschil</th>
             </tr>
           }
         >
@@ -740,7 +740,7 @@ function BingWebmasterSection({ comparison }: { comparison: QuarterlyComparison 
           })}
         </Table>
       ) : (
-        <p className="text-sm text-muted-foreground">Bing heeft voor deze periode geen klikken en vertoningen.</p>
+        <p className="text-[13px] text-muted-foreground">Bing heeft voor deze periode geen klikken en vertoningen.</p>
       )}
 
       {bing.queries && bing.pages && (
@@ -789,11 +789,11 @@ function SourcesNote({ checklist }: { checklist: QuarterlyChecklist }) {
   const missing = EXTERNAL_SOURCES.filter((s) => !s.key || !sources?.[s.key])
   if (!missing.length) return null
   return (
-    <section className="space-y-2 rounded-lg border border-dashed bg-card p-4">
+    <section className="space-y-2 rounded-xl border border-dashed bg-card px-6 py-5">
       <h3 className="flex items-center gap-2 text-sm font-semibold">
-        <Plug className="size-4 text-muted-foreground" /> Nog niet gekoppeld: zelf aanvullen in de rapportage
+        <Plug className="size-4 text-muted-foreground" aria-hidden="true" /> Nog niet gekoppeld: zelf aanvullen in de rapportage
       </h3>
-      <ul className="grid gap-1 text-sm sm:grid-cols-2">
+      <ul className="grid gap-1 text-[13px] sm:grid-cols-2">
         {missing.map((s) => (
           <li key={s.label}>
             <span className="font-medium">{s.label}</span> <span className="text-muted-foreground">· {s.hint}</span>

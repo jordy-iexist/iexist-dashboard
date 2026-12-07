@@ -3,6 +3,7 @@
 import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, RefreshCw, Trash2, Upload } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -224,8 +225,8 @@ export function SchemaMarkupDialog({
 
         <div className="-mr-3 min-h-0 flex-1 space-y-4 overflow-y-auto pr-3">
         {loading && (
-          <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-6 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+          <div className="flex items-center gap-2 rounded-xl border bg-[#f9fafb] px-4 py-6 text-sm text-muted-foreground dark:bg-muted/50">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             {result ? "Nieuw schema maken… dit kan even duren." : "Schema ophalen of maken… dit kan even duren."}
           </div>
         )}
@@ -240,7 +241,11 @@ export function SchemaMarkupDialog({
             )}
           >
             <p className="flex items-center gap-1.5 font-medium">
-              {placementOk ? <CheckCircle2 className="size-4 shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
+              {placementOk ? (
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              )}
               Geplaatst in Rank Math op {formatDateTime(placement.placed_at)}
               {placement.site_name ? ` (${placement.site_name})` : ""}
             </p>
@@ -266,7 +271,7 @@ export function SchemaMarkupDialog({
 
         {!loading && result?.nothing_missing && (
           <div className="flex items-start gap-2 rounded-md border border-green-300 bg-green-50 px-3 py-3 text-sm text-green-900 dark:border-green-800 dark:bg-green-950/40 dark:text-green-200">
-            <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <p>
               {result.notes || "Het verwachte schema voor dit paginatype staat al op de pagina."} Er is niets gemaakt
               en er hoeft niets geplakt te worden.
@@ -332,8 +337,8 @@ export function SchemaMarkupDialog({
                 {confirm === "close" ? "Verder bewerken" : "Annuleren"}
               </Button>
               {confirm === "regenerate" ? (
-                <Button size="sm" onClick={regenerate}>
-                  <RefreshCw /> Opnieuw genereren
+                <Button size="sm" className="font-semibold" onClick={regenerate}>
+                  <RefreshCw aria-hidden="true" /> Opnieuw genereren
                 </Button>
               ) : (
                 <Button size="sm" variant="destructive" onClick={onClose}>
@@ -382,17 +387,28 @@ export function SchemaMarkupDialog({
               <Button
                 size="sm"
                 variant={confirm === "remove" ? "destructive" : "default"}
+                className={cn(confirm !== "remove" && "font-semibold")}
                 disabled={busy !== null}
                 onClick={() => runPlacement(confirm)}
               >
-                {busy ? <Loader2 className="animate-spin" /> : confirm === "remove" ? <Trash2 /> : <Upload />}
+                {busy ? (
+                  <Loader2 className="animate-spin" aria-hidden="true" />
+                ) : confirm === "remove" ? (
+                  <Trash2 aria-hidden="true" />
+                ) : (
+                  <Upload aria-hidden="true" />
+                )}
                 {confirm === "remove" ? (busy ? "Verwijderen…" : "Verwijderen") : busy ? "Plaatsen…" : "Plaatsen"}
               </Button>
             </div>
           </div>
         )}
 
-        {error && <p className="shrink-0 text-sm text-red-600">{error}</p>}
+        {error && (
+          <div className="shrink-0">
+            <Notice tone="red">{error}</Notice>
+          </div>
+        )}
 
         <DialogFooter className="shrink-0 sm:flex-wrap sm:items-center">
           {result && !loading && (
@@ -402,7 +418,7 @@ export function SchemaMarkupDialog({
             </p>
           )}
           <Button size="sm" variant="outline" disabled={footerDisabled} onClick={regenerate}>
-            <RefreshCw /> {retry ? "Opnieuw proberen" : "Opnieuw genereren"}
+            <RefreshCw aria-hidden="true" /> {retry ? "Opnieuw proberen" : "Opnieuw genereren"}
           </Button>
           {placement && !loading && (
             <Button
@@ -412,27 +428,29 @@ export function SchemaMarkupDialog({
               disabled={footerDisabled}
               onClick={() => askConfirm("remove")}
             >
-              <Trash2 /> Verwijder van site
+              <Trash2 aria-hidden="true" /> Verwijder van site
             </Button>
           )}
           {hasScript && !loading && (
             <Button
               size="sm"
               variant={placePrimary ? "default" : "outline"}
+              className={cn(placePrimary && "font-semibold")}
               disabled={footerDisabled || !canPlace}
               onClick={() => askConfirm("place")}
             >
-              <Upload /> {placement ? "Opnieuw plaatsen" : "Plaats in Rank Math"}
+              <Upload aria-hidden="true" /> {placement ? "Opnieuw plaatsen" : "Plaats in Rank Math"}
             </Button>
           )}
           <Button
             size="sm"
             variant={placePrimary ? "outline" : "default"}
+            className={cn(!placePrimary && "font-semibold")}
             disabled={working || !hasScript}
             onClick={() => void copyScript()}
             title="Kopieert het nieuwe blok: dat is wat op de site komt"
           >
-            {copied ? <Check /> : <Copy />} {copied ? "Gekopieerd" : "Kopieer"}
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />} {copied ? "Gekopieerd" : "Kopieer"}
           </Button>
         </DialogFooter>
       </DialogContent>

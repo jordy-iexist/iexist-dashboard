@@ -5,7 +5,8 @@ import { useMemo, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { AutoStatusBadge, Pill, ProgressBar } from "@/components/livegang/shared"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
+import { AutoStatusBadge, Pill, ProgressBar, SEGMENTED } from "@/components/livegang/shared"
 import {
   apiFetch,
   describeMondayPush,
@@ -150,7 +151,7 @@ function ItemRow({
 
   return (
     <Collapsible className="group/item">
-      <div className="flex items-start gap-3 px-4 py-3">
+      <div className="flex items-start gap-3 px-6 py-3">
         <EffectiveIcon item={item} />
         <CollapsibleTrigger className="min-w-0 flex-1 text-left">
           <div className="flex flex-wrap items-center gap-2">
@@ -160,8 +161,8 @@ function ItemRow({
             {item.applies_to === "webshop" && <Pill tone="blue">Webshop</Pill>}
             {item.mode !== "auto" && <Pill tone="blue">{MODE_LABELS[item.mode]}</Pill>}
           </div>
-          {auto?.message && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{auto.message}</p>}
-          {item.note && <p className="mt-0.5 line-clamp-1 text-xs italic text-muted-foreground">Notitie: {item.note}</p>}
+          {auto?.message && <p className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">{auto.message}</p>}
+          {item.note && <p className="mt-0.5 line-clamp-1 text-[13px] italic text-muted-foreground">Notitie: {item.note}</p>}
         </CollapsibleTrigger>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
           {action && (
@@ -182,12 +183,15 @@ function ItemRow({
             </a>
           )}
           <CollapsibleTrigger aria-label="Details">
-            <ChevronDown className="size-4 text-muted-foreground transition-transform group-data-[state=open]/item:rotate-180" />
+            <ChevronDown
+              className="size-4 text-muted-foreground transition-transform group-data-[state=open]/item:rotate-180"
+              aria-hidden="true"
+            />
           </CollapsibleTrigger>
         </div>
       </div>
       <CollapsibleContent>
-        <div className="space-y-3 border-t bg-muted/30 px-4 py-3 pl-13">
+        <div className="space-y-3 border-t bg-[#f9fafb] px-6 py-3 pl-15 dark:bg-muted/50">
           {item.description && <p className="text-xs text-muted-foreground">{item.description}</p>}
           {auto?.message && <p className="text-sm">{auto.message}</p>}
           {details ?? (auto?.evidence && <Evidence values={auto.evidence} />)}
@@ -198,23 +202,28 @@ function ItemRow({
           )}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground">Handmatige status:</span>
-            {statusOptions.map((option) => {
-              const selected = item.manual_status === option
-              return (
-                <button
-                  key={option ?? "auto"}
-                  type="button"
-                  disabled={saving || selected}
-                  onClick={() => void save({ manual_status: option })}
-                  className={cn(
-                    "rounded-md border px-2.5 py-1 text-xs transition-colors",
-                    selected ? "border-primary bg-primary text-primary-foreground" : "bg-white hover:bg-muted"
-                  )}
-                >
-                  {option ? MANUAL_STATUS_LABELS[option] : item.mode === "manual" ? "Leeg" : "Automatisch"}
-                </button>
-              )
-            })}
+            <div className="inline-flex flex-wrap gap-1 rounded-lg border bg-card p-1">
+              {statusOptions.map((option) => {
+                const selected = item.manual_status === option
+                return (
+                  <button
+                    key={option ?? "auto"}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={saving || selected}
+                    onClick={() => void save({ manual_status: option })}
+                    className={cn(
+                      "rounded-md px-3 py-1 text-[13px] transition-colors disabled:cursor-default",
+                      selected
+                        ? "bg-muted font-medium text-foreground shadow-xs"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    )}
+                  >
+                    {option ? MANUAL_STATUS_LABELS[option] : item.mode === "manual" ? "Leeg" : "Automatisch"}
+                  </button>
+                )
+              })}
+            </div>
           </div>
           <label className="block space-y-1">
             <span className="text-xs text-muted-foreground">Notitie</span>
@@ -226,7 +235,7 @@ function ItemRow({
               }}
               rows={2}
               placeholder="Bijv. wat er gecontroleerd is, door wie, of waarom n.v.t."
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              className="w-full rounded-lg border bg-card px-3 py-2 text-[13px]"
             />
           </label>
           {!item.external_url && item.effective !== "nvt" && (
@@ -240,7 +249,7 @@ function ItemRow({
               {new Intl.DateTimeFormat("nl-NL", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.updated_at))}
             </p>
           )}
-          {error && <p className="text-xs text-red-700">{error}</p>}
+          {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -307,23 +316,23 @@ export function ChecklistTab({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        {FILTERS.map((f) => (
-          <button
-            key={f.key}
-            type="button"
-            onClick={() => setFilter(f.key)}
-            className={cn(
-              "rounded-full border px-3 py-1 text-xs transition-colors",
-              filter === f.key ? "border-primary bg-primary font-medium text-primary-foreground" : "bg-white text-muted-foreground hover:bg-muted"
-            )}
-          >
-            {f.label} ({counts[f.key]})
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className={SEGMENTED.container}>
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              aria-pressed={filter === f.key}
+              onClick={() => setFilter(f.key)}
+              className={cn(SEGMENTED.item, filter === f.key ? SEGMENTED.active : SEGMENTED.inactive)}
+            >
+              {f.label} ({counts[f.key]})
+            </button>
+          ))}
+        </div>
         <Button
           size="sm"
-          variant="secondary"
+          variant="outline"
           className="ml-auto"
           disabled={pushing !== null || pushable.length === 0}
           onClick={() => void pushOpenItems()}
@@ -334,17 +343,29 @@ export function ChecklistTab({
       </div>
 
       {notice && (
-        <div className="rounded-md border bg-card px-3 py-2 text-sm">
-          <p>
-            {notice.text}{" "}
-            {notice.boardUrl && (
-              <a href={notice.boardUrl} target="_blank" rel="noreferrer noopener" className="text-primary hover:underline">
-                Open het bord
-              </a>
-            )}
-          </p>
+        <div className="space-y-1">
+          <Notice
+            tone="neutral"
+            action={
+              notice.boardUrl && (
+                <a
+                  href={notice.boardUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  Open het bord
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                </a>
+              )
+            }
+          >
+            {notice.text}
+          </Notice>
           {notice.details.map((detail) => (
-            <p key={detail} className="text-xs text-red-700">{detail}</p>
+            <p key={detail} className="px-3 text-xs text-red-700 dark:text-red-400">
+              {detail}
+            </p>
           ))}
         </div>
       )}
@@ -352,22 +373,25 @@ export function ChecklistTab({
       {checklist.sections.map((section) => {
         const items = section.items.filter((i) => matches(i, filter))
         return (
-          <Collapsible key={section.key} defaultOpen className="group/section overflow-hidden rounded-lg border bg-card">
-            <CollapsibleTrigger className="flex w-full items-center gap-4 px-4 py-3 text-left">
+          <Collapsible key={section.key} defaultOpen className="group/section overflow-hidden rounded-xl border bg-card">
+            <CollapsibleTrigger className="flex w-full items-center gap-4 px-6 py-4 text-left">
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex items-center justify-between gap-3">
-                  <h3 className="font-semibold">{section.label}</h3>
-                  <span className="text-xs text-muted-foreground">
+                  <h3 className="text-base font-semibold">{section.label}</h3>
+                  <span className="text-[13px] text-muted-foreground tabular-nums">
                     {section.done} / {section.total}
                   </span>
                 </div>
                 <ProgressBar value={section.done} max={Math.max(section.total, 1)} />
               </div>
-              <ChevronDown className="size-4 text-muted-foreground transition-transform group-data-[state=open]/section:rotate-180" />
+              <ChevronDown
+                className="size-4 text-muted-foreground transition-transform group-data-[state=open]/section:rotate-180"
+                aria-hidden="true"
+              />
             </CollapsibleTrigger>
             <CollapsibleContent>
               {items.length === 0 ? (
-                <p className="border-t px-4 py-3 text-sm text-muted-foreground">Geen punten voor dit filter.</p>
+                <p className="border-t px-6 py-3 text-[13px] text-muted-foreground">Geen punten voor dit filter.</p>
               ) : (
                 <ul className="divide-y border-t">
                   {items.map((item) => (

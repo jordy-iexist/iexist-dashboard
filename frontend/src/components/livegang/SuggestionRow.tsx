@@ -83,19 +83,19 @@ export function SuggestionRow({
       )}
       <div className="flex shrink-0 items-center">
         <Button size="icon" variant="ghost" className="size-8" title="Kopieer voorstel" aria-label="Kopieer voorstel" onClick={() => void copy()}>
-          {copied ? <Check className="text-green-600" /> : <Copy />}
+          {copied ? <Check className="text-green-600 dark:text-green-400" aria-hidden="true" /> : <Copy aria-hidden="true" />}
         </Button>
         {handled ? (
           <Button size="icon" variant="ghost" className="size-8" title="Heropenen" aria-label="Heropenen" disabled={busy} onClick={() => void setStatus("open")}>
-            {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
           </Button>
         ) : (
           <>
             <Button size="icon" variant="ghost" className="size-8" title="Markeer als overgenomen" aria-label="Markeer als overgenomen" disabled={busy} onClick={() => void setStatus("overgenomen")}>
-              {busy ? <Loader2 className="animate-spin" /> : <Check />}
+              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Check aria-hidden="true" />}
             </Button>
             <Button size="icon" variant="ghost" className="size-8" title="Afwijzen" aria-label="Afwijzen" disabled={busy} onClick={() => void setStatus("afgewezen")}>
-              <X />
+              <X aria-hidden="true" />
             </Button>
           </>
         )}
@@ -122,7 +122,7 @@ export function SuggestionRow({
       className="inline-flex max-w-full items-center gap-1 text-xs text-primary hover:underline"
     >
       <span className="truncate">{ref}</span>
-      <ExternalLink className="size-3 shrink-0" />
+      <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
     </a>
   )
 
@@ -163,21 +163,24 @@ export function SuggestionRow({
           )}
         </dl>
         {refLink}
-        {error && <p className="text-xs text-red-700">{error}</p>}
+        {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
       </li>
     )
   }
 
   return (
     <li className={cn(handled && "bg-muted/20")}>
-      <div className="flex items-center gap-2 px-3 py-2">
+      <div className="flex items-center gap-2 px-6 py-3">
         <button
           type="button"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
         >
-          <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
+          <ChevronDown
+            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
+            aria-hidden="true"
+          />
           <span className={cn("min-w-0 flex-1", handled && "opacity-60")}>
             <span className={cn("block truncate text-sm font-medium", suggestion.status === "afgewezen" && "line-through")}>
               {title}
@@ -193,14 +196,14 @@ export function SuggestionRow({
       </div>
 
       {open && (
-        <div className="space-y-3 px-3 pb-3 pl-9">
+        <div className="space-y-3 px-6 pb-3 pl-12">
           {suggestion.current_value && (
             <div className="text-sm">
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Huidig</p>
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground">{suggestion.current_value}</p>
             </div>
           )}
-          <div className="rounded-md bg-primary/5 px-3 py-2 text-sm">
+          <div className="rounded-lg bg-[#f9fafb] px-3 py-2 text-sm dark:bg-muted/50">
             <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
               Voorstel
               {sizeInfo && <span className="normal-case tracking-normal">· {sizeInfo}</span>}
@@ -215,7 +218,7 @@ export function SuggestionRow({
           {refLink}
         </div>
       )}
-      {error && <p className="px-3 pb-2 pl-9 text-xs text-red-700">{error}</p>}
+      {error && <p className="px-6 pb-2 pl-12 text-xs text-red-700 dark:text-red-400">{error}</p>}
     </li>
   )
 }
