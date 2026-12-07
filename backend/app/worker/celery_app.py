@@ -65,6 +65,12 @@ celery_app.conf.update(
         "app.worker.tasks.run_work_queue_gsc_task": {"queue": "default"},
         # Bureau-overzicht: posities van alle klanten, een paar GET's per klant naar ProRankTracker.
         "agency_overview.refresh_rank_snapshots": {"queue": "default"},
+        # Google-updates: de feed, een paar Claude-aanroepen en Search Console per klant.
+        "google_updates.refresh": {"queue": "default"},
+        # Monitoring: per klant tot ±500 pagina's ophalen (lang, zoals de concurrentieanalyse);
+        # de ronde zelf start alleen de runs.
+        "app.worker.tasks.run_competitor_monitor_task": {"queue": "audit"},
+        "app.worker.tasks.run_competitor_monitor_dispatch_task": {"queue": "default"},
     },
     # Celery beat (service `beat`, precies één instantie). Tijden in `timezone` hierboven.
     beat_schedule={
@@ -100,6 +106,23 @@ celery_app.conf.update(
             "task": "agency_overview.refresh_rank_snapshots",
             "schedule": crontab(hour=7, minute=0),
         },
+        # Dagelijkse ronde van Google-updates (06:30): feed ophalen, samenvatten en klikken meten.
+        # De taak kijkt zelf naar GOOGLE_UPDATES_ENABLED (noodrem).
+        "google-updates-dagelijks": {
+            "task": "google_updates.refresh",
+            "schedule": crontab(hour=6, minute=30),
+        },
+        # Concurrentmonitoring (standaard maandag 06:00): start de runs van de klanten op
+        # Wekelijks (elke maandag) of Maandelijks (eerste maandag). De taak kijkt zelf naar
+        # COMPETITOR_MONITOR_ENABLED (noodrem) en of DataForSEO gekoppeld is.
+        "concurrentmonitoring-wekelijks": {
+            "task": "app.worker.tasks.run_competitor_monitor_dispatch_task",
+            "schedule": crontab(
+                day_of_week=settings.competitor_monitor_weekday,
+                hour=settings.competitor_monitor_hour,
+                minute=0,
+            ),
+        },
     },
 )
 
@@ -115,4 +138,6 @@ celery_app.autodiscover_tasks([
     "app.features.keywords.worker",
     "app.features.work_queue.worker",
     "app.features.agency_overview.worker",
+    "app.features.google_updates.worker",
+    "app.features.competitor_monitor.worker",
 ])

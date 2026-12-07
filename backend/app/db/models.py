@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -1273,6 +1274,73 @@ class CustomerRankSnapshot(Base):
     )
 
 
+class GoogleUpdate(Base):
+    """Ranking-update uit de statusfeed van Google Search voor het scherm Google-updates.
+
+    Eén rij per update; `id` is het id uit de feed (geen FK's) en rijen worden nooit verwijderd.
+    `kind`: core | spam | discover | other. `status`: announced | rolling | done (de regels staan
+    in `features/google_updates/services/feed.py`). `notes` is een lijst
+    `{when: iso, status: str, text: str}`, nieuwste eerst zoals in de feed.
+
+    `summary` is `{about: str, guidance: [str], sources: [str], model: str, generated_at: iso}`;
+    `summary_state`: ok | not_configured | error. `summary_for` is de `feed_modified_at` waarvoor
+    de samenvatting is gemaakt: wijken die af, dan zijn de notities sindsdien gewijzigd.
+
+    `impact` is een lijst met één rij per klant `{customer_id, customer_name, state, clicks,
+    clicks_before, delta_pct, note}` (`clicks`, `clicks_before`, `delta_pct` en `note` mogen leeg
+    zijn). `impact_state`: ok | not_started | too_early | not_applicable | not_measured |
+    not_configured | token_expired | error. `impact_window` is `{current: [start_iso, end_iso],
+    previous: [start_iso, end_iso], final: bool, measurable_from: iso | null}`. De regels staan in
+    `features/google_updates/services/impact.py`.
+    """
+
+    __tablename__ = "google_updates"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    announced_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    ended_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    notes: Mapped[Any] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    # `modified` uit de feed.
+    feed_modified_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Laatste geslaagde ophaalronde waarin deze update in de feed stond.
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    summary: Mapped[Any] = mapped_column(JSON, nullable=True)
+    summary_state: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    summary_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    summary_for: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    impact: Mapped[Any] = mapped_column(JSON, nullable=True)
+    impact_state: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    impact_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    impact_window: Mapped[Any] = mapped_column(JSON, nullable=True)
+    impact_measured_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
 class CustomerCompetitorOverview(Base):
     """Concurrentenoverzicht per klant voor het scherm Zoekwoorden › Concurrenten.
 
@@ -2368,6 +2436,159 @@ class WorkItem(Base):
     )
 
 
+class CompetitorMonitorSettings(Base):
+    """Instellingen van het scherm Monitoring (concurrentmonitoring), één rij per klant.
+
+    `frequency`: weekly | monthly | off (standaard off). `keywords` is een lijst
+    `{keyword, source}` met `source` research | manual (`MonitorKeyword` in
+    `features/competitor_monitor/schemas.py`); de lijst staat altijd expliciet opgeslagen, zodat
+    een nieuw zoekwoordonderzoek de monitoring niet ongemerkt verandert.
+    """
+
+    __tablename__ = "competitor_monitor_settings"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    frequency: Mapped[str] = mapped_column(
+        Text, nullable=False, default="off", server_default=text("'off'")
+    )
+    keywords: Mapped[Any] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CompetitorMonitorRun(Base):
+    """Eén controle van de concurrenten van een klant (Monitoring).
+
+    `status`: queued | serps | pages | done | failed. `trigger`: scheduled | manual.
+    `keywords` is een lijst `KeywordSerp` (zoekwoord → top 10 en de positie van de klant),
+    `stats` is `RunStats` (vormen in `features/competitor_monitor/schemas.py`). `serp_tasks` is
+    intern: per zoekwoord `{keyword, task_id, cost, state, error}` van de DataForSEO-taken.
+    `updated_at` is het levensteken van de worker (bij elke stap en elke poging bijgewerkt).
+    """
+
+    __tablename__ = "competitor_monitor_runs"
+    __table_args__ = (
+        Index("ix_competitor_monitor_runs_customer_started", "customer_website_id", "started_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="queued", server_default=text("'queued'")
+    )
+    trigger: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords: Mapped[Any] = mapped_column(JSON, nullable=True)
+    serp_tasks: Mapped[Any] = mapped_column(JSON, nullable=True)
+    stats: Mapped[Any] = mapped_column(JSON, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Leeg bij een geplande run.
+    created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    finished_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CompetitorMonitorPage(Base):
+    """Laatste snapshot van één concurrentpagina per klant (Monitoring).
+
+    `snapshot` is `PageSnapshot` (title, meta, h1, H2's, woorden, FAQ, tekstblokken); leeg als
+    de pagina nog nooit opgehaald kon worden. `first_seen_at`: eerste keer in de top 10 van deze
+    klant (bepaalt "nieuwe concurrent"); `last_seen_at`: laatste run waarin hij er stond.
+    """
+
+    __tablename__ = "competitor_monitor_pages"
+    __table_args__ = (
+        UniqueConstraint("customer_website_id", "url", name="uq_competitor_monitor_page_url"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    domain: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot: Mapped[Any] = mapped_column(JSON, nullable=True)
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class CompetitorMonitorChange(Base):
+    """Eén gevonden wijziging bij een concurrent (Monitoring).
+
+    `kind`: content | title_meta | new_competitor. `impact`: hoog | middel | laag. `keywords` is
+    een lijst `ChangeKeyword` (zoekwoord, positie, positie klant), `detail` is `ChangeDetail`
+    (vormen in `features/competitor_monitor/schemas.py`). `status`: open | prioritized | ignored;
+    `work_item_id` is de kaart op de werkvoorraad na "Prioriteit verhogen".
+    """
+
+    __tablename__ = "competitor_monitor_changes"
+    __table_args__ = (
+        Index("ix_competitor_monitor_changes_customer_detected", "customer_website_id", "detected_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("competitor_monitor_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    impact: Mapped[str] = mapped_column(Text, nullable=False)
+    domain: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords: Mapped[Any] = mapped_column(JSON, nullable=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    detail: Mapped[Any] = mapped_column(JSON, nullable=True)
+    advice: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="open", server_default=text("'open'")
+    )
+    work_item_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
 __all__ = [
     "Base",
     "User",
@@ -2408,5 +2629,10 @@ __all__ = [
     "MonthlyReport",
     "WorkItem",
     "CustomerRankSnapshot",
+    "GoogleUpdate",
     "CustomerCompetitorOverview",
+    "CompetitorMonitorSettings",
+    "CompetitorMonitorRun",
+    "CompetitorMonitorPage",
+    "CompetitorMonitorChange",
 ]

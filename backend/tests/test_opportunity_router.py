@@ -129,6 +129,31 @@ class _Base(unittest.TestCase):
             db.commit()
         return analysis_id, keyword_id
 
+    def add_running_analysis(self, *keyword_keys, status="serp", auto_brief=True, customer_id=None,
+                             created_at=None, updated_at=None):
+        """Een analyse (standaard lopend, met `auto_brief`) zonder brief-rijen; geeft de id's terug."""
+        analysis_id = str(uuid.uuid4())
+        keyword_ids = [str(uuid.uuid4()) for _ in keyword_keys]
+        with self.Session() as db:
+            db.add(CompetitorAnalysis(id=analysis_id, customer_website_id=customer_id or self.customer_id,
+                                      created_by=USER, status=status, auto_brief=auto_brief, country="nl",
+                                      top_n=10, modules=["serp"], total_keywords=len(keyword_keys),
+                                      created_at=created_at or _now(), updated_at=updated_at or _now()))
+            for order, (key, keyword_id) in enumerate(zip(keyword_keys, keyword_ids)):
+                db.add(CompetitorAnalysisKeyword(id=keyword_id, analysis_id=analysis_id, sort_order=order,
+                                                 keyword=key, keyword_key=key, status="pending",
+                                                 created_at=_now(), updated_at=_now()))
+            db.commit()
+        return analysis_id, keyword_ids
+
+    def add_customer(self):
+        customer_id = str(uuid.uuid4())
+        with self.Session() as db:
+            db.add(CustomerWebsite(id=customer_id, name="Ander", base_url="https://ander.nl/", domain="ander.nl",
+                                   created_by=USER, created_at=_now(), updated_at=_now()))
+            db.commit()
+        return customer_id
+
     def row(self):
         with self.Session() as db:
             return db.get(Row, self.customer_id)
@@ -246,6 +271,73 @@ class GetTest(_Base):
     def test_unknown_customer(self):
         self.assert_error(self.client.get(self.url(customer_id="bestaat-niet")), 404,
                           router_module.MESSAGES["customer"])
+
+
+class BriefFromRunningAnalysisTest(_Base):
+    """`brief.status == "analysis"`: er loopt een analyse met `auto_brief` voor het zoekwoord."""
+
+    def briefs(self):
+        return {o.key: o.brief for o in self.get().opportunities}
+
+    def test_running_auto_brief_analysis_gives_status_analysis(self):
+        self.add_row()
+        analysis_id, (lekt_id, goot_id) = self.add_running_analysis("dak lekt", "dakgoot", status="fetching")
+        briefs = self.briefs()
+        self.assertEqual(briefs["dak lekt"].model_dump(),
+                         {"status": "analysis", "analysis_id": analysis_id, "keyword_id": lekt_id})
+        self.assertEqual(briefs["dakgoot"].model_dump(),
+                         {"status": "analysis", "analysis_id": analysis_id, "keyword_id": goot_id})
+        self.assertIsNone(briefs["zinkwerk"])
+
+    def test_every_active_status_counts(self):
+        self.add_row()
+        for status in ("pending", "serp", "fetching", "analyzing"):
+            with self.subTest(status=status):
+                self.add_running_analysis("dak lekt", status=status)
+                self.assertEqual(self.briefs()["dak lekt"].status, "analysis")
+                with self.Session() as db:
+                    db.query(CompetitorAnalysisKeyword).delete()
+                    db.query(CompetitorAnalysis).delete()
+                    db.commit()
+
+    def test_running_analysis_without_auto_brief_does_not_count(self):
+        self.add_row()
+        self.add_running_analysis("dak lekt", auto_brief=False)
+        self.assertIsNone(self.briefs()["dak lekt"])
+
+    def test_finished_analysis_does_not_count(self):
+        self.add_row()
+        for status in ("completed", "failed", "canceled"):
+            self.add_running_analysis("dak lekt", status=status)
+        self.assertIsNone(self.briefs()["dak lekt"])
+
+    def test_running_analysis_goes_before_older_brief(self):
+        self.add_row()
+        self.add_brief("dak lekt", status="completed")
+        analysis_id, (keyword_id,) = self.add_running_analysis("dak lekt")
+        self.assertEqual(self.briefs()["dak lekt"].model_dump(),
+                         {"status": "analysis", "analysis_id": analysis_id, "keyword_id": keyword_id})
+
+    def test_newest_running_analysis_wins(self):
+        self.add_row()
+        self.add_running_analysis("dak lekt", created_at=_now() - timedelta(minutes=5))
+        newest, (keyword_id,) = self.add_running_analysis("dak lekt")
+        self.assertEqual((self.briefs()["dak lekt"].analysis_id, self.briefs()["dak lekt"].keyword_id),
+                         (newest, keyword_id))
+
+    def test_other_customer_does_not_count(self):
+        self.add_row()
+        self.add_running_analysis("dak lekt", customer_id=self.add_customer())
+        self.assertIsNone(self.briefs()["dak lekt"])
+
+    def test_stuck_analysis_becomes_failed_and_does_not_count(self):
+        self.add_row()
+        stuck, _ = self.add_running_analysis("dak lekt", status="analyzing",
+                                             created_at=_now() - timedelta(hours=2),
+                                             updated_at=_now() - timedelta(minutes=31))
+        self.assertIsNone(self.briefs()["dak lekt"])
+        with self.Session() as db:
+            self.assertEqual(db.get(CompetitorAnalysis, stuck).status, "failed")
 
 
 class StartTest(_Base):

@@ -168,6 +168,39 @@ class GetTest(_Base):
                          ("completed", analysis_id, keyword_id))
         self.assertIsNone(self.get("onbekend").opportunity_rank)
 
+    def test_brief_status_analysis_while_auto_brief_analysis_runs(self):
+        old_analysis, old_keyword = str(uuid.uuid4()), str(uuid.uuid4())
+        analysis_id, keyword_id = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.Session() as db:
+            # Een oudere, afgeronde brief voor hetzelfde zoekwoord.
+            db.add(CompetitorAnalysis(id=old_analysis, customer_website_id=self.customer_id, created_by=USER,
+                                      status="completed", country="nl", top_n=10, modules=["serp"],
+                                      total_keywords=1, created_at=_now() - timedelta(days=3), updated_at=_now()))
+            db.add(CompetitorAnalysisKeyword(id=old_keyword, analysis_id=old_analysis, keyword="seo bureau",
+                                             keyword_key="seo bureau", status="completed", created_at=_now(),
+                                             updated_at=_now()))
+            db.add(ContentBrief(id=str(uuid.uuid4()), keyword_id=old_keyword, analysis_id=old_analysis,
+                                customer_website_id=self.customer_id, status="completed", created_by=USER,
+                                created_at=_now(), updated_at=_now()))
+            # De lopende analyse met auto_brief ("Content brief maken").
+            db.add(CompetitorAnalysis(id=analysis_id, customer_website_id=self.customer_id, created_by=USER,
+                                      status="serp", auto_brief=True, country="nl", top_n=10, modules=["serp"],
+                                      total_keywords=1, created_at=_now(), updated_at=_now()))
+            db.add(CompetitorAnalysisKeyword(id=keyword_id, analysis_id=analysis_id, keyword="SEO bureau",
+                                             keyword_key="seo bureau", status="pending", created_at=_now(),
+                                             updated_at=_now()))
+            db.commit()
+        body = self.get("SEO  Bureau")
+        self.assertEqual(body.brief.model_dump(),
+                         {"status": "analysis", "analysis_id": analysis_id, "keyword_id": keyword_id})
+        self.assertIsNone(self.get("dakkapel").brief)
+
+        with self.Session() as db:  # analyse klaar: weer de bestaande brief
+            db.get(CompetitorAnalysis, analysis_id).status = "completed"
+            db.commit()
+        self.assertEqual(self.get("seo bureau").brief.model_dump(),
+                         {"status": "completed", "analysis_id": old_analysis, "keyword_id": old_keyword})
+
 
 class StartTest(_Base):
     def test_start_creates_pending_row_and_enqueues(self):

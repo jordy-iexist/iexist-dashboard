@@ -3,9 +3,11 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-SignalKind = Literal["daling", "storing", "werk", "rapport"]
+SignalKind = Literal["daling", "storing", "werk", "rapport", "update"]
 SignalSeverity = Literal["hoog", "middel", "laag"]
-LinkType = Literal["customer_home", "monthly_report", "customer_profile", "seo_geo", "work_board", "none"]
+LinkType = Literal[
+    "customer_home", "monthly_report", "customer_profile", "seo_geo", "work_board", "google_updates", "none"
+]
 RankState = Literal["ok", "not_configured", "not_tracked", "error", "missing"]
 
 

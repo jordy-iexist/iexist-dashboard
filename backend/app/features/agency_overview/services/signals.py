@@ -10,9 +10,13 @@ eerste in de zin met "(en N andere)" erachter.
 | storing | hoog  | scan mislukt, sitemap-monitor faalt, posities of Search Console      | seo_geo, customer_profile of customer_home |
 | werk    | middel| kaart > 7 dagen in Review, of ernst hoog > 14 dagen in Te doen       | work_board      |
 | rapport | middel| dag 1–7: geen voltooid rapport van vorige maand; of dat is mislukt   | monthly_report  |
+| update  | middel| Google-update loopt, of is ≤ 7 dagen geleden aangekondigd/afgerond   | google_updates  |
 
 Werkt de Search Console- of ProRankTracker-koppeling van het hele bureau niet, dan is er één
 signaal zonder klant (`customer_id = None`, link `none`) in plaats van een signaal per klant.
+
+Het signaal "update" (hooguit één, zonder klant; welke update kiest
+`google_updates/services/current.py`) staat altijd bovenaan: de kaart toont maar 8 regels.
 """
 from __future__ import annotations
 
@@ -24,7 +28,8 @@ KIND_DROP = "daling"
 KIND_FAILURE = "storing"
 KIND_WORK = "werk"
 KIND_REPORT = "rapport"
-KINDS: tuple[str, ...] = (KIND_DROP, KIND_FAILURE, KIND_WORK, KIND_REPORT)
+KIND_UPDATE = "update"
+KINDS: tuple[str, ...] = (KIND_DROP, KIND_FAILURE, KIND_WORK, KIND_REPORT, KIND_UPDATE)
 
 SEVERITY_HIGH = "hoog"
 SEVERITY_MEDIUM = "middel"
@@ -36,6 +41,7 @@ KIND_SEVERITY: dict[str, str] = {
     KIND_FAILURE: SEVERITY_HIGH,
     KIND_WORK: SEVERITY_MEDIUM,
     KIND_REPORT: SEVERITY_MEDIUM,
+    KIND_UPDATE: SEVERITY_MEDIUM,
 }
 
 LINK_CUSTOMER_HOME = "customer_home"
@@ -43,6 +49,7 @@ LINK_MONTHLY_REPORT = "monthly_report"
 LINK_CUSTOMER_PROFILE = "customer_profile"
 LINK_SEO_GEO = "seo_geo"
 LINK_WORK_BOARD = "work_board"
+LINK_GOOGLE_UPDATES = "google_updates"
 LINK_NONE = "none"
 
 # Sleutel van een bureaubreed signaal in het id ("storing:bureau:search_console").
@@ -133,6 +140,22 @@ def with_more(first: str, others: int) -> str:
 def short_date(day: date) -> str:
     """"18 nov"."""
     return f"{day.day} {MONTH_SHORT[day.month - 1]}"
+
+
+def long_date(day: date) -> str:
+    """"2 december"."""
+    return f"{day.day} {MONTH_NAMES[day.month - 1]}"
+
+
+def google_update_text(state: str, title: str, day: date | None) -> str | None:
+    """De zin bij een lopende, aangekondigde of afgeronde Google-update; None bij een andere toestand."""
+    if state == "rolling":
+        return f"{title} wordt uitgerold sinds {long_date(day)}" if day else f"{title} wordt uitgerold"
+    if state == "announced":
+        return f"{title} is aangekondigd; de uitrol is nog niet gestart"
+    if state == "done":
+        return f"{title} is afgerond op {long_date(day)}" if day else f"{title} is afgerond"
+    return None
 
 
 def month_name(month: str) -> str:
@@ -241,6 +264,23 @@ def bureau_signal(bureau_key: str, text: str) -> Signal:
     )
 
 
+def google_update_signal(update_id: str, state: str, title: str, day: date | None) -> Signal | None:
+    """Google-update (bureaubreed, geen klant): link naar het scherm Google-updates. Het id bevat
+    het id van de update ("update:bureau:<id>"), zodat een volgende update een nieuw signaal is."""
+    text = google_update_text(state, title, day)
+    if text is None:
+        return None
+    return Signal(
+        kind=KIND_UPDATE,
+        severity=KIND_SEVERITY[KIND_UPDATE],
+        customer_id=None,
+        customer_name=None,
+        text=text,
+        link_type=LINK_GOOGLE_UPDATES,
+        bureau_key=update_id,
+    )
+
+
 # --- volgorde ---------------------------------------------------------------------------
 
 _SEVERITY_ORDER = {severity: index for index, severity in enumerate(SEVERITIES)}
@@ -248,10 +288,12 @@ _KIND_ORDER = {kind: index for index, kind in enumerate(KINDS)}
 
 
 def sort_key(signal: Signal) -> tuple[Any, ...]:
-    """Ernst (hoog eerst), dan soort (daling, storing, werk, rapport), dan klantnaam.
+    """Een Google-update altijd bovenaan; verder ernst (hoog eerst), dan soort (daling, storing,
+    werk, rapport), dan klantnaam.
 
     Een bureaubreed signaal (zonder klantnaam) staat binnen zijn soort vooraan."""
     return (
+        signal.kind != KIND_UPDATE,
         _SEVERITY_ORDER.get(signal.severity, len(SEVERITIES)),
         _KIND_ORDER.get(signal.kind, len(KINDS)),
         signal.customer_name is not None,
@@ -271,6 +313,7 @@ __all__ = [
     "bureau_signal",
     "drop_signal",
     "failure_signal",
+    "google_update_signal",
     "report_signal",
     "sort_signals",
     "work_signal",

@@ -2,60 +2,42 @@
 
 import { useState } from "react"
 import ReactMarkdown from "react-markdown"
-import { Loader2, MessageSquare, RefreshCw } from "lucide-react"
+import { ChevronDown, ChevronsDownUp, ChevronsUpDown, Loader2, MessageSquare, RefreshCw } from "lucide-react"
 
 import { CardMessage, formatInt } from "@/components/klanten/analyses/result-parts"
 import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
-import { modelLabel, type Concept, type ConceptSection, type HeadingLevel } from "@/lib/content-brief"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import {
+  briefSections,
+  modelLabel,
+  sectionWords,
+  type Brief,
+  type BriefSection,
+  type BriefSectionPart,
+  type Concept,
+  type HeadingLevel,
+} from "@/lib/content-brief"
 import { cn } from "@/lib/utils"
 
-/** Zoveel secties staan standaard open (ongeveer wat het ontwerp laat zien). */
-const VISIBLE_SECTIONS = 3
-
-/**
- * Koppen in het scherm: één niveau onder de kaarttitel (h2), zodat de pagina-h1 de enige h1 is.
- * De kopie naar het klembord gebruikt wel de echte niveaus (`ConceptCopyText`).
- */
-const SCREEN_HEADINGS: Record<HeadingLevel, { tag: "h3" | "h4" | "h5"; className: string }> = {
-  h1: { tag: "h3", className: "text-[28px] leading-tight font-bold tracking-tight" },
-  h2: { tag: "h4", className: "text-xl leading-snug font-semibold" },
-  h3: { tag: "h5", className: "text-base leading-snug font-semibold" },
+const HEADING_LABELS: Record<HeadingLevel, string> = {
+  h1: "H1",
+  h2: "H2",
+  h3: "H3",
 }
 
+// De lopende tekst is kleiner dan de titel van de rij (16px). Koppen die toch in de tekst staan
+// (oude briefs) krijgen dezelfde maat als de tekst, zodat ze nooit groter zijn dan de rijtitel.
 const BODY_CLASS =
-  "prose max-w-none text-[15px] leading-6 [overflow-wrap:anywhere] dark:prose-invert prose-p:my-3 prose-li:my-1"
+  "prose prose-sm max-w-none text-sm leading-6 [overflow-wrap:anywhere] dark:prose-invert prose-headings:mt-4 prose-headings:mb-1 prose-headings:text-sm prose-headings:font-semibold prose-p:my-2.5 prose-li:my-1"
 
-function SectionView({ section }: { section: ConceptSection }) {
-  const heading = SCREEN_HEADINGS[section.level] ?? SCREEN_HEADINGS.h2
-  const Heading = heading.tag
-  const body = section.body.trim()
-  const note = section.review_note?.trim()
+function wordsLabel(words: number) {
+  return `± ${formatInt(words)} woorden`
+}
 
-  return (
-    <div className="space-y-3">
-      <Heading className={cn("break-words", heading.className)}>{section.heading}</Heading>
-      {note ? (
-        <div className="space-y-2 rounded-lg bg-amber-50 px-4 py-3 dark:bg-amber-900/20">
-          {body && (
-            <div className={BODY_CLASS}>
-              <ReactMarkdown>{body}</ReactMarkdown>
-            </div>
-          )}
-          <p className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
-            <MessageSquare className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>Review: {note}</span>
-          </p>
-        </div>
-      ) : (
-        body && (
-          <div className={BODY_CLASS}>
-            <ReactMarkdown>{body}</ReactMarkdown>
-          </div>
-        )
-      )}
-    </div>
-  )
+/** Heeft de rij (of een van zijn H3's) een controlepunt voor de reviewer? */
+function needsReview(row: BriefSection) {
+  return [row, ...row.children].some((part) => Boolean(part.section?.review_note?.trim()))
 }
 
 /** De volledige tekst met echte kopniveaus en zonder review-meldingen, om te kopiëren. */
@@ -86,23 +68,153 @@ export function conceptMarkdown(concept: Concept) {
     .join("\n\n")
 }
 
+/**
+ * De inhoud van één kop: de geschreven tekst en het controlepunt eronder. De punten uit de brief
+ * staan alleen als grijze regel onder de titel van een ingeklapte rij, niet bij de tekst.
+ * `waitingForText` = de tekst wordt nog geschreven (geen melding per kop nodig).
+ */
+function PartBody({ part, stale, waitingForText }: { part: BriefSectionPart; stale: boolean; waitingForText: boolean }) {
+  const body = part.section?.body.trim()
+  const note = part.section?.review_note?.trim()
+  return (
+    <div className="space-y-3">
+      {body ? (
+        <div className={cn(BODY_CLASS, "transition-opacity", stale && "opacity-60")}>
+          <ReactMarkdown>{body}</ReactMarkdown>
+        </div>
+      ) : (
+        !waitingForText && (
+          <p className="text-[13px] text-muted-foreground">
+            {part.section ? "Bij deze kop staat geen tekst." : "Er is (nog) geen tekst bij deze kop."}
+          </p>
+        )
+      )}
+      {note && (
+        <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+          <MessageSquare className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">Review: {note}</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
+function SectionRow({
+  row,
+  open,
+  onOpenChange,
+  stale,
+  waitingForText,
+}: {
+  row: BriefSection
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  stale: boolean
+  waitingForText: boolean
+}) {
+  const words = sectionWords(row)
+  const review = needsReview(row)
+
+  return (
+    <li>
+      <Collapsible open={open} onOpenChange={onOpenChange} className="group/section">
+        <h3>
+          <CollapsibleTrigger className="flex w-full items-start gap-3 px-6 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
+            <span className="mt-0.5 w-6 shrink-0 text-[11px] leading-5 font-medium text-muted-foreground">
+              {HEADING_LABELS[row.level]}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-base leading-6 font-semibold break-words">{row.heading}</span>
+              {row.points.length > 0 && (
+                <span
+                  className="block truncate text-[13px] font-normal text-muted-foreground group-data-[state=open]/section:hidden"
+                  title={row.points.join(" · ")}
+                >
+                  {row.points.join(" · ")}
+                </span>
+              )}
+            </span>
+            <span className="flex shrink-0 items-center gap-2 pt-0.5">
+              {words !== null && (
+                <span className="hidden text-xs font-normal whitespace-nowrap text-muted-foreground tabular-nums sm:inline">
+                  {wordsLabel(words)}
+                </span>
+              )}
+              {review && <Pill tone="amber">controleren</Pill>}
+              <ChevronDown
+                className="size-4 text-muted-foreground transition-transform group-data-[state=open]/section:rotate-180"
+                aria-hidden="true"
+              />
+            </span>
+          </CollapsibleTrigger>
+        </h3>
+        <CollapsibleContent>
+          <div className="space-y-5 px-6 pb-6 sm:pl-15">
+            {words !== null && <p className="text-xs text-muted-foreground sm:hidden">{wordsLabel(words)}</p>}
+            <PartBody part={row} stale={stale} waitingForText={waitingForText} />
+            {row.children.map((child, index) => (
+              <div key={index} className="space-y-3 border-l-2 pl-4">
+                <h4 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-[11px] font-medium text-muted-foreground">{HEADING_LABELS[child.level]}</span>
+                  <span className="min-w-0 flex-1 text-sm leading-snug font-semibold break-words">{child.heading}</span>
+                  {child.words !== null && (
+                    <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                      {wordsLabel(child.words)}
+                    </span>
+                  )}
+                </h4>
+                <PartBody part={child} stale={stale} waitingForText={waitingForText} />
+              </div>
+            ))}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </li>
+  )
+}
+
+/** Melding boven de lijst tijdens een lopende run. */
+function RunningNotice({ children }: { children: React.ReactNode }) {
+  return (
+    <p
+      role="status"
+      className="flex items-start gap-2 rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground"
+    >
+      <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" aria-hidden="true" />
+      <span>{children}</span>
+    </p>
+  )
+}
+
 export type ConceptCardProps = {
+  /** De brief (voor de structuur, punten en richtlengtes); null zolang die er niet is. */
+  brief: Brief | null
   concept: Concept | null
   model: string | null
   /** Er loopt een run (brief of concept). */
   running: boolean
-  /** Tekst bij een lopende run zonder concept, bijv. "Concepttekst wordt geschreven…". */
+  /** Tekst bij een lopende run zonder concept (boven de lijst, of in plaats ervan zonder brief). */
   runningLabel: string
   /** De run is mislukt; de melding staat bovenaan de pagina. */
   failed: boolean
   errorMessage: string | null
-  /** De knop "Opnieuw genereren" is net ingedrukt en de aanvraag loopt. */
+  /** De knop "Tekst opnieuw schrijven" is net ingedrukt en de aanvraag loopt. */
   regenerating: boolean
   onRegenerate: () => void
 }
 
-/** De rechterkaart: concepttekst met controles (Figma 04, node 1:182). */
+/**
+ * Kaart "Structuur & tekst": per H1/H2 één inklapbare rij met de richtlengte en de geschreven
+ * tekst; de H3's staan in de rij van hun H2. De punten uit de brief staan als grijze regel onder
+ * de titel van een ingeklapte rij. Controlepunten staan
+ * als klein amber blokje onder de tekst waar ze bij horen.
+ *
+ * Tijdens een run blijven de vorige tekst en de rijen staan; tekst die niet bij een kop uit de
+ * (nieuwe) brief past, wordt dan tijdelijk niet getoond. Zonder run verdwijnt er geen tekst: losse
+ * secties krijgen een eigen rij (zie `briefSections`).
+ */
 export function ConceptCard({
+  brief,
   concept,
   model,
   running,
@@ -112,20 +224,45 @@ export function ConceptCard({
   regenerating,
   onRegenerate,
 }: ConceptCardProps) {
-  const [expanded, setExpanded] = useState(false)
-  const sections = concept?.sections ?? []
-  const hiddenCount = Math.max(0, sections.length - VISIBLE_SECTIONS)
-  const shown = expanded ? sections : sections.slice(0, VISIBLE_SECTIONS)
+  const rows = briefSections(brief, concept, { keepUnmatched: !running })
+  // Standaard staat de eerste rij open.
+  const [openRows, setOpenRows] = useState<ReadonlySet<number>>(() => new Set([0]))
   // Tijdens een nieuwe run blijft de vorige tekst staan tot de nieuwe er is.
   const stale = running && concept !== null
+  const waitingForText = running && concept === null
+
+  const allOpen = rows.length > 0 && rows.every((_, index) => openRows.has(index))
+  const shownSections = rows.reduce(
+    (count, row) => count + [row, ...row.children].filter((part) => part.section !== null).length,
+    0
+  )
+  const hiddenSections = concept ? Math.max(0, concept.sections.length - shownSections) : 0
+
+  function setRowOpen(index: number, open: boolean) {
+    setOpenRows((current) => {
+      const next = new Set(current)
+      if (open) next.add(index)
+      else next.delete(index)
+      return next
+    })
+  }
+
+  function toggleAll() {
+    setOpenRows(allOpen ? new Set() : new Set(rows.map((_, index) => index)))
+  }
 
   return (
-    <section aria-labelledby="concept-title" className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card">
-      <h2 id="concept-title" className="sr-only">
-        Concepttekst
-      </h2>
+    <section aria-labelledby="structure-title" className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card">
+      <div className="space-y-1 px-6 pt-5 pb-4">
+        <h2 id="structure-title" className="text-base font-semibold">
+          Structuur & tekst
+        </h2>
+        <p className="text-[13px] text-muted-foreground">
+          Per sectie de richtlengte en de geschreven tekst. Klik op een sectie om die open of dicht te klappen.
+        </p>
+      </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b bg-muted/50 px-6 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y bg-muted/50 px-6 py-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           <Pill tone="blue">{concept ? `AI-concept v${concept.version}` : "AI-concept"}</Pill>
           <span className="text-[13px] text-muted-foreground">
@@ -133,15 +270,23 @@ export function ConceptCard({
             {concept && ` · ${formatInt(concept.word_count)} woorden`}
           </span>
         </div>
-        {concept && (
-          // Een uitgeschakelde knop krijgt geen muisgebeurtenissen; de uitleg staat op de omhulling.
-          <span title={running ? "Er wordt al een tekst geschreven; wacht tot die klaar is." : undefined}>
-            <Button size="sm" variant="outline" onClick={onRegenerate} disabled={running || regenerating}>
-              {regenerating ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-              Opnieuw genereren
+        <div className="flex flex-wrap items-center gap-2">
+          {rows.length > 1 && (
+            <Button size="sm" variant="ghost" onClick={toggleAll}>
+              {allOpen ? <ChevronsDownUp aria-hidden="true" /> : <ChevronsUpDown aria-hidden="true" />}
+              {allOpen ? "Alles inklappen" : "Alles openklappen"}
             </Button>
-          </span>
-        )}
+          )}
+          {concept && (
+            // Een uitgeschakelde knop krijgt geen muisgebeurtenissen; de uitleg staat op de omhulling.
+            <span title={running ? "Er loopt al een run; wacht tot die klaar is." : "Schrijft alleen de concepttekst opnieuw; de brief blijft staan."}>
+              <Button size="sm" variant="outline" onClick={onRegenerate} disabled={running || regenerating}>
+                {regenerating ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+                Tekst opnieuw schrijven
+              </Button>
+            </span>
+          )}
+        </div>
       </div>
 
       {concept && concept.checks.length > 0 && (
@@ -158,44 +303,43 @@ export function ConceptCard({
         </ul>
       )}
 
-      {concept ? (
-        <div className="space-y-6 px-6 pt-8 pb-6 sm:px-12">
-          {stale && (
-            <p
-              role="status"
-              className="flex items-start gap-2 rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground"
-            >
-              <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" aria-hidden="true" />
-              <span>
-                Er wordt een nieuwe versie geschreven. Hieronder staat nog versie {concept.version}.
-              </span>
-            </p>
+      {rows.length > 0 ? (
+        <>
+          {(running || !concept) && (
+            <div className="border-b px-6 py-3">
+              {waitingForText ? (
+                <RunningNotice>{runningLabel}</RunningNotice>
+              ) : stale ? (
+                <RunningNotice>
+                  Er wordt een nieuwe versie geschreven. Hieronder staat nog versie {concept?.version}.
+                  {hiddenSections > 0 &&
+                    ` ${hiddenSections} ${hiddenSections === 1 ? "sectie past" : "secties passen"} niet bij de nieuwe structuur en ${hiddenSections === 1 ? "staat" : "staan"} tot dan niet in de lijst.`}
+                </RunningNotice>
+              ) : (
+                <CardMessage
+                  state={failed ? "unavailable" : "empty"}
+                  error={errorMessage}
+                  texts={{
+                    unavailable: "De concepttekst kon niet worden geschreven.",
+                    empty: "Er is nog geen concepttekst.",
+                  }}
+                />
+              )}
+            </div>
           )}
-
-          <article
-            aria-label="Concepttekst"
-            className={cn("space-y-6 transition-opacity", stale && "opacity-60")}
-          >
-            {shown.map((section, index) => (
-              <SectionView key={index} section={section} />
+          <ul aria-label="Secties" className="divide-y">
+            {rows.map((row, index) => (
+              <SectionRow
+                key={index}
+                row={row}
+                open={openRows.has(index)}
+                onOpenChange={(open) => setRowOpen(index, open)}
+                stale={stale}
+                waitingForText={waitingForText}
+              />
             ))}
-          </article>
-
-          {hiddenCount > 0 && (
-            <p className="text-center text-sm">
-              <button
-                type="button"
-                onClick={() => setExpanded((value) => !value)}
-                aria-expanded={expanded}
-                className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
-              >
-                {expanded
-                  ? "Toon minder"
-                  : `… nog ${hiddenCount} ${hiddenCount === 1 ? "sectie" : "secties"} · Toon volledige tekst`}
-              </button>
-            </p>
-          )}
-        </div>
+          </ul>
+        </>
       ) : (
         <div className="px-6 py-5">
           {running ? (
@@ -205,8 +349,8 @@ export function ConceptCard({
               state={failed ? "unavailable" : "empty"}
               error={errorMessage}
               texts={{
-                unavailable: "De concepttekst kon niet worden geschreven.",
-                empty: "Er is nog geen concepttekst.",
+                unavailable: "De brief kon niet worden opgesteld.",
+                empty: "Er is nog geen brief of concepttekst.",
               }}
             />
           )}

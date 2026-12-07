@@ -150,6 +150,10 @@ class GetBriefTest(_Base):
         self.assertEqual(body.brief.form_of_address, "je")
         self.assertEqual((body.concept.version, body.concept.word_count), (2, 1150))
         self.assertEqual(body.concept.checks[0].key, "review")
+        # Een brief van vóór punten/richtlengte/covers laadt gewoon.
+        self.assertNotIn("points", BRIEF["outline"][0])
+        item = response.json()["brief"]["outline"][0]
+        self.assertEqual((item["points"], item["words"], item["covers"]), ([], None, []))
 
     def test_pending_brief_has_empty_parts(self):
         self.add_brief(status="pending", brief=None, concept=None)
@@ -284,6 +288,54 @@ class RegenerateConceptTest(_Base):
         self.assertEqual(row.concept["version"], 2)
 
 
+class RegenerateBriefTest(_Base):
+    def test_rebuild_keeps_old_brief_and_concept_until_new_ones(self):
+        brief_id = self.add_brief(status="completed")
+        response = self.client.post(self.url("/regenerate"))
+        self.assertEqual(response.status_code, 200, response.text)
+        body = ContentBriefSchema.model_validate(response.json())
+        self.assertEqual((body.status, body.error_message), ("pending", None))
+        self.assertEqual((body.brief.title, body.concept.version), ("SEO bureau | Klant", 2))
+        self.delay.assert_called_once_with(brief_id, concept_only=False, rebuild=True)
+
+    def test_rebuild_after_failure(self):
+        brief_id = self.add_brief(status="failed")
+        self.assertEqual(self.client.post(self.url("/regenerate")).status_code, 200)
+        self.delay.assert_called_once_with(brief_id, concept_only=False, rebuild=True)
+
+    def test_409_without_row_while_running_or_without_brief(self):
+        response = self.client.post(self.url("/regenerate"))
+        self.assertEqual((response.status_code, response.json()["detail"]), (409, router_module.MESSAGES["no_brief"]))
+        self.add_brief(status="brief")
+        response = self.client.post(self.url("/regenerate"))
+        self.assertEqual((response.status_code, response.json()["detail"]), (409, router_module.MESSAGES["running"]))
+        with self.Session() as db:
+            db.query(ContentBrief).update({"status": "failed", "brief": None})
+            db.commit()
+        response = self.client.post(self.url("/regenerate"))
+        self.assertEqual((response.status_code, response.json()["detail"]), (409, router_module.MESSAGES["no_brief"]))
+        self.delay.assert_not_called()
+
+    def test_503_without_claude(self):
+        self.add_brief(status="completed")
+        self.configured.return_value = False
+        response = self.client.post(self.url("/regenerate"))
+        self.assertEqual((response.status_code, response.json()["detail"]),
+                         (503, router_module.MESSAGES["not_configured"]))
+        self.assertEqual(self.row().status, "completed")
+        self.delay.assert_not_called()
+
+    def test_503_when_queue_unreachable_keeps_brief_and_concept(self):
+        self.add_brief(status="completed")
+        self.delay.side_effect = ConnectionError("redis weg")
+        with self.assertLogs(router_module.logger, "ERROR"):
+            response = self.client.post(self.url("/regenerate"))
+        self.assertEqual(response.status_code, 503)
+        row = self.row()
+        self.assertEqual((row.status, row.error_message), ("failed", router_module.MESSAGES["not_queued"]))
+        self.assertEqual((row.brief["title"], row.concept["version"]), ("SEO bureau | Klant", 2))
+
+
 class BriefListTest(_Base):
     def url_list(self, customer_id=None, **params):
         return f"/api/competitor-analyses/customers/{customer_id or self.customer_id}/briefs"
@@ -291,7 +343,7 @@ class BriefListTest(_Base):
     def test_empty_list_and_unknown_customer(self):
         response = self.client.get(self.url_list())
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"items": []})
+        self.assertEqual(response.json(), {"items": [], "upcoming": []})
         response = self.client.get(self.url_list("onbekend"))
         self.assertEqual((response.status_code, response.json()["detail"]), (404, "Klant niet gevonden."))
 
@@ -324,6 +376,73 @@ class BriefListTest(_Base):
         self.assertEqual([i["id"] for i in limited], [stale])
         self.assertEqual(self.client.get(self.url_list(), params={"limit": 0}).status_code, 422)
         self.assertEqual(self.client.get(self.url_list(), params={"limit": 201}).status_code, 422)
+
+
+class UpcomingBriefsTest(_Base):
+    """`upcoming`: zoekwoorden van een lopende analyse met `auto_brief` zonder brief-rij."""
+
+    def add_running(self, *keywords, status="serp", auto_brief=True, customer_id=None, created_at=None,
+                    updated_at=None):
+        analysis_id = str(uuid.uuid4())
+        keyword_ids = [str(uuid.uuid4()) for _ in keywords]
+        with self.Session() as db:
+            db.add(CompetitorAnalysis(
+                id=analysis_id, customer_website_id=customer_id or self.customer_id, created_by=USER,
+                status=status, auto_brief=auto_brief, country="nl", top_n=10, modules=["serp"],
+                total_keywords=len(keywords), created_at=created_at or _now(), updated_at=updated_at or _now(),
+            ))
+            # Omgekeerd toegevoegd: de volgorde moet uit `sort_order` komen.
+            for order, keyword, keyword_id in reversed(list(zip(range(len(keywords)), keywords, keyword_ids))):
+                db.add(CompetitorAnalysisKeyword(
+                    id=keyword_id, analysis_id=analysis_id, sort_order=order, keyword=keyword,
+                    keyword_key=keyword.casefold(), target_url=f"https://klant.nl/{order}/" if order else None,
+                    status="pending", created_at=_now(), updated_at=_now(),
+                ))
+            db.commit()
+        return analysis_id, keyword_ids
+
+    def upcoming(self):
+        response = self.client.get(f"/api/competitor-analyses/customers/{self.customer_id}/briefs")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["upcoming"]
+
+    def test_empty_when_nothing_runs(self):
+        self.add_brief()  # een gewone brief van een afgeronde analyse
+        self.add_running("geen auto brief", auto_brief=False)
+        for status in ("completed", "failed", "canceled"):
+            self.add_running(f"klaar {status}", status=status)
+        self.add_running("andere klant", customer_id=self.add_customer("ander.nl"))
+        self.assertEqual(self.upcoming(), [])
+
+    def test_fields_and_order(self):
+        older_created = (_now() - timedelta(minutes=10)).replace(microsecond=0)
+        older, (older_kw,) = self.add_running("Dakgoot", status="pending", created_at=older_created)
+        newer, (first, second) = self.add_running("SEO Bureau", "seo specialist", status="analyzing")
+        upcoming = self.upcoming()
+        self.assertEqual([(u["analysis_id"], u["keyword_id"]) for u in upcoming],
+                         [(newer, first), (newer, second), (older, older_kw)])
+        self.assertEqual(set(upcoming[0]), {"analysis_id", "keyword_id", "keyword", "target_url", "status",
+                                            "created_at"})
+        self.assertEqual((upcoming[0]["keyword"], upcoming[0]["target_url"], upcoming[0]["status"]),
+                         ("SEO Bureau", None, "analyzing"))
+        self.assertEqual((upcoming[1]["keyword"], upcoming[1]["target_url"]),
+                         ("seo specialist", "https://klant.nl/1/"))
+        self.assertEqual(upcoming[2]["status"], "pending")
+        self.assertEqual(datetime.fromisoformat(upcoming[2]["created_at"]).replace(tzinfo=timezone.utc),
+                         older_created)
+
+    def test_keyword_with_brief_row_is_not_upcoming(self):
+        analysis_id, (with_brief, without_brief) = self.add_running("seo bureau", "seo specialist")
+        self.add_brief(status="pending", brief=None, concept=None, keyword_id=with_brief, analysis_id=analysis_id)
+        self.assertEqual([u["keyword_id"] for u in self.upcoming()], [without_brief])
+
+    def test_stuck_analysis_becomes_failed_and_is_not_upcoming(self):
+        stuck, _ = self.add_running("seo bureau", status="pending", created_at=_now() - timedelta(minutes=70))
+        self.assertEqual(self.upcoming(), [])
+        with self.Session() as db:
+            row = db.get(CompetitorAnalysis, stuck)
+            self.assertEqual(row.status, "failed")
+            self.assertTrue(row.error_message)
 
 
 class AnalysisDetailBriefStatusTest(_Base):

@@ -335,6 +335,55 @@ class Settings(BaseSettings):
         validation_alias="AGENCY_RANKINGS_ENABLED",
     )
 
+    # Google-updates: dagelijks ophalen van de statusfeed van Google Search, samenvatten en klikken
+    # meten (Celery beat, 06:30 Europe/Amsterdam). Globale noodrem; de knoppen "Nu ophalen" en
+    # "Klikken meten" werken ook als deze uit staat.
+    google_updates_enabled: bool = Field(
+        default=True,
+        validation_alias="GOOGLE_UPDATES_ENABLED",
+    )
+    # Timeout voor het ophalen van de feed (incidents.json).
+    google_updates_timeout_seconds: float = Field(
+        default=20.0,
+        validation_alias="GOOGLE_UPDATES_TIMEOUT_SECONDS",
+    )
+
+    # Concurrentmonitoring: wekelijkse ronde (Celery beat) die de klanten met frequentie
+    # "weekly" (elke maandag) of "monthly" (eerste maandag van de maand) controleert. Globale
+    # noodrem; de knop "Nu controleren" werkt ook als deze uit staat.
+    competitor_monitor_enabled: bool = Field(
+        default=True,
+        validation_alias="COMPETITOR_MONITOR_ENABLED",
+    )
+    # Dag van de week zoals celery `crontab(day_of_week=...)`: 0 = zondag, 1 = maandag.
+    competitor_monitor_weekday: int = Field(
+        default=1,
+        ge=0,
+        le=6,
+        validation_alias="COMPETITOR_MONITOR_WEEKDAY",
+    )
+    # Uur (Europe/Amsterdam) waarop de ronde start.
+    competitor_monitor_hour: int = Field(
+        default=6,
+        ge=0,
+        le=23,
+        validation_alias="COMPETITOR_MONITOR_HOUR",
+    )
+    # Hooguit zoveel gevolgde zoekwoorden per klant.
+    competitor_monitor_max_keywords: int = Field(
+        default=50,
+        ge=1,
+        le=100,
+        validation_alias="COMPETITOR_MONITOR_MAX_KEYWORDS",
+    )
+    # Een pagina telt als inhoudelijk gewijzigd vanaf dit percentage tekstverschil.
+    competitor_monitor_min_change_pct: float = Field(
+        default=5.0,
+        ge=0,
+        le=100,
+        validation_alias="COMPETITOR_MONITOR_MIN_CHANGE_PCT",
+    )
+
     # Monday.com: actiepunten en checklistpunten uit de livegang doorzetten.
     monday_api_token: str = Field(default="", validation_alias="MONDAY_API_TOKEN")
     monday_api_version: str = Field(
@@ -351,6 +400,15 @@ class Settings(BaseSettings):
     # Optioneel: basis-URL van het dashboard, voor een link terug in Monday.
     dashboard_public_url: str = Field(
         default="", validation_alias="DASHBOARD_PUBLIC_URL"
+    )
+
+    # DataForSEO SERP API (Concurrentmonitoring: de top 10 per zoekwoord). Basic auth. Let op:
+    # de login is de API-login van DataForSEO (een code uit het dashboard), niet het e-mailadres
+    # van het account.
+    dataforseo_login: str = Field(default="", validation_alias="DATAFORSEO_LOGIN")
+    dataforseo_password: str = Field(default="", validation_alias="DATAFORSEO_PASSWORD")
+    dataforseo_request_timeout_seconds: float = Field(
+        default=30.0, validation_alias="DATAFORSEO_REQUEST_TIMEOUT_SECONDS"
     )
 
     # Ahrefs API v3 (livegang): verkeer, backlinks en zoekwoorden per URL.
@@ -473,6 +531,14 @@ class Settings(BaseSettings):
     # Model van het promptvoorstel op het scherm AI-zichtbaarheid (één aanroep per klik).
     anthropic_ai_visibility_model: str = Field(
         default="claude-sonnet-5-5", validation_alias="ANTHROPIC_AI_VISIBILITY_MODEL"
+    )
+    # Model van de samenvatting op het scherm Google-updates (één aanroep per gewijzigde update).
+    google_updates_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="GOOGLE_UPDATES_MODEL"
+    )
+    # Model van het advies bij een wijziging op het scherm Monitoring (één aanroep per wijziging).
+    competitor_monitor_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="COMPETITOR_MONITOR_MODEL"
     )
     # Grens per aanroep (de aanroepen streamen niet: dit is de hele generatietijd).
     anthropic_timeout_seconds: float = Field(

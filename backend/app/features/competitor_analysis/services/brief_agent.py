@@ -5,9 +5,14 @@ standaard Sonnet 5.5), los van de analyse-aanroepen. Twee Claude-aanroepen via
 `parse_structured`, geen tools en geen agent-lus: alle invoer geven wij mee.
 
 1. `write_brief(inp)` → `BriefOut` → `Brief` (doel, title, meta, koppenstructuur,
-   richtlengte, interne links, schema).
+   richtlengte, interne links, schema). Het model kiest en bundelt: één h1, 5 tot 9 h2's,
+   losse vragen samen onder "Veelgestelde vragen". Per kop: punten (wat erin moet), een
+   richtlengte en de id's van de onderwerpen en vragen die de sectie behandelt (`covers`). De
+   richtlengte van de pagina is de som van de richtlengtes per kop.
 2. `write_concept(inp, brief)` → `ConceptOut` → `Concept` (secties in markdown met
-   review-meldingen, plus de controles). Zo kan "concept opnieuw" de brief laten staan.
+   review-meldingen, plus de controles). Zo kan "concept opnieuw" de brief laten staan. Heeft
+   de brief `covers`, dan krijgt het concept alleen die onderwerpen en vragen en tellen de
+   controles daartegen; een oude brief zonder `covers` werkt met de volledige lijsten.
 
 Zelfde patroon als `insights.py`: pure promptbouw (`build_brief_prompt`,
 `build_concept_prompt`), `parse_structured`, pure naverwerking (`postprocess_brief`,
@@ -16,7 +21,8 @@ Zelfde patroon als `insights.py`: pure promptbouw (`build_brief_prompt`,
 
 Korte id's in de prompts: onderwerpen `T1…`, "Mensen vragen ook" `V1…`, kandidaten voor
 interne links `L1…` (paden uit de sitemap van de klant), concurrenten `P1…` (zoals in het
-feitenblok van `comparison.metrics_table`).
+feitenblok van `comparison.metrics_table`). Een onderwerp-vraag die ook in "Mensen vragen ook"
+staat, krijgt alleen een V-id. Brief- en concept-prompt bouwen dezelfde id's uit dezelfde invoer.
 
 Invoer: een `BriefInput` met de gegevens uit de database (de taak `worker/brief.py` vult hem).
 De paginateksten van concurrenten worden niet bewaard; de agent werkt met koppen, cijfers en
@@ -32,8 +38,8 @@ Fouten: een `AnthropicServiceError` gaat door naar de aanroeper, behalve code
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Literal, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import AbstractSet, Any, Iterable, Literal, Mapping, Sequence
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
@@ -86,6 +92,10 @@ MAX_TITLE_CHARS = 100
 MAX_META_CHARS = 300
 MAX_OUTLINE_ITEMS = 40
 MAX_OUTLINE_CHARS = 200
+# Per kop: punten (wat erin moet) en richtlengte.
+MAX_OUTLINE_POINTS = 4
+MAX_POINT_CHARS = 200
+MAX_SECTION_WORDS = 3000
 MAX_INTERNAL_LINKS = 8
 MAX_SCHEMA_TYPES = 6
 MIN_WORD_COUNT = 300
@@ -103,6 +113,8 @@ _SCHEMA_TYPE_RE = re.compile(r"[A-Za-z][A-Za-z0-9]{1,49}")
 _WORD_RE = re.compile(r"\w+(?:[-'’]\w+)*")
 _LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")
 _HYPHENS_RE = re.compile(r"[-‐‑‒–—]")
+# Markdown-kop: hooguit 3 spaties, 1 tot 6 hekjes, witruimte, tekst, eventueel sluitende hekjes.
+_MD_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?\S)(?:[ \t]+#+)?[ \t]*$")
 
 OwnState = Literal["page", "new", "unreadable"]
 State = Literal["ok", "not_configured"]
@@ -238,6 +250,20 @@ class _Ids:
 
 
 def _ids(inp: BriefInput) -> _Ids:
+    """De korte id's van onderwerpen (T…), vragen (V…) en links (L…), deterministisch.
+
+    Eerst de vragen uit "Mensen vragen ook"; een onderwerp van het type vraag met dezelfde
+    tekst (na `normalize_phrase`) valt daarna uit de onderwerpen, zodat dezelfde vraag niet als
+    V én als T in de invoer staat. De T-nummering volgt na het ontdubbelen.
+    """
+    questions: list[str] = []
+    for question in inp.paa:
+        text = _clip(question, 200)
+        if text and text.casefold() not in {q.casefold() for q in questions}:
+            questions.append(text)
+    questions = questions[:MAX_PAA_QUESTIONS]
+    paa_keys = {normalize_phrase(q) for q in questions}
+
     fallback = inp.topics is None
     if fallback:
         source = [
@@ -250,17 +276,15 @@ def _ids(inp: BriefInput) -> _Ids:
     seen: set[str] = set()
     for item in source:
         text = _clip(item.topic, 200)
-        if text and text.casefold() not in seen:
-            seen.add(text.casefold())
-            topics.append(item.model_copy(update={"topic": text}))
-    questions: list[str] = []
-    for question in inp.paa:
-        text = _clip(question, 200)
-        if text and text.casefold() not in {q.casefold() for q in questions}:
-            questions.append(text)
+        if not text or text.casefold() in seen:
+            continue
+        if item.kind == "question" and (normalize_phrase(text) or None) in paa_keys:
+            continue
+        seen.add(text.casefold())
+        topics.append(item.model_copy(update={"topic": text}))
     return _Ids(
         topics={f"T{i}": t for i, t in enumerate(topics[:MAX_TOPICS], start=1)},
-        questions={f"V{i}": q for i, q in enumerate(questions[:MAX_PAA_QUESTIONS], start=1)},
+        questions={f"V{i}": q for i, q in enumerate(questions, start=1)},
         links={f"L{i}": p for i, p in enumerate(list(dict.fromkeys(inp.link_paths))[:MAX_LINK_CANDIDATES], start=1)},
         topics_fallback=fallback,
     )
@@ -518,10 +542,12 @@ def _own_block(inp: BriefInput, state: OwnState) -> str:
     return "\n".join([f'<eigen-pagina url="{inp.target_url}">', *_page_facts(own), "</eigen-pagina>"])
 
 
-def _topic_lines(ids: _Ids, state: OwnState) -> list[str]:
+def _topic_lines(
+    ids: _Ids, state: OwnState, *, empty: str = "Geen onderwerpenlijst beschikbaar uit de analyse.",
+) -> list[str]:
     lines = ["<onderwerpen>"]
     if not ids.topics:
-        lines.append("Geen onderwerpenlijst beschikbaar uit de analyse.")
+        lines.append(empty)
     else:
         if ids.topics_fallback:
             lines.append(
@@ -568,6 +594,15 @@ def _link_lines(ids: _Ids) -> list[str]:
 class OutlineOut(BaseModel):
     level: OutlineLevel = Field(description="h1, h2 of h3.")
     text: str = Field(description="De kop zoals hij op de pagina komt.")
+    points: list[str] = Field(
+        description="2 of 3 korte punten: wat deze sectie moet uitleggen of beantwoorden. Concreet, geen herhaling van de kop."
+    )
+    words: int = Field(
+        description="Richtlengte in woorden van de tekst direct onder deze kop, zonder de h3's eronder."
+    )
+    covers: list[str] = Field(
+        description="Id's van de onderwerpen (T1, ...) en vragen (V1, ...) die deze sectie inhoudelijk behandelt; alleen id's uit de invoer."
+    )
 
 
 class BriefOut(BaseModel):
@@ -577,9 +612,9 @@ class BriefOut(BaseModel):
     title: str = Field(description="Title-tag van hooguit 60 tekens met het zoekwoord.")
     meta_description: str = Field(description="Meta description van hooguit 155 tekens.")
     outline: list[OutlineOut] = Field(
-        description="Koppenstructuur: precies één h1 als eerste, daarna h2's en waar nodig h3's."
+        description="Koppenstructuur: precies één h1 als eerste, daarna 5 tot 9 h2's en alleen waar nodig h3's."
     )
-    word_count: int = Field(description="Richtlengte van de tekst in woorden.")
+    word_count: int = Field(description="Richtlengte van de tekst in woorden: de som van de richtlengtes per kop.")
     internal_links: list[str] = Field(
         description="2 tot 6 id's (L1, L2, ...) uit <interne-links>; leeg als die lijst leeg is."
     )
@@ -604,7 +639,8 @@ slechter dan de mediaan; neem die markering nooit over.
 - <concurrent>-blokken (id's P1, P2, ...): title, meta description, H1, koppen, woordaantal, \
 FAQ en schema van de concurrenten. De paginateksten zelf heb je niet.
 - <onderwerpen> (id's T1, T2, ...): onderwerpen en vragen uit de analyse, met hoeveel \
-concurrenten ze behandelen.
+concurrenten ze behandelen. Dit is een lijst om uit te kiezen, geen lijst die je volledig \
+moet afwerken.
 - <verbeterpunten>: de verbeterpunten uit de analyse.
 - <interne-links> (id's L1, L2, ...): pagina's van de klant uit zijn sitemap.
 
@@ -618,11 +654,26 @@ concurrenten ze behandelen.
 pagina moet bereiken.
 - title: title-tag van hooguit 60 tekens met het zoekwoord, bij voorkeur vooraan.
 - meta_description: hooguit 155 tekens, met het zoekwoord en een reden om te klikken.
-- outline: de aanbevolen koppenstructuur. Precies één h1 als eerste, met het zoekwoord; \
-daarna h2's en waar nodig h3's onder een h2. Dek de onderwerpen die de meeste concurrenten \
-behandelen en de vragen uit "Mensen vragen ook". Formuleer de koppen zoals ze op de pagina komen.
-- word_count: de richtlengte in woorden. Baseer je op de mediaan in <feiten> en op wat de \
-outline nodig heeft; ga niet ver boven de mediaan zonder reden.
+- outline: de aanbevolen koppenstructuur. Formuleer de koppen zoals ze op de pagina komen.
+  - Precies één h1 als eerste, met het zoekwoord. Daarna 5 tot 9 h2's. Gebruik h3's alleen \
+als een h2 uit duidelijk aparte delen bestaat.
+  - Kies in plaats van alles te dekken. Neem de onderwerpen die de meeste concurrenten \
+behandelen en die passen bij de zoekintentie en bij de diensten van de klant. Voeg verwante \
+onderwerpen samen in één sectie. Wat maar één concurrent behandelt of niet bij de klant past, \
+mag weg. Niet elk onderwerp en niet elke vraag hoeft een eigen kop te krijgen.
+  - Vragen uit "Mensen vragen ook" en onderwerpen met het label [vraag] die geen eigen \
+hoofdonderwerp zijn, komen samen in één h2 "Veelgestelde vragen". Dat is de laatste \
+inhoudelijke sectie, met elke vraag als h3 eronder, hooguit 6 vragen. Een vraag die zelf het \
+hoofdonderwerp van een sectie is, mag wel een h2 zijn.
+  - Per kop:
+    - points: 2 of 3 korte punten: wat de sectie moet uitleggen of beantwoorden. Concreet, \
+geen herhaling van de kop.
+    - words: de richtlengte in woorden van de tekst direct onder deze kop, zonder de h3's \
+eronder (die hebben hun eigen richtlengte).
+    - covers: de id's van de onderwerpen (T...) en vragen (V...) die de sectie inhoudelijk \
+behandelt. Alleen id's uit de invoer.
+- word_count: de som van de richtlengtes (words) van alle koppen. Blijf rond de mediaan in \
+<feiten> en ga er niet ver boven zonder reden.
 - internal_links: 2 tot 6 id's uit <interne-links> die inhoudelijk aansluiten. Alleen id's \
 uit die lijst; is de lijst leeg, geef dan een lege lijst.
 - schema_types: schema.org-types die bij deze pagina passen (bijvoorbeeld Service, FAQPage, \
@@ -638,7 +689,7 @@ _BRIEF_OWN_RULES: dict[str, str] = {
     "page": (
         "\n## Bestaande pagina\nDe klant heeft al een pagina (zie <eigen-pagina>). De brief beschrijft "
         "hoe die pagina wordt herschreven en aangevuld: behoud wat goed is en vul aan wat ontbreekt "
-        "(onderwerpen met \"eigen pagina: nee\").\n"
+        "(onderwerpen met \"eigen pagina: nee\"), voor zover het bij je keuze van onderwerpen past.\n"
     ),
     "new": (
         "\n## Nieuwe pagina\nDe klant heeft voor dit zoekwoord nog geen pagina. De brief beschrijft "
@@ -661,6 +712,9 @@ class BriefPrompt:
     link_ids: dict[str, str]
     # Mediaan van het woordaantal van de meegetelde concurrenten (fallback voor de richtlengte).
     median_words: float | None
+    # Geldige korte id's van onderwerpen (T…) en vragen (V…), voor `covers` in de outline.
+    topic_ids: list[str] = field(default_factory=list)
+    question_ids: list[str] = field(default_factory=list)
 
 
 def build_brief_prompt(inp: BriefInput) -> BriefPrompt:
@@ -698,6 +752,8 @@ def build_brief_prompt(inp: BriefInput) -> BriefPrompt:
         own_state=state,
         link_ids=ids.links,
         median_words=comparison.median_row(pages).words,
+        topic_ids=list(ids.topics),
+        question_ids=list(ids.questions),
     )
 
 
@@ -717,18 +773,48 @@ def _word_target(value: int, median_words: float | None) -> int:
     return max(MIN_WORD_COUNT, min(MAX_WORD_COUNT, value))
 
 
+def _section_words(value: Any) -> int | None:
+    """Richtlengte van één sectie: geen geldig positief getal → None; begrensd."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return min(value, MAX_SECTION_WORDS)
+
+
+def _clean_ids(values: Iterable[Any], valid: set[str]) -> list[str]:
+    """Korte id's in hoofdletters, ontdubbeld, alleen geldige, in de volgorde van het model."""
+    ids = (v.strip().upper() for v in values if isinstance(v, str))
+    return [i for i in dict.fromkeys(ids) if i in valid]
+
+
 def postprocess_brief(output: BriefOut, prepared: BriefPrompt, customer: Customer) -> Brief:
     """Antwoord van aanroep 1 → `Brief` (puur).
 
     Lengtes afgekapt, `[ROOD]` weg, onbekende link-id's weg (bekende worden paden), schema-types
-    alleen als geldige typenaam, richtlengte begrensd (te laag → mediaan of standaard). Tone of
-    voice en aanspreekvorm komen uit het klantprofiel, niet van het model.
+    alleen als geldige typenaam. Per kop: punten opgeschoond (hooguit `MAX_OUTLINE_POINTS`),
+    richtlengte begrensd (ongeldig → None), alleen geldige id's in `covers`. Richtlengte van de
+    pagina = de som van de richtlengtes per kop; is die som lager dan `MIN_WORD_COUNT`, dan de
+    richtlengte van het model (te laag → mediaan of standaard); altijd begrensd. Tone of voice
+    en aanspreekvorm komen uit het klantprofiel, niet van het model.
     """
-    outline = [
-        OutlineItem(level=item.level, text=_clip(item.text, MAX_OUTLINE_CHARS))
-        for item in output.outline
-        if _clip(item.text, MAX_OUTLINE_CHARS)
-    ][:MAX_OUTLINE_ITEMS]
+    valid = set(prepared.topic_ids) | set(prepared.question_ids)
+    outline: list[OutlineItem] = []
+    for item in output.outline:
+        text = _clip(item.text, MAX_OUTLINE_CHARS)
+        if not text:
+            continue
+        outline.append(OutlineItem(
+            level=item.level,
+            text=text,
+            points=_clean_list(item.points, MAX_OUTLINE_POINTS, MAX_POINT_CHARS),
+            words=_section_words(item.words),
+            covers=_clean_ids(item.covers, valid),
+        ))
+    outline = outline[:MAX_OUTLINE_ITEMS]
+    section_total = sum(item.words or 0 for item in outline)
+    if section_total >= MIN_WORD_COUNT:
+        word_count = min(section_total, MAX_WORD_COUNT)
+    else:
+        word_count = _word_target(output.word_count, prepared.median_words)
     links = [prepared.link_ids[i.strip().upper()] for i in output.internal_links if i.strip().upper() in prepared.link_ids]
     schema = [t.strip() for t in output.schema_types if _SCHEMA_TYPE_RE.fullmatch(t.strip())]
     tone = (customer.tone_of_voice or "").strip() or None
@@ -738,7 +824,7 @@ def postprocess_brief(output: BriefOut, prepared: BriefPrompt, customer: Custome
         title=_clip(output.title, MAX_TITLE_CHARS),
         meta_description=_clip(output.meta_description, MAX_META_CHARS),
         outline=outline,
-        word_count=_word_target(output.word_count, prepared.median_words),
+        word_count=word_count,
         tone_of_voice=tone,
         form_of_address=form,
         internal_links=list(dict.fromkeys(links))[:MAX_INTERNAL_LINKS],
@@ -792,7 +878,9 @@ def write_brief(inp: BriefInput, *, client: Any = None) -> BriefResult:
 class SectionOut(BaseModel):
     level: OutlineLevel = Field(description="Niveau van de kop: h1, h2 of h3, zoals in de outline.")
     heading: str = Field(description="De kop van deze sectie.")
-    body: str = Field(description="De tekst onder de kop in markdown, zonder de kop zelf.")
+    body: str = Field(
+        description="De tekst onder de kop in markdown, zonder de kop zelf en zonder koppen (geen regels die met # beginnen)."
+    )
     covers: list[str] = Field(
         description="Id's van de onderwerpen (T1, ...) en vragen (V1, ...) die deze sectie inhoudelijk behandelt."
     )
@@ -811,12 +899,15 @@ concepttekst van één pagina van een klant, precies volgens de content brief. E
 het concept na voordat het live gaat; er wordt nooit automatisch gepubliceerd.
 
 ## Gegevens
-- <brief>: de content brief: doel, title, meta description, koppenstructuur, richtlengte, \
-interne links en schema.
+- <brief>: de content brief: doel, title, meta description, richtlengte van de pagina, \
+koppenstructuur, interne links en schema. Onder een kop staan waar bekend de punten die de \
+sectie moet behandelen, de richtlengte van de sectie en de id's van de onderwerpen en vragen \
+die de brief aan die sectie toewijst.
 - <klant>: naam, domein, SEO-doelen en aanspreekvorm{customer_extra}.
 - <eigen-pagina>: de huidige pagina van de klant, of de melding dat de pagina nieuw is.
 - <onderwerpen> (id's T1, T2, ...) en "Mensen vragen ook" (id's V1, V2, ...): wat de tekst \
-moet behandelen.
+moet behandelen. Heeft de brief onderwerpen en vragen aan secties toegewezen, dan staan hier \
+alleen die.
 - <verbeterpunten>: de verbeterpunten uit de concurrentieanalyse.
 
 {data_rule}
@@ -828,14 +919,20 @@ moet behandelen.
 - sections: één sectie per kop uit de outline van de brief, in dezelfde volgorde en met \
 hetzelfde niveau (level). De eerste sectie is de h1 met een korte inleiding.
   - heading: de kop zoals in de brief (kleine verbeteringen mogen; de h1 houdt het zoekwoord).
-  - body: de tekst onder de kop in markdown: alinea's, opsommingen en vet waar het helpt, geen \
-koppen. Interne links als markdown-link naar een pad uit de brief, bijvoorbeeld \
+  - body: de tekst onder de kop in markdown: alinea's, opsommingen en vet waar het helpt. \
+Behandel de punten die de brief bij deze kop noemt en de onderwerpen en vragen die de brief \
+aan deze kop toewijst. Geen koppen: geen regels die met # beginnen; een onderverdeling staat \
+al als h3 in de brief. Interne links als markdown-link naar een pad uit de brief, bijvoorbeeld \
 [onze werkwijze](/werkwijze/), en alleen naar die paden.
   - covers: de id's van de onderwerpen (T...) en vragen (V...) die deze sectie inhoudelijk \
 behandelt. Alleen id's uit de invoer; een losse vermelding telt niet.
   - review_note: null als er niets te controleren is; anders één korte zin voor de collega \
 over wat moet worden gecontroleerd of aangevuld (bijvoorbeeld een prijs of een klantcase).
-- Houd de totale lengte dicht bij de richtlengte uit de brief.
+- Houd per sectie de richtlengte uit de brief aan, zodat de totale lengte dicht bij de \
+richtlengte van de pagina komt. De richtlengte is een doel, geen maximum: schrijf per sectie \
+minstens negen tiende ervan. Een sectie van 250 woorden is ongeveer vier alinea's; tel na \
+voordat je een sectie afrondt. Is een sectie te kort, werk dan de punten uit de brief verder \
+uit met uitleg, een voorbeeld of concrete stappen; herhaal niets en vul niet op.
 - Gebruik het zoekwoord letterlijk in de h1 en natuurlijk in de inleiding, zonder opvulling.
 
 ## Regels
@@ -859,7 +956,22 @@ _CONCEPT_OWN_RULES: dict[str, str] = {
 }
 
 
-def _brief_block(brief: Brief) -> str:
+def _outline_detail(item: OutlineItem, valid: AbstractSet[str]) -> str | None:
+    """Eén compacte regel met punten, richtlengte en toegewezen id's; None als er niets is
+    (oude brief)."""
+    parts: list[str] = []
+    if item.points:
+        parts.append("punten: " + "; ".join(item.points))
+    if item.words:
+        parts.append(f"richtlengte: {item.words} woorden")
+    covers = [c for c in item.covers if c in valid]
+    if covers:
+        parts.append("behandelt: " + ", ".join(covers))
+    return " | ".join(parts) or None
+
+
+def _brief_block(brief: Brief, valid: AbstractSet[str] = frozenset()) -> str:
+    """De brief voor de concept-prompt; `valid` = de id's die nu nog bestaan (voor `covers`)."""
     lines = ["<brief>", "Doel en intentie:"]
     lines += [f"- {goal}" for goal in brief.goal_intent] or ["- —"]
     lines.append(f"Title: {brief.title or '—'}")
@@ -867,7 +979,14 @@ def _brief_block(brief: Brief) -> str:
     lines.append(f"Richtlengte: {brief.word_count} woorden")
     lines.append("Koppenstructuur:")
     indent = {"h1": 0, "h2": 1, "h3": 2}
-    lines += [f"{'  ' * indent[item.level]}{item.level.upper()} {item.text}" for item in brief.outline] or ["—"]
+    for item in brief.outline:
+        pad = "  " * indent[item.level]
+        lines.append(f"{pad}{item.level.upper()} {item.text}")
+        detail = _outline_detail(item, valid)
+        if detail:
+            lines.append(f"{pad}  - {detail}")
+    if not brief.outline:
+        lines.append("—")
     lines.append(f"Interne links: {', '.join(brief.internal_links) or 'geen'}")
     lines.append(f"Schema: {', '.join(brief.schema_types) or 'geen'}")
     lines.append("</brief>")
@@ -882,30 +1001,53 @@ class ConceptPrompt:
     # De korte id's die de controles tellen (noemers van "13/13" en "4/4").
     topic_ids: list[str]
     question_ids: list[str]
+    # True = de noemers zijn de keuzes van de brief (`covers`); False = de volledige lijsten
+    # (oude brief zonder `covers`).
+    from_brief: bool = False
 
 
 def build_concept_prompt(inp: BriefInput, brief: Brief) -> ConceptPrompt:
-    """Prompt voor aanroep 2 (puur); dezelfde T/V-id's als in de brief-prompt."""
+    """Prompt voor aanroep 2 (puur); dezelfde T/V-id's als in de brief-prompt.
+
+    Wijst de brief onderwerpen en vragen toe (`covers` die nu nog geldig zijn), dan krijgt het
+    model alleen die en tellen de controles daartegen. Zonder `covers` (oude brief) de volledige
+    lijsten.
+    """
     ids = _ids(inp)
     state = own_state(inp)
+    valid = set(ids.topics) | set(ids.questions)
+    chosen = {c for item in brief.outline for c in item.covers if c in valid}
+    from_brief = bool(chosen)
+    if from_brief:
+        ids = replace(
+            ids,
+            topics={tid: t for tid, t in ids.topics.items() if tid in chosen},
+            questions={qid: q for qid, q in ids.questions.items() if qid in chosen},
+        )
     system = CONCEPT_SYSTEM.format(
         data_rule=_DATA_RULE.replace(" en <concurrent>", ""), style=style_rules(inp.customer),
         claims_rule=_CLAIMS_RULE, own_rules=_CONCEPT_OWN_RULES[state], **_profile_format(inp.customer),
     )
     question_lines = ["Mensen vragen ook:"]
-    question_lines += [f"- {qid}: {q}" for qid, q in ids.questions.items()] or ["niet beschikbaar"]
+    question_lines += [f"- {qid}: {q}" for qid, q in ids.questions.items()] or [
+        "geen toegewezen in de brief" if from_brief else "niet beschikbaar"
+    ]
+    topic_lines = (
+        _topic_lines(ids, state, empty="De brief wijst geen onderwerpen uit de analyse toe.")
+        if from_brief else _topic_lines(ids, state)
+    )
     parts = [
         f'Zoekwoord: "{inp.keyword}"',
         f"Zoekintentie: {_clip(inp.search_intent, 300) or 'onbekend'}",
         f"Wat Google toont: {_clip(inp.serp_summary, 500) or 'onbekend'}",
         "",
-        _brief_block(brief),
+        _brief_block(brief, valid),
         "",
         _customer_block(inp.customer),
         "",
         _own_block(inp, state),
         "",
-        *_topic_lines(ids, state),
+        *topic_lines,
         *question_lines,
         "",
         *_action_lines(inp.actions),
@@ -918,13 +1060,27 @@ def build_concept_prompt(inp: BriefInput, brief: Brief) -> ConceptPrompt:
         own_state=state,
         topic_ids=list(ids.topics),
         question_ids=list(ids.questions),
+        from_brief=from_brief,
     )
 
 
+def _heading_to_bold(line: str) -> str:
+    """Een markdown-kopregel (`#` t/m `######` plus tekst) → een vetgedrukte regel; andere
+    regels blijven gelijk. Al vette tekst krijgt geen extra sterren."""
+    match = _MD_HEADING_RE.match(line)
+    if not match:
+        return line
+    text = match.group(1).strip()
+    if len(text) > 4 and text.startswith("**") and text.endswith("**"):
+        return text
+    return f"**{text.replace('**', '')}**"
+
+
 def _clean_body(text: Any, limit: int) -> str:
-    """Markdown opschonen met behoud van regels: `[ROOD]` weg, witregels begrensd, afgekapt."""
+    """Markdown opschonen met behoud van regels: `[ROOD]` weg, kopregels vet, witregels
+    begrensd, afgekapt."""
     value = str(text or "").replace("[ROOD]", "")
-    lines = [line.rstrip() for line in value.replace("\r\n", "\n").split("\n")]
+    lines = [_heading_to_bold(line.rstrip()) for line in value.replace("\r\n", "\n").split("\n")]
     value = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return value if len(value) <= limit else value[: limit - 1].rstrip() + TRUNCATED
 
@@ -960,14 +1116,18 @@ def _checks(
     word_count: int,
 ) -> list[ConceptCheck]:
     checks: list[ConceptCheck] = []
+    # Met keuzes uit de brief tellen de controles daartegen; anders tegen de hele analyse.
+    topics_label, questions_label = (
+        ("Onderwerpen uit brief", "Vragen uit brief") if prepared.from_brief else ("Onderwerpen", "PAA-vragen")
+    )
     if prepared.topic_ids:
         done = sum(1 for tid in prepared.topic_ids if tid in covered)
         total = len(prepared.topic_ids)
-        checks.append(ConceptCheck(key="topics", label=f"Onderwerpen {done}/{total}", ok=done == total))
+        checks.append(ConceptCheck(key="topics", label=f"{topics_label} {done}/{total}", ok=done == total))
     if prepared.question_ids:
         done = sum(1 for qid in prepared.question_ids if qid in covered)
         total = len(prepared.question_ids)
-        checks.append(ConceptCheck(key="questions", label=f"PAA-vragen {done}/{total}", ok=done == total))
+        checks.append(ConceptCheck(key="questions", label=f"{questions_label} {done}/{total}", ok=done == total))
 
     h1 = next((s.heading for s in sections if s.level == "h1"), None)
     if h1 is None:
@@ -1007,7 +1167,8 @@ def postprocess_concept(
 
     Secties opgeschoond (lege weg, lengtes afgekapt, `[ROOD]` weg); de woorden telt de code
     (koppen en tekst). Controles: onderwerpen en PAA-vragen gedekt (geldige, unieke id's uit
-    `covers`; weggelaten als er geen onderwerpen of vragen zijn), zoekwoord in H1 en title,
+    `covers`; tegen de keuzes van de brief als die er zijn, anders tegen de hele analyse;
+    weggelaten als er geen onderwerpen of vragen zijn), zoekwoord in H1 en title,
     lengte binnen ±15% van de richtlengte, aantal review-meldingen.
     """
     valid = set(prepared.topic_ids) | set(prepared.question_ids)

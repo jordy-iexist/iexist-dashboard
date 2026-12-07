@@ -1,11 +1,13 @@
 import { unstable_noStore as noStore } from "next/cache"
 
 import { getBackendApiUrl, getBackendAuthorizationValue } from "@/lib/backend-api"
-import type { ContentBriefListItem, ContentBriefListResponse } from "@/lib/content-brief"
+import type { ContentBriefListItem, ContentBriefListResponse, ContentBriefUpcoming } from "@/lib/content-brief"
 
-/** Content briefs voor een server-component; `failed` = ophalen mislukt (lijst is dan leeg). */
+/** Content briefs voor een server-component; `failed` = ophalen mislukt (lijsten zijn dan leeg). */
 export type RecentBriefs = {
   items: ContentBriefListItem[]
+  /** Zoekwoorden van een lopende analyse waar de brief nog van volgt. */
+  upcoming: ContentBriefUpcoming[]
   failed: boolean
 }
 
@@ -14,7 +16,7 @@ export type RecentBriefs = {
 export async function fetchRecentBriefs(customerId: string, limit: number): Promise<RecentBriefs> {
   noStore()
 
-  const failed: RecentBriefs = { items: [], failed: true }
+  const failed: RecentBriefs = { items: [], upcoming: [], failed: true }
   const authorization = await getBackendAuthorizationValue()
   if (!authorization) {
     return failed
@@ -38,7 +40,12 @@ export async function fetchRecentBriefs(customerId: string, limit: number): Prom
     }
 
     const payload = (await response.json().catch(() => null)) as ContentBriefListResponse | null
-    return Array.isArray(payload?.items) ? { items: payload.items, failed: false } : failed
+    if (!payload || !Array.isArray(payload.items)) {
+      return failed
+    }
+    // `upcoming` ontbreekt bij een oudere backend.
+    const upcoming = Array.isArray(payload.upcoming) ? payload.upcoming : []
+    return { items: payload.items, upcoming, failed: false }
   } catch {
     return failed
   }

@@ -45,10 +45,14 @@ def _onpage(words, headings=("Prijzen", "Werkwijze")):
             "schema_types": []}
 
 
-def brief_out():
+def brief_out(title="SEO bureau | Klant"):
+    # Richtlengtes per kop samen 200: te laag, dus geldt de richtlengte van het model (en die is
+    # ook te laag: de mediaan).
     return agent.BriefOut(
-        goal_intent=["Bureau kiezen"], title="SEO bureau | Klant", meta_description="Meta.",
-        outline=[agent.OutlineOut(level="h1", text="SEO bureau"), agent.OutlineOut(level="h2", text="Werkwijze")],
+        goal_intent=["Bureau kiezen"], title=title, meta_description="Meta.",
+        outline=[agent.OutlineOut(level="h1", text="SEO bureau", points=["Wat we doen"], words=100, covers=["V1"]),
+                 agent.OutlineOut(level="h2", text="Werkwijze", points=["Stappen", "Duur"], words=100,
+                                  covers=["t1", "T9"])],
         word_count=50, internal_links=["L1", "L7"], schema_types=["Service"],
     )
 
@@ -166,11 +170,14 @@ class FullRunTest(_Base):
         self.assertEqual(row.brief["internal_links"], ["/seo-audit/"])  # L7 bestaat niet; doelpagina niet
         self.assertEqual((row.brief["tone_of_voice"], row.brief["form_of_address"]), ("Nuchter.", "je"))
         self.assertEqual(row.brief["word_count"], 1000)  # 50 is te laag: mediaan van de concurrenten
+        self.assertEqual(row.brief["outline"][1], {"level": "h2", "text": "Werkwijze", "points": ["Stappen", "Duur"],
+                                                   "words": 100, "covers": ["T1"]})
         self.assertEqual(row.concept["version"], 1)
         self.assertEqual(row.concept["word_count"], 50)
+        # De brief koos T1 en V1; T2 telt niet mee.
         checks = {c["key"]: c for c in row.concept["checks"]}
-        self.assertEqual(checks["topics"]["label"], "Onderwerpen 2/2")
-        self.assertEqual(checks["questions"]["label"], "PAA-vragen 1/1")
+        self.assertEqual(checks["topics"]["label"], "Onderwerpen uit brief 1/1")
+        self.assertEqual(checks["questions"]["label"], "Vragen uit brief 1/1")
         self.assertTrue(checks["keyword"]["ok"])
         self.assertFalse(checks["length"]["ok"])
 
@@ -186,6 +193,9 @@ class FullRunTest(_Base):
         self.assertIn("Eigen pagina niet leesbaar", first["system"])
         self.assertIn("Nuchter.", first["system"])
         self.assertIn("SEO bureau | Klant", self.prompts[1]["prompt"])
+        self.assertIn("  H2 Werkwijze\n    - punten: Stappen; Duur | richtlengte: 100 woorden | behandelt: T1",
+                      self.prompts[1]["prompt"])
+        self.assertNotIn("T2 [onderwerp]", self.prompts[1]["prompt"])
 
     def test_old_analysis_without_topics_and_without_sitemap(self):
         with self.Session() as db:
@@ -202,7 +212,7 @@ class FullRunTest(_Base):
         self.assertIn("Alleen de onderwerpen die de eigen pagina mist", self.prompts[0]["prompt"])
         self.assertIn("Geen sitemap van de klant bekend", self.prompts[0]["prompt"])
         checks = {c["key"]: c for c in row.concept["checks"]}
-        self.assertEqual(checks["topics"]["label"], "Onderwerpen 1/1")
+        self.assertEqual(checks["topics"]["label"], "Onderwerpen uit brief 1/1")
 
     def test_customer_profile_reaches_both_prompts(self):
         with self.Session() as db:
@@ -293,6 +303,67 @@ class ConceptOnlyTest(_Base):
         parse.assert_not_called()
         row = self.get(brief_id)
         self.assertEqual((row.status, row.error_message), ("failed", worker.NO_BRIEF_MESSAGE))
+
+
+class RebuildTest(_Base):
+    def existing(self):
+        return self.add_brief(
+            status="pending",
+            brief=agent.Brief(goal_intent=["Oud"], title="Oude brief", meta_description="M",
+                              outline=[], word_count=50).model_dump(mode="json"),
+            concept={"version": 2, "word_count": 10, "sections": [], "checks": []},
+            model="claude-sonnet-5-5",
+            ai_usage={"calls": 2, "input_tokens": 100, "output_tokens": 50, "cost_usd": 0.5},
+        )
+
+    def test_rebuild_writes_new_brief_and_concept(self):
+        brief_id = self.existing()
+        self.replies(AnthropicResult(parsed=brief_out("Nieuwe brief"), usage=USAGE, model="claude-sonnet-5-5"),
+                     AnthropicResult(parsed=concept_out(), usage=USAGE, model="claude-sonnet-5-5"))
+        worker.run_content_brief_task.run(brief_id, rebuild=True)
+        # Stap "brief" ondanks de bestaande brief; tijdens de brief-aanroep staat de oude er nog.
+        self.assertEqual(self.seen_status, ["brief", "concept"])
+        row = self.get(brief_id)
+        self.assertEqual(row.status, "completed")
+        self.assertEqual(row.brief["title"], "Nieuwe brief")
+        self.assertEqual(row.concept["version"], 3)  # telt door
+        self.assertEqual(AiUsage.model_validate(row.ai_usage).calls, 4)
+
+    def test_old_brief_and_concept_stay_during_and_after_failed_rebuild(self):
+        brief_id = self.existing()
+        seen = []
+
+        def fail(**kwargs):
+            row = self.get(brief_id)
+            seen.append((row.status, row.brief["title"], row.concept["version"]))
+            raise AnthropicServiceError("Claude weigerde dit verzoek.", "refusal")
+
+        self._patch(agent.claude, "parse_structured", Mock(side_effect=fail))
+        worker.run_content_brief_task.run(brief_id, rebuild=True)
+        self.assertEqual(seen, [("brief", "Oude brief", 2)])
+        row = self.get(brief_id)
+        self.assertEqual(row.status, "failed")
+        self.assertIn("Claude weigerde", row.error_message)
+        self.assertEqual((row.brief["title"], row.concept["version"]), ("Oude brief", 2))
+        self.assertEqual(row.ai_usage["calls"], 2)
+
+    def test_concept_failure_after_rebuild_keeps_new_brief_and_old_concept(self):
+        brief_id = self.existing()
+        self.replies(AnthropicResult(parsed=brief_out("Nieuwe brief"), usage=USAGE, model="claude-sonnet-5-5"),
+                     AnthropicServiceError("Timeout bij wachten op Claude.", "timeout"))
+        worker.run_content_brief_task.run(brief_id, rebuild=True)
+        row = self.get(brief_id)
+        self.assertEqual(row.status, "failed")
+        self.assertEqual((row.brief["title"], row.concept["version"]), ("Nieuwe brief", 2))
+
+    def test_claim_chooses_stage(self):
+        brief_id = self.existing()
+        self.assertEqual(worker._claim(brief_id, concept_only=False, rebuild=True), "brief")
+        with self.Session() as db:
+            db.get(ContentBrief, brief_id).status = "pending"
+            db.commit()
+        self.assertEqual(worker._claim(brief_id, concept_only=False), "concept")
+        self.assertIsNone(worker._claim(brief_id, concept_only=False, rebuild=True))  # niet meer pending
 
 
 class FailureTest(_Base):

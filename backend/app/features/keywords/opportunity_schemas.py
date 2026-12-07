@@ -179,7 +179,13 @@ class Components(BaseModel):
 
 
 class BriefRef(BaseModel):
-    """De nieuwste content brief voor dit zoekwoord bij deze klant."""
+    """De content brief voor dit zoekwoord bij deze klant.
+
+    `status` is de status van de nieuwste brief (`content_briefs.status`), of `analysis`: er
+    loopt een concurrentieanalyse met `auto_brief` waar straks een brief uit komt (gaat vóór een
+    oudere brief). Bij `analysis` is `analysis_id` die lopende analyse en `keyword_id` het
+    zoekwoord daarin (`competitor_analysis_keywords.id`); er is dan nog geen brief-rij.
+    """
 
     status: str
     analysis_id: str

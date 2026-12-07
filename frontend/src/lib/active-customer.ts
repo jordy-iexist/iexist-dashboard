@@ -18,6 +18,7 @@ export type CustomerSection =
   | "searchConsole"
   | "clusters"
   | "potentieel"
+  | "monitoring"
   | "maandrapport"
   | "zoekwoordConcurrenten"
   | "zoekwoordThemakaart"
@@ -107,6 +108,8 @@ export function customerHref(
       return `/dashboard/klanten/${id}/clusters`
     case "potentieel":
       return `/dashboard/klanten/${id}/potentieel`
+    case "monitoring":
+      return `/dashboard/klanten/${id}/monitoring`
     case "maandrapport":
       return `/dashboard/klanten/${id}/maandrapport`
     case "zoekwoordConcurrenten":
@@ -152,6 +155,8 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "clusters") return "clusters"
     // Omzetpotentieel (ook de offerteversie); klant wisselen blijft op het scherm zelf.
     if (second === "potentieel") return "potentieel"
+    // Concurrentmonitoring; klant wisselen blijft op dit scherm (de gekozen wijziging vervalt).
+    if (second === "monitoring") return "monitoring"
     // Maandrapport; klant wisselen blijft op dit scherm (de gekozen maand vervalt).
     if (second === "maandrapport") return "maandrapport"
     // AI-zichtbaarheid; klant wisselen blijft op dit scherm.

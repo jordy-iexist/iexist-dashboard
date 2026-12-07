@@ -4,12 +4,14 @@ import { AppSidebar } from '@/components/app-sidebar'
 import { getCurrentUser } from '@/lib/auth'
 import { fetchCustomerList } from '@/lib/customer-api'
 import { readActiveCustomerCookie } from '@/lib/active-customer.server'
+import { fetchGoogleUpdateActive } from '@/lib/google-updates.server'
 
 async function SidebarWithUser() {
-  const [user, customerList, initialCustomerId] = await Promise.all([
+  const [user, customerList, initialCustomerId, googleUpdateActive] = await Promise.all([
     getCurrentUser(),
     fetchCustomerList(),
     readActiveCustomerCookie(),
+    fetchGoogleUpdateActive(),
   ])
   if (!user) return null
   // Alleen wat de klantkiezer nodig heeft naar de client sturen.
@@ -19,6 +21,7 @@ async function SidebarWithUser() {
       user={user}
       customers={customers}
       initialCustomerId={initialCustomerId}
+      googleUpdateActive={googleUpdateActive}
       variant="inset"
     />
   )

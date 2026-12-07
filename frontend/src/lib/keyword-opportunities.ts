@@ -8,6 +8,7 @@
 
 import type { Tone } from "@/components/livegang/shared"
 import { customerHref } from "@/lib/active-customer"
+import { isBriefActive, type ContentBriefStatus } from "@/lib/content-brief"
 
 // --- Statussen ------------------------------------------------------------------------------
 
@@ -60,9 +61,18 @@ export type OpportunityVariant = {
   volume: number | null
 }
 
-/** Bestaande content brief voor het zoekwoord (uit een eerdere concurrentieanalyse). */
+/**
+ * Status van de brief voor een zoekwoord: `analysis` = er loopt nog een concurrentieanalyse met
+ * `auto_brief` waar straks een brief uit komt; verder de status van de brief zelf.
+ */
+export type OpportunityBriefStatus = "analysis" | ContentBriefStatus
+
+/**
+ * Content brief voor het zoekwoord (uit een concurrentieanalyse). Bij status `analysis` is
+ * `analysis_id` de lopende analyse en `keyword_id` het zoekwoord daarin.
+ */
 export type OpportunityBrief = {
-  status: string
+  status: OpportunityBriefStatus
   analysis_id: string
   keyword_id: string
 }
@@ -209,6 +219,12 @@ export function scoreBand(score: number): ScoreBand {
 
 export function isOpportunitiesActive(status: OpportunitiesStatus) {
   return ACTIVE_OPPORTUNITY_STATUSES.includes(status)
+}
+
+/** Loopt er nog iets voor deze brief: de concurrentieanalyse of het maken van de brief zelf. */
+export function isBriefInProgress(brief: OpportunityBrief | null | undefined) {
+  if (!brief) return false
+  return brief.status === "analysis" || isBriefActive(brief.status)
 }
 
 /** Kansen binnen een filterbadge. */

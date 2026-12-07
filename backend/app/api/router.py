@@ -6,8 +6,10 @@ from app.features.auth.router import router as auth_router
 from app.features.blogs.router import router as blogs_router
 from app.features.competitor_analysis.brief_router import router as competitor_analysis_brief_router
 from app.features.competitor_analysis.router import router as competitor_analysis_router
+from app.features.competitor_monitor.router import router as competitor_monitor_router
 from app.features.customers.router import router as customers_router
 from app.features.customers.sheet_router import router as customer_sheet_router
+from app.features.google_updates.router import router as google_updates_router
 from app.features.keywords.client_router import router as keywords_client_router
 from app.features.keywords.cluster_router import router as keywords_cluster_router
 from app.features.keywords.detail_router import router as keywords_detail_router
@@ -47,9 +49,11 @@ router.include_router(launch_checklist_schema_markup_router)
 router.include_router(site_changes_router)
 router.include_router(competitor_analysis_router)
 router.include_router(competitor_analysis_brief_router)
+router.include_router(competitor_monitor_router)
 router.include_router(monthly_report_router)
 router.include_router(work_queue_router)
 router.include_router(agency_overview_router)
+router.include_router(google_updates_router)
 router.include_router(keywords_router)
 router.include_router(keywords_gap_router)
 router.include_router(keywords_opportunity_router)

@@ -10,9 +10,15 @@ gebruikt door de analyse-worker voor `auto_brief`).
 - `POST /analyses/{aid}/keywords/{kid}/brief`: starten, of na `failed` hervatten vanaf de
   mislukte stap (staat de brief er al, dan alleen het concept). 409 bij een lopende of
   afgeronde brief.
-- `POST /analyses/{aid}/keywords/{kid}/brief/concept`: alleen de concepttekst opnieuw; de brief
-  en het vorige concept blijven staan tot het nieuwe concept klaar is.
-- `GET  /customers/{cid}/briefs`: overzicht van de briefs van een klant, laatst gewijzigd eerst.
+- `POST /analyses/{aid}/keywords/{kid}/brief/concept`: alleen de concepttekst opnieuw ("Tekst
+  opnieuw schrijven"); de brief en het vorige concept blijven staan tot het nieuwe concept
+  klaar is.
+- `POST /analyses/{aid}/keywords/{kid}/brief/regenerate`: brief én concepttekst opnieuw ("Brief
+  opnieuw maken"); de oude brief en het oude concept blijven staan tot de nieuwe zijn
+  opgeslagen. Zelfde controles als `…/concept` (gedeeld via `_restart`).
+- `GET  /customers/{cid}/briefs`: overzicht van de briefs van een klant, laatst gewijzigd eerst,
+  plus `upcoming`: de briefs die nog uit een lopende analyse met `auto_brief` komen
+  (`services/upcoming_briefs.py`; vastgelopen analyses worden daarvoor eerst `failed`).
 """
 from __future__ import annotations
 
@@ -29,7 +35,11 @@ from app.db.models import (
     CustomerWebsite,
 )
 from app.db.session import get_db
-from app.features.competitor_analysis.mappers import to_content_brief, to_content_brief_list_item
+from app.features.competitor_analysis.mappers import (
+    to_content_brief,
+    to_content_brief_list_item,
+    to_upcoming_brief,
+)
 from app.features.competitor_analysis.schemas import (
     ACTIVE_BRIEF_STATUSES,
     ContentBrief,
@@ -45,6 +55,7 @@ from app.features.competitor_analysis.services.brief_start import (
     recover_stale_brief,
     restart_brief,
 )
+from app.features.competitor_analysis.services.upcoming_briefs import upcoming_brief_rows
 from app.services.anthropic import client as anthropic_client
 
 logger = logging.getLogger(__name__)
@@ -122,6 +133,29 @@ def start_brief(
     return to_content_brief(row, keyword, analysis)
 
 
+def _restart(db: Session, analysis_id: str, keyword_id: str, *, rebuild: bool) -> ContentBrief:
+    """Een bestaande, afgeronde of mislukte brief opnieuw inplannen: alleen het concept, of met
+    `rebuild` brief én concept. 409 zonder brief-rij, tijdens een run of zonder brief; 503
+    zonder Claude of wachtrij. Wat er staat blijft staan tot het nieuwe klaar is."""
+    analysis, keyword = _get_keyword(db, analysis_id, keyword_id)
+    row = _find(db, keyword.id)
+    if row is None:
+        raise HTTPException(status_code=409, detail=MESSAGES["no_brief"])
+    recover_stale_brief(db, row)
+    if row.status in ACTIVE_BRIEF_STATUSES:
+        raise HTTPException(status_code=409, detail=MESSAGES["running"])
+    if row.brief is None:
+        raise HTTPException(status_code=409, detail=MESSAGES["no_brief" if rebuild else "concept_without_brief"])
+    _require_claude()
+    restart_brief(db, row)
+    try:
+        enqueue_brief(db, row, concept_only=not rebuild, rebuild=rebuild)
+    except BriefStartError as exc:
+        raise _http_error(exc, row.id) from exc
+    db.refresh(row)
+    return to_content_brief(row, keyword, analysis)
+
+
 @router.post("/analyses/{analysis_id}/keywords/{keyword_id}/brief/concept", response_model=ContentBrief)
 def regenerate_concept(
     analysis_id: str,
@@ -131,23 +165,19 @@ def regenerate_concept(
 ):
     """Alleen de concepttekst opnieuw; de brief blijft staan (en het vorige concept tot het
     nieuwe klaar is)."""
-    analysis, keyword = _get_keyword(db, analysis_id, keyword_id)
-    row = _find(db, keyword.id)
-    if row is None:
-        raise HTTPException(status_code=409, detail=MESSAGES["no_brief"])
-    recover_stale_brief(db, row)
-    if row.status in ACTIVE_BRIEF_STATUSES:
-        raise HTTPException(status_code=409, detail=MESSAGES["running"])
-    if row.brief is None:
-        raise HTTPException(status_code=409, detail=MESSAGES["concept_without_brief"])
-    _require_claude()
-    restart_brief(db, row)
-    try:
-        enqueue_brief(db, row, concept_only=True)
-    except BriefStartError as exc:
-        raise _http_error(exc, row.id) from exc
-    db.refresh(row)
-    return to_content_brief(row, keyword, analysis)
+    return _restart(db, analysis_id, keyword_id, rebuild=False)
+
+
+@router.post("/analyses/{analysis_id}/keywords/{keyword_id}/brief/regenerate", response_model=ContentBrief)
+def regenerate_brief(
+    analysis_id: str,
+    keyword_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Brief én concepttekst opnieuw; de oude brief en het oude concept blijven staan tot de
+    nieuwe zijn opgeslagen."""
+    return _restart(db, analysis_id, keyword_id, rebuild=True)
 
 
 @router.get("/customers/{customer_id}/briefs", response_model=ContentBriefListResponse)
@@ -157,7 +187,8 @@ async def list_briefs(
     _user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    """Content briefs van de klant, laatst gewijzigd eerst. Vastgelopen briefs eerst `failed`."""
+    """Content briefs van de klant, laatst gewijzigd eerst, en de briefs die nog uit een lopende
+    analyse komen. Vastgelopen briefs en analyses eerst `failed`."""
     if db.get(CustomerWebsite, customer_id) is None:
         raise HTTPException(status_code=404, detail=MESSAGES["customer"])
     active = (
@@ -178,5 +209,6 @@ async def list_briefs(
         .all()
     )
     return ContentBriefListResponse(
-        items=[to_content_brief_list_item(row, keyword, analysis) for row, keyword, analysis in rows]
+        items=[to_content_brief_list_item(row, keyword, analysis) for row, keyword, analysis in rows],
+        upcoming=[to_upcoming_brief(row) for row in upcoming_brief_rows(db, customer_id)],
     )

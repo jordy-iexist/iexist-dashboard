@@ -3,7 +3,9 @@
 - `create_and_enqueue_brief`: starten, of na `failed` hervatten vanaf de mislukte stap (staat
   de brief er al, dan alleen het concept). Gebruikt door `POST …/brief` en door de
   concurrentieanalyse met `auto_brief` (Zoekwoorden › Zoekwoordkansen, "Briefs maken").
-- `enqueue_brief`: de taak inplannen; lukt dat niet, dan `failed` met een melding.
+- `enqueue_brief`: de taak inplannen; lukt dat niet, dan `failed` met een melding. Ook
+  gebruikt door de router voor "Tekst opnieuw schrijven" (`concept_only`) en "Brief opnieuw
+  maken" (`rebuild`: nieuwe brief én nieuwe tekst, ook als er al een brief staat).
 - `recover_stale_brief`: een actieve brief zonder levensteken op `failed` zetten.
 
 Gooit `BriefStartError` met een `code` uit `MESSAGES`; de router vertaalt die naar een
@@ -34,7 +36,8 @@ MESSAGES: dict[str, str] = {
     "not_completed": "Dit zoekwoord is nog niet klaar in de analyse; een content brief kan pas daarna.",
     "not_configured": "Claude is niet gekoppeld: ANTHROPIC_API_KEY ontbreekt in de backend-configuratie.",
     "running": "Er wordt al aan deze content brief geschreven. Wacht tot die klaar is.",
-    "exists": "De content brief voor dit zoekwoord bestaat al. Gebruik \"Opnieuw genereren\" voor een nieuwe concepttekst.",
+    "exists": "De content brief voor dit zoekwoord bestaat al. Gebruik \"Brief opnieuw maken\" voor een nieuwe "
+              "brief, of \"Tekst opnieuw schrijven\" voor alleen een nieuwe concepttekst.",
     "concept_without_brief": "Er is nog geen brief om een concept op te baseren; maak eerst de content brief.",
     "not_queued": "De content brief kon niet worden ingepland: de takenwachtrij is niet bereikbaar. "
                   "Probeer het later opnieuw.",
@@ -77,13 +80,18 @@ def restart_brief(db: Session, row: ContentBriefRow) -> None:
     db.commit()
 
 
-def enqueue_brief(db: Session, row: ContentBriefRow, *, concept_only: bool) -> None:
+def enqueue_brief(db: Session, row: ContentBriefRow, *, concept_only: bool, rebuild: bool = False) -> None:
     """Plan de taak in; lukt dat niet, dan `failed` met een melding en `BriefStartError("not_queued")`
-    (met de oorspronkelijke fout als `__cause__`)."""
+    (met de oorspronkelijke fout als `__cause__`).
+
+    `rebuild` gaat alleen mee als hij waar is: zo blijft het bericht voor de gewone gevallen
+    gelijk aan dat van vóór deze optie.
+    """
     from app.worker.tasks import run_content_brief_task  # voorkom circulaire import
 
+    options = {"concept_only": concept_only, **({"rebuild": True} if rebuild else {})}
     try:
-        run_content_brief_task.delay(row.id, concept_only=concept_only)
+        run_content_brief_task.delay(row.id, **options)
     except Exception as exc:  # noqa: BLE001 - bijv. Redis niet bereikbaar
         row.status = "failed"
         row.error_message = MESSAGES["not_queued"]

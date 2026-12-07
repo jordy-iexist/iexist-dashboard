@@ -3,6 +3,9 @@
 Statussen op `content_briefs` (eigen tabel, los van `competitor_analyses`):
 - volledig: pending → brief → concept → completed;
 - alleen het concept (`concept_only`, of er staat al een brief): pending → concept → completed;
+- brief opnieuw maken (`rebuild`): pending → brief → concept → completed, ook als er al een
+  brief staat. De oude brief en het oude concept blijven in de rij tot de nieuwe zijn
+  opgeslagen (er wordt vooraf niets leeggemaakt); de versie van het concept telt door;
 - bij een fout: failed met een melding. Wat al klaar was (de brief, het vorige concept) blijft
   staan, zodat een nieuwe poging vanaf de mislukte stap verder kan.
 
@@ -77,8 +80,9 @@ def _now() -> datetime:
 # --- database ------------------------------------------------------------------------------
 
 
-def _claim(brief_id: str, concept_only: bool) -> str | None:
+def _claim(brief_id: str, concept_only: bool, rebuild: bool = False) -> str | None:
     """`pending` → `brief` (of `concept` als er al een brief is of `concept_only`), in één update.
+    Met `rebuild` altijd `brief`, ook als er al een brief staat.
 
     Geeft de stap terug, of None als de rij niet bestaat of niet (meer) op `pending` staat.
     """
@@ -86,7 +90,10 @@ def _claim(brief_id: str, concept_only: bool) -> str | None:
         row = db.get(ContentBrief, brief_id)
         if row is None or row.status != "pending":
             return None
-        stage = "concept" if concept_only or row.brief is not None else "brief"
+        if rebuild:
+            stage = "brief"
+        else:
+            stage = "concept" if concept_only or row.brief is not None else "brief"
         count = db.query(ContentBrief).filter(
             ContentBrief.id == brief_id, ContentBrief.status == "pending",
         ).update({"status": stage, "error_message": None, "updated_at": _now()}, synchronize_session=False)
@@ -207,9 +214,9 @@ def _run(brief_id: str, stage: str) -> None:
     soft_time_limit=540,
     time_limit=600,
 )
-def run_content_brief_task(self, brief_id: str, concept_only: bool = False) -> str:
+def run_content_brief_task(self, brief_id: str, concept_only: bool = False, rebuild: bool = False) -> str:
     """Schrijft de content brief en/of de concepttekst (zie de module-docstring)."""
-    stage = _claim(brief_id, concept_only)
+    stage = _claim(brief_id, concept_only, rebuild)
     if stage is None:
         logger.info("Content brief %s niet gestart: niet gevonden of niet meer 'pending'.", brief_id)
         return brief_id

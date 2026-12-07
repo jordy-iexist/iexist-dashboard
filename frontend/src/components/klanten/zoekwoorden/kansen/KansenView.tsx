@@ -36,6 +36,7 @@ import {
   defaultSelection,
   fetchOpportunities,
   filterOpportunities,
+  isBriefInProgress,
   isOpportunitiesActive,
   startOpportunities,
   type KeywordOpportunitiesOverview,
@@ -52,6 +53,14 @@ export type KansenViewProps = {
 }
 
 const POLL_INTERVAL_MS = 3000
+/** Rustiger verversen zolang er alleen een analyse of brief loopt (dat duurt minuten). */
+const BRIEF_POLL_INTERVAL_MS = 5000
+/** Zoveel rondes nog verversen nadat een analyse voor briefs klaar is. */
+const GRACE_ROUNDS = 2
+
+function hasBriefAnalysis(overview: KeywordOpportunitiesOverview | null) {
+  return overview?.opportunities.some((item) => item.brief?.status === "analysis") ?? false
+}
 
 /** Wat er gebeurt tijdens een lopende run. */
 const STATUS_LINES: Partial<Record<OpportunitiesStatus, string>> = {
@@ -168,6 +177,8 @@ function EmptyResult({ customerName }: { customerName: string }) {
  * - De selectie voor een brief is standaard de top 3 (zonder "Later" en zonder bestaande brief);
  *   na een nieuwe run of andere gewichten begint die opnieuw.
  * - "Briefs maken" start een concurrentieanalyse met `auto_brief`; de briefs volgen vanzelf.
+ *   Zolang een rij een lopende analyse (`analysis`) of een brief in de maak heeft, wordt elke
+ *   5 seconden ververst, zodat de actie vanzelf "Brief bekijken" wordt.
  */
 export function KansenView({ customerId, customerName, domain }: KansenViewProps) {
   const [overview, setOverview] = useState<KeywordOpportunitiesOverview | null>(null)
@@ -180,6 +191,9 @@ export function KansenView({ customerId, customerName, domain }: KansenViewProps
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [briefTargets, setBriefTargets] = useState<Opportunity[] | null>(null)
   const [briefStarted, setBriefStarted] = useState<{ analysisId: string; count: number } | null>(null)
+  // Na het einde van de analyse nog een paar rondes verversen: de worker maakt de briefs pas direct
+  // ná `completed` aan, dus een ronde daartussen ziet even geen brief.
+  const [graceRounds, setGraceRounds] = useState(0)
   const [selection, setSelection] = useState<{ basis: string | null; keys: ReadonlySet<string> }>({
     basis: null,
     keys: new Set(),
@@ -218,12 +232,17 @@ export function KansenView({ customerId, customerName, domain }: KansenViewProps
     }
   }
 
+  const briefsInProgress = overview?.opportunities.some((item) => isBriefInProgress(item.brief)) ?? false
+
   const { failing } = usePolling(
     async () => {
-      setOverview(await fetchOpportunities(customerId))
+      const next = await fetchOpportunities(customerId)
+      const analysisEnded = hasBriefAnalysis(overview) && !hasBriefAnalysis(next)
+      setOverview(next)
+      setGraceRounds((rounds) => (analysisEnded ? GRACE_ROUNDS : Math.max(0, rounds - 1)))
     },
-    active,
-    POLL_INTERVAL_MS
+    active || briefsInProgress || graceRounds > 0,
+    active ? POLL_INTERVAL_MS : BRIEF_POLL_INTERVAL_MS
   )
 
   const opportunities = useMemo(() => overview?.opportunities ?? [], [overview])
@@ -549,6 +568,12 @@ export function KansenView({ customerId, customerName, domain }: KansenViewProps
         onClose={() => setBriefTargets(null)}
         onStarted={(analysis, count) => {
           setBriefStarted({ analysisId: analysis.id, count })
+          // Gestarte zoekwoorden uit de selectie halen, zodat "Briefs maken" ze niet nog eens start.
+          const started = new Set((briefTargets ?? []).map((item) => item.key))
+          setSelection((current) => ({
+            ...current,
+            keys: new Set([...current.keys].filter((key) => !started.has(key))),
+          }))
           void reload()
         }}
       />

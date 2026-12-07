@@ -3,6 +3,7 @@
 // `/api/agency-overview` en het adres van een signaal. Vrij van React.
 
 import { customerHref } from "@/lib/active-customer"
+import { GOOGLE_UPDATES_URL } from "@/lib/google-updates"
 import { maandrapportHref } from "@/lib/monthly-report"
 import { workBoardHref } from "@/lib/work-queue"
 
@@ -12,7 +13,7 @@ const API_BASE = "/api/agency-overview"
 
 // --- Types ----------------------------------------------------------------------------------
 
-export type SignalKind = "daling" | "storing" | "werk" | "rapport"
+export type SignalKind = "daling" | "storing" | "werk" | "rapport" | "update"
 export type SignalSeverity = "hoog" | "middel" | "laag"
 export type SignalLinkType =
   | "customer_home"
@@ -20,6 +21,7 @@ export type SignalLinkType =
   | "customer_profile"
   | "seo_geo"
   | "work_board"
+  | "google_updates"
   | "none"
 
 export type SignalLink = {
@@ -82,6 +84,9 @@ export function signalHref(link: SignalLink): string | null {
   switch (link.type) {
     case "work_board":
       return workBoardHref({ customerId: id })
+    // Bureaubreed, zonder klant.
+    case "google_updates":
+      return GOOGLE_UPDATES_URL
     case "none":
       return null
   }

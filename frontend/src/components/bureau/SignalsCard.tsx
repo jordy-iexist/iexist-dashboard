@@ -12,6 +12,7 @@ const KINDS: Record<SignalKind, { label: string; tone: Tone; linkLabel: string }
   storing: { label: "Storing", tone: "red", linkLabel: "Bekijk" },
   werk: { label: "Werk", tone: "amber", linkLabel: "Open werkvoorraad" },
   rapport: { label: "Rapport", tone: "blue", linkLabel: "Open rapport" },
+  update: { label: "Google-update", tone: "amber", linkLabel: "Bekijk update" },
 }
 
 /** Aantal regels dat zonder uitklappen zichtbaar is. */
@@ -24,11 +25,13 @@ export const moreButtonClass =
 function SignalRow({ signal }: { signal: AgencySignal }) {
   const kind = KINDS[signal.kind] ?? { label: signal.kind, tone: "muted" as Tone, linkLabel: "Bekijk" }
   const href = signalHref(signal.link)
-  const name = signal.customer_name?.trim() || (signal.customer_id ? "Onbekende klant" : "Bureau")
+  const name =
+    signal.customer_name?.trim() ||
+    (signal.customer_id ? "Onbekende klant" : signal.kind === "update" ? "Google" : "Bureau")
 
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b py-3.5 last:border-b-0 sm:flex-nowrap">
-      <div className="w-[72px] shrink-0">
+      <div className="w-[100px] shrink-0">
         <Pill tone={kind.tone}>{kind.label}</Pill>
       </div>
       <div className="min-w-0 flex-1 basis-60">
@@ -60,7 +63,7 @@ export function SignalsCard({ signals }: { signals: AgencySignal[] }) {
           Vraagt aandacht
         </h2>
         <p className="text-[13px] text-muted-foreground">
-          Automatisch gesignaleerd uit posities, scans, koppelingen, werkvoorraad en rapportages.
+          Automatisch gesignaleerd uit posities, scans, koppelingen, werkvoorraad, rapportages en Google-updates.
         </p>
       </div>
 

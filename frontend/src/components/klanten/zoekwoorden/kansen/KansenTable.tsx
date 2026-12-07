@@ -2,12 +2,13 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { ChevronDown, ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight, Loader2 } from "lucide-react"
 
 import { checkboxClass } from "@/components/klanten/analyses/form-controls"
 import { formatEur, formatInt, shortUrl } from "@/components/klanten/analyses/result-parts"
 import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
+import { analysisHref } from "@/lib/competitor-analysis"
 import { briefHref } from "@/lib/content-brief"
 import { keywordDetailHref } from "@/lib/keyword-detail"
 import {
@@ -94,7 +95,10 @@ function ScoreBar({ row }: { row: Opportunity }) {
   )
 }
 
-/** De actie per rij: een bestaande brief gaat voor; anders volgt de actie het type. */
+/**
+ * De actie per rij: een lopende analyse voor een brief of een bestaande brief gaat voor; anders
+ * volgt de actie het type.
+ */
 function Action({
   row,
   customerId,
@@ -104,6 +108,18 @@ function Action({
   customerId: string
   onBrief: (row: Opportunity) => void
 }) {
+  if (row.brief?.status === "analysis") {
+    return (
+      <Link
+        href={analysisHref(customerId, row.brief.analysis_id, row.brief.keyword_id)}
+        className={cn(linkClass, "inline-flex items-center gap-1")}
+        title="De concurrentieanalyse loopt; de brief start automatisch zodra die klaar is."
+      >
+        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+        Analyse loopt…
+      </Link>
+    )
+  }
   if (row.brief) {
     const label =
       row.brief.status === "completed"

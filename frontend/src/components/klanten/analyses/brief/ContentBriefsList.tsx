@@ -8,7 +8,7 @@ import { formatInt } from "@/components/klanten/analyses/result-parts"
 import { Pill, PollingFailedNotice, type Tone } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
-import { analysesHref, formatAnalysisDate } from "@/lib/competitor-analysis"
+import { ANALYSIS_STATUS_LABELS, analysesHref, analysisHref, formatAnalysisDate } from "@/lib/competitor-analysis"
 import {
   BRIEF_STATUS_LABELS,
   briefHref,
@@ -16,10 +16,13 @@ import {
   isBriefActive,
   type ContentBriefListItem,
   type ContentBriefStatus,
+  type ContentBriefUpcoming,
 } from "@/lib/content-brief"
 import { cn } from "@/lib/utils"
 
 const POLL_INTERVAL_MS = 5000
+/** Zoveel rondes nog verversen nadat een analyse voor briefs klaar is. */
+const GRACE_ROUNDS = 2
 
 const COLUMNS: { label: string; width?: number; srOnly?: boolean }[] = [
   { label: "Zoekwoord", width: 220 },
@@ -51,30 +54,46 @@ function AnalysesButton({ customerId }: { customerId: string }) {
   )
 }
 
-/** Content briefs van één klant; ververst zichzelf zolang er een brief wordt gemaakt. */
+/**
+ * Content briefs van één klant. Bovenaan de zoekwoorden van een lopende concurrentieanalyse met
+ * `auto_brief` (de brief volgt nog); ververst zichzelf zolang er zo'n analyse loopt of een brief
+ * wordt gemaakt.
+ */
 export function ContentBriefsList({
   customerId,
   initialItems,
+  initialUpcoming,
   initialFailed,
   limit,
 }: {
   customerId: string
   initialItems: ContentBriefListItem[]
+  initialUpcoming: ContentBriefUpcoming[]
   /** Ophalen op de server mislukt: fouttoestand met "Opnieuw proberen". */
   initialFailed: boolean
   limit: number
 }) {
   const [items, setItems] = useState(initialItems)
+  const [upcoming, setUpcoming] = useState(initialUpcoming)
+  // Na het einde van een analyse nog een paar rondes verversen: de worker maakt de briefs pas
+  // direct ná `completed` aan, dus een ronde daartussen ziet even geen brief.
+  const [graceRounds, setGraceRounds] = useState(0)
   const [failed, setFailed] = useState(initialFailed)
   const [retrying, setRetrying] = useState(false)
 
   const load = useCallback(async () => {
     const response = await fetchBriefs(customerId, limit)
+    // `upcoming` ontbreekt bij een oudere backend.
+    const nextUpcoming = response.upcoming ?? []
+    const ended = upcoming.length > 0 && nextUpcoming.length === 0
     setItems(response.items)
+    setUpcoming(nextUpcoming)
+    setGraceRounds((rounds) => (ended ? GRACE_ROUNDS : Math.max(0, rounds - 1)))
     setFailed(false)
-  }, [customerId, limit])
+  }, [customerId, limit, upcoming.length])
 
-  const polling = !failed && items.some((item) => isBriefActive(item.status))
+  const polling =
+    !failed && (upcoming.length > 0 || graceRounds > 0 || items.some((item) => isBriefActive(item.status)))
   const { failing } = usePolling(load, polling, POLL_INTERVAL_MS)
 
   async function retry() {
@@ -101,7 +120,7 @@ export function ContentBriefsList({
     )
   }
 
-  if (items.length === 0) {
+  if (items.length === 0 && upcoming.length === 0) {
     return (
       <div className="flex flex-col items-center gap-4 rounded-xl border border-dashed bg-card px-6 py-10 text-center">
         <div className="max-w-xl space-y-1">
@@ -141,6 +160,44 @@ export function ContentBriefsList({
             </tr>
           </thead>
           <tbody>
+            {upcoming.map((item) => {
+              const href = analysisHref(customerId, item.analysis_id, item.keyword_id)
+              const step = ANALYSIS_STATUS_LABELS[item.status]
+              return (
+                <tr key={`analyse-${item.analysis_id}-${item.keyword_id}`} className="border-b">
+                  <td className={cn(td, "max-w-0")}>
+                    <Link
+                      href={href}
+                      title={item.keyword}
+                      className="block truncate font-medium underline-offset-2 hover:underline"
+                    >
+                      {item.keyword}
+                    </Link>
+                  </td>
+                  <td className={cn(td, "text-muted-foreground")}>—</td>
+                  <td className={td}>—</td>
+                  <td className={td}>
+                    <span title={step ? `Concurrentieanalyse: ${step.toLowerCase()}` : undefined}>
+                      <Pill tone="blue">
+                        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                        Analyse loopt, brief volgt
+                      </Pill>
+                    </span>
+                  </td>
+                  <td className={cn(td, "whitespace-nowrap tabular-nums text-muted-foreground")}>
+                    {formatAnalysisDate(item.created_at) ?? "—"}
+                  </td>
+                  <td className={cn(td, "text-right")}>
+                    <Link
+                      href={href}
+                      className="font-semibold whitespace-nowrap text-primary underline-offset-2 hover:underline"
+                    >
+                      Volgen →
+                    </Link>
+                  </td>
+                </tr>
+              )
+            })}
             {items.map((item) => {
               const href = briefHref(customerId, item.analysis_id, item.keyword_id)
               const active = isBriefActive(item.status)

@@ -8,6 +8,9 @@ klant opgezocht met `resolve_property`. De signalen zelf staan in `signals.py`.
 Vóór het tellen van de open taken wordt het bord gesynchroniseerd (`sync_board`), zodat de
 tellers gelijk zijn aan de werkvoorraad. Die synchronisatie commit; een fout daarin wordt gelogd
 en teruggedraaid, en het overzicht gaat door met de opgeslagen kaarten.
+
+Het signaal "update" komt uit `google_updates/services/current.py`. Een fout daarin (bijvoorbeeld
+een ontbrekende tabel) wordt gelogd en teruggedraaid; het overzicht gaat dan door zonder dat signaal.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from app.db.models import (
 from app.features.agency_overview.services import signals as sig
 from app.features.agency_overview.services.rank_snapshots import is_token_error
 from app.features.customers.rankings import STATE_MESSAGES as PRT_STATE_MESSAGES
+from app.features.google_updates.services.current import current_update
 from app.features.launch_checklist.services.checklist_view import latest_scans_by_customer
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.gsc_enrich import resolve_property
@@ -190,6 +194,22 @@ def _work(db: Session, now: datetime) -> tuple[Counter, Counter, Counter, Counte
     return open_tasks, open_high, review_stale, todo_stale
 
 
+# --- Google-updates -----------------------------------------------------------------------
+
+def _google_update_signal(db: Session, now: datetime) -> sig.Signal | None:
+    """Het signaal van de lopende of net aangekondigde/afgeronde Google-update. Breekt het
+    overzicht nooit: een fout wordt gelogd en teruggedraaid, en dan is er geen signaal."""
+    try:
+        current = current_update(db, now=now)
+    except Exception:  # noqa: BLE001 - het bureau-overzicht mag hier nooit door mislukken
+        logger.exception("Bureau-overzicht: Google-update voor het signaal niet bepaald")
+        db.rollback()
+        return None
+    if current is None:
+        return None
+    return sig.google_update_signal(current.id, current.state, current.title, current.day)
+
+
 # --- overzicht ----------------------------------------------------------------------------
 
 def _customer_row(customer: CustomerWebsite, snapshot: CustomerRankSnapshot | None,
@@ -222,6 +242,8 @@ def build_overview(db: Session, today: date | datetime | None = None) -> dict[st
 
     # Eerst synchroniseren: dat commit (of draait terug) en laat de sessie daarna leeg achter.
     sync_board(db, now)
+    # Vóór de andere queries: een rollback bij een fout laat dan geen verlopen objecten achter.
+    update_signal = _google_update_signal(db, now)
 
     def _existed_before(customer: Any, day: date) -> bool:
         """Klant bestond al vóór `day` (Amsterdam); een klant van deze maand heeft geen rapport over de vorige."""
@@ -252,7 +274,7 @@ def build_overview(db: Session, today: date | datetime | None = None) -> dict[st
     gsc_bureau, gsc_problems = _search_console(customers)
     prt_bureau, prt_problems = _proranktracker(snapshots)
 
-    signals: list[sig.Signal] = [s for s in (prt_bureau, gsc_bureau) if s is not None]
+    signals: list[sig.Signal] = [s for s in (update_signal, prt_bureau, gsc_bureau) if s is not None]
     for customer in customers:
         cid, name = customer.id, customer.name or ""
         snapshot = snapshots.get(cid)

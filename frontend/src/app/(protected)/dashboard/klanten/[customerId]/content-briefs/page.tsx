@@ -42,6 +42,7 @@ export default async function ContentBriefsPage({ params }: ContentBriefsPagePro
       <ContentBriefsList
         customerId={customer.id}
         initialItems={briefs.items}
+        initialUpcoming={briefs.upcoming}
         initialFailed={briefs.failed}
         limit={LIST_LIMIT}
       />

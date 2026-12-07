@@ -15,7 +15,8 @@ geen eigenaarscontrole.
 - `GET  /customers/{cid}/keyword-details/recent`: de laatst bekeken zoekwoorden (hooguit 20).
 
 Bij het lezen komen erbij: de plek in Zoekwoordkansen ("kans #N") en de bestaande brief per
-`keyword_key` (zoals `_briefs()` in `opportunity_router.py`).
+`keyword_key`, of status `analysis` als er nog een brief uit een lopende analyse komt (via
+`_briefs()` in `opportunity_router.py`).
 """
 from __future__ import annotations
 

@@ -11,6 +11,7 @@ import {
   analysisHref,
   apiFetch,
   type AiUsage,
+  type AnalysisStatus,
 } from "@/lib/competitor-analysis"
 
 // --- Types ----------------------------------------------------------------------------------
@@ -27,6 +28,12 @@ export type FormOfAddress = "je" | "u"
 export type OutlineItem = {
   level: HeadingLevel
   text: string
+  /** 2–3 korte punten: wat de sectie moet uitleggen of beantwoorden. Ontbreekt bij oude briefs. */
+  points?: string[]
+  /** Richtlengte van deze sectie in woorden; null/ontbrekend = geen. */
+  words?: number | null
+  /** Interne id's van de gekozen onderwerpen en vragen; niet tonen. */
+  covers?: string[]
 }
 
 export type Brief = {
@@ -109,8 +116,24 @@ export type ContentBriefListItem = {
   completed_at: string | null
 }
 
+/**
+ * Zoekwoord van een lopende concurrentieanalyse met `auto_brief` waar nog geen brief voor bestaat:
+ * de brief volgt zodra de analyse klaar is.
+ */
+export type ContentBriefUpcoming = {
+  analysis_id: string
+  keyword_id: string
+  keyword: string
+  target_url: string | null
+  /** Status van de analyse (pending, serp, fetching of analyzing). */
+  status: AnalysisStatus
+  created_at: string
+}
+
 export type ContentBriefListResponse = {
   items: ContentBriefListItem[]
+  /** Ontbreekt bij een oudere backend: behandelen als leeg. */
+  upcoming?: ContentBriefUpcoming[]
 }
 
 export const BRIEF_STATUS_LABELS: Record<ContentBriefStatus, string> = {
@@ -125,6 +148,119 @@ export const BRIEF_STATUS_LABELS: Record<ContentBriefStatus, string> = {
 
 export function isBriefActive(status: ContentBriefStatus) {
   return ACTIVE_BRIEF_STATUSES.includes(status)
+}
+
+/** Oude opzet: geen enkele kop in de structuur heeft punten ("wat erin moet"). */
+export function isLegacyBrief(brief: Brief) {
+  return !brief.outline.some((item) => (item.points?.length ?? 0) > 0)
+}
+
+/** Eén kop in de lijst "Structuur & tekst": wat de brief vraagt en wat er geschreven is. */
+export type BriefSectionPart = {
+  level: HeadingLevel
+  /** Koptekst: die van de geschreven sectie als die er is (zo staat hij ook in de kopie), anders die uit de brief. */
+  heading: string
+  /** Punten uit de brief; leeg bij een oude brief of een sectie zonder kop in de brief. */
+  points: string[]
+  /** Richtlengte uit de brief; null = geen. */
+  words: number | null
+  /** De bijbehorende sectie uit de concepttekst; null = (nog) geen tekst bij deze kop. */
+  section: ConceptSection | null
+  /** Er staat een kop voor in de brief (false = alleen tekst, zonder bijpassende kop). */
+  inBrief: boolean
+}
+
+/** Eén rij: een H1 of H2 met de H3's die erop volgen. Een H3 vóór de eerste H1/H2 wordt een eigen rij. */
+export type BriefSection = BriefSectionPart & {
+  children: BriefSectionPart[]
+}
+
+/** Kop vergelijken zonder verschil in hoofdletters en witruimte. */
+function normalizeHeading(text: string) {
+  return text.toLowerCase().replace(/\s+/g, " ").trim()
+}
+
+/**
+ * De rijen van "Structuur & tekst": de structuur uit de brief met per kop de geschreven sectie.
+ *
+ * Koppelen:
+ * 1. Op positie als de brief en de tekst evenveel koppen hebben met per positie hetzelfde niveau.
+ * 2. Anders op gelijke koptekst (hoofdletters en witruimte genegeerd), elke sectie hooguit één keer.
+ * 3. Wat dan overblijft heeft geen koppeling: een kop zonder tekst houdt `section: null`; een sectie
+ *    zonder kop wordt met `keepUnmatched` (standaard) een eigen rij (`inBrief: false`), ingevoegd op
+ *    de plek waar hij in de tekst staat. Zo verdwijnt er geen geschreven tekst van het scherm.
+ *    Tijdens een run (nieuwe brief naast de oude tekst) kan de aanroeper ze weglaten.
+ *
+ * Daarna groeperen: elke H1 of H2 begint een rij, de H3's die erop volgen worden kinderen.
+ */
+export function briefSections(
+  brief: Brief | null,
+  concept: Concept | null,
+  { keepUnmatched = true }: { keepUnmatched?: boolean } = {}
+): BriefSection[] {
+  const outline = brief?.outline ?? []
+  const sections = concept?.sections ?? []
+
+  // Per kop uit de brief: de index van de bijbehorende sectie, of -1.
+  let matches: number[]
+  const positional =
+    outline.length === sections.length && outline.every((item, index) => item.level === sections[index].level)
+  if (positional) {
+    matches = outline.map((_, index) => index)
+  } else {
+    const byText = new Map<string, number[]>()
+    sections.forEach((section, index) => {
+      const key = normalizeHeading(section.heading)
+      byText.set(key, [...(byText.get(key) ?? []), index])
+    })
+    matches = outline.map((item) => byText.get(normalizeHeading(item.text))?.shift() ?? -1)
+  }
+
+  const used = new Set(matches.filter((index) => index >= 0))
+  const leftovers = keepUnmatched ? sections.map((_, index) => index).filter((index) => !used.has(index)) : []
+
+  const fromSection = (index: number): BriefSectionPart => ({
+    level: sections[index].level,
+    heading: sections[index].heading,
+    points: [],
+    words: null,
+    section: sections[index],
+    inBrief: false,
+  })
+
+  // Platte volgorde: de koppen uit de brief; losse secties vóór de eerste kop die later in de tekst staat.
+  const flat: BriefSectionPart[] = []
+  let next = 0
+  outline.forEach((item, position) => {
+    const match = matches[position]
+    if (match >= 0) {
+      while (next < leftovers.length && leftovers[next] < match) flat.push(fromSection(leftovers[next++]))
+    }
+    const section = match >= 0 ? sections[match] : null
+    flat.push({
+      level: item.level,
+      heading: section?.heading.trim() || item.text,
+      points: (item.points ?? []).map((point) => point.trim()).filter(Boolean),
+      words: typeof item.words === "number" && item.words > 0 ? item.words : null,
+      section,
+      inBrief: true,
+    })
+  })
+  while (next < leftovers.length) flat.push(fromSection(leftovers[next++]))
+
+  const rows: BriefSection[] = []
+  for (const part of flat) {
+    const current = rows[rows.length - 1]
+    if (part.level === "h3" && current && current.level !== "h3") current.children.push(part)
+    else rows.push({ ...part, children: [] })
+  }
+  return rows
+}
+
+/** Richtlengte van een rij: de kop plus zijn H3's; null als geen van allen er een heeft. */
+export function sectionWords(row: BriefSection) {
+  const values = [row.words, ...row.children.map((child) => child.words)].filter((value): value is number => value !== null)
+  return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : null
 }
 
 /** Het scherm met brief en concept voor één zoekwoord. */
@@ -172,4 +308,13 @@ export function startBrief(analysisId: string, keywordId: string) {
 /** Alleen de concepttekst opnieuw schrijven; 409 als er geen brief is of er een run loopt. */
 export function regenerateConcept(analysisId: string, keywordId: string) {
   return apiFetch<ContentBrief>(`${briefPath(analysisId, keywordId)}/concept`, { method: "POST" })
+}
+
+/**
+ * De brief én daarna de concepttekst opnieuw maken (twee Claude-aanroepen). De oude brief en tekst
+ * blijven in het antwoord staan tot de nieuwe klaar zijn. 409 als er een run loopt of er geen brief
+ * is, 503 zonder Claude of wachtrij.
+ */
+export function regenerateBrief(analysisId: string, keywordId: string) {
+  return apiFetch<ContentBrief>(`${briefPath(analysisId, keywordId)}/regenerate`, { method: "POST" })
 }

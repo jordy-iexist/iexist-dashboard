@@ -43,6 +43,8 @@ import {
   Map as MapIcon,
   Network,
   Sparkles,
+  Megaphone,
+  Binoculars,
   type LucideIcon,
 } from "lucide-react";
 
@@ -55,6 +57,7 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
@@ -94,6 +97,7 @@ import {
 import { settingsNavGroups } from "@/components/settings/settings-nav-items";
 import { WORK_BOARD_URL, workBoardHref } from "@/lib/work-queue";
 import { AGENCY_OVERVIEW_URL } from "@/lib/agency-overview";
+import { GOOGLE_UPDATES_URL } from "@/lib/google-updates";
 import { Pill } from "@/components/livegang/shared";
 
 const menuItems = [
@@ -368,11 +372,14 @@ export function AppSidebar({
   user,
   customers: initialCustomers,
   initialCustomerId,
+  googleUpdateActive = false,
   ...props
 }: {
   user: AuthUser;
   customers: CustomerOption[];
   initialCustomerId: string | null;
+  /** Er loopt een uitrol van een Google-update: stip bij het menu-item. */
+  googleUpdateActive?: boolean;
 } & React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -457,6 +464,8 @@ export function AppSidebar({
   const onClusters = pathSection === "clusters";
   // Omzetpotentieel (ook de offerteversie): onder de klantpagina, met een eigen menu-item.
   const onPotential = pathSection === "potentieel";
+  // Concurrentmonitoring: onder de klantpagina, met een eigen menu-item.
+  const onMonitoring = pathSection === "monitoring";
   // AI-zichtbaarheid: ook onder de klantpagina, met een eigen item onder Vindbaarheid.
   const onAiVisibility = pathSection === "aiZichtbaarheid";
   // Content briefs staan ook onder de klantpagina (het overzicht, en de brief zelf onder
@@ -488,6 +497,7 @@ export function AppSidebar({
           !onSearchConsole &&
           !onClusters &&
           !onPotential &&
+          !onMonitoring &&
           !onAiVisibility &&
           !onContentBriefs &&
           !onMonthlyReport &&
@@ -774,6 +784,38 @@ export function AppSidebar({
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={pathname.startsWith(GOOGLE_UPDATES_URL)}
+                    tooltip={
+                      googleUpdateActive
+                        ? "Google-updates · er loopt een uitrol"
+                        : "Google-updates"
+                    }
+                    className={itemClass}
+                  >
+                    <Link href={GOOGLE_UPDATES_URL}>
+                      <Megaphone />
+                      <span>
+                        Google-updates
+                        {googleUpdateActive && (
+                          <span className="sr-only"> (er loopt een uitrol)</span>
+                        )}
+                      </span>
+                    </Link>
+                  </SidebarMenuButton>
+                  {/* Ingeklapt verbergt SidebarMenuBadge zich; dan staat het in de tooltip. */}
+                  {googleUpdateActive && (
+                    <SidebarMenuBadge
+                      aria-hidden="true"
+                      title="Er loopt een uitrol"
+                      className="right-2 min-w-0 px-0"
+                    >
+                      <span className="size-2 rounded-full bg-amber-400" />
+                    </SidebarMenuBadge>
+                  )}
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
@@ -855,6 +897,20 @@ export function AppSidebar({
                     <Link href={hrefFor("potentieel", CUSTOMERS_URL)}>
                       <BadgeEuro />
                       <span>Omzetpotentieel</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={onMonitoring}
+                    tooltip="Monitoring"
+                    className={itemClass}
+                  >
+                    <Link href={hrefFor("monitoring", CUSTOMERS_URL)}>
+                      <Binoculars />
+                      <span>Monitoring</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

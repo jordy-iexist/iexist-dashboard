@@ -1,0 +1,177 @@
+{
+ "version": "0.1.20261117",
+ "status_code": 20000,
+ "status_message": "Ok.",
+ "time": "0.0752 sec.",
+ "cost": 0.0012,
+ "tasks_count": 1,
+ "tasks_error": 0,
+ "tasks": [
+  {
+   "id": "12071523-3420-0066-0000-2c0ed0b3df54",
+   "status_code": 20000,
+   "status_message": "Ok.",
+   "time": "0.0700 sec.",
+   "cost": 0.0012,
+   "result_count": 1,
+   "path": [
+    "v3",
+    "serp",
+    "google",
+    "organic",
+    "task_get",
+    "regular",
+    "12071523-3420-0066-0000-2c0ed0b3df54"
+   ],
+   "data": {
+    "api": "serp",
+    "function": "task_get",
+    "se": "google",
+    "se_type": "organic",
+    "keyword": "online marketing bureau harderwijk",
+    "location_code": 2528,
+    "language_code": "nl",
+    "se_domain": "google.nl",
+    "device": "desktop",
+    "depth": 10,
+    "resolve_poisoned_results": true,
+    "tag": "resolve",
+    "os": "windows"
+   },
+   "result": [
+    {
+     "keyword": "online marketing bureau harderwijk",
+     "type": "organic",
+     "se_domain": "google.nl",
+     "location_code": 2528,
+     "language_code": "nl",
+     "check_url": "https://www.google.nl/search?q=online%20marketing%20bureau%20harderwijk&hl=nl&gl=NL&ie=UTF-8&uule=w+CAIQIFISCbvkh9vDCcZHEZ8Kvf_OdaGz",
+     "datetime": "2026-12-07 15:27:44 +00:00",
+     "spell": null,
+     "refinement_chips": null,
+     "item_types": [
+      "ai_overview",
+      "local_pack",
+      "compare_sites",
+      "organic"
+     ],
+     "se_results_count": 91,
+     "pages_count": 1,
+     "items_count": 10,
+     "items": [
+      {
+       "type": "organic",
+       "rank_group": 1,
+       "rank_absolute": 6,
+       "page": 1,
+       "domain": "cherry-marketing.nl",
+       "title": "Online marketing bureau Harderwijk",
+       "description": "Met onze online marketing diensten zoals SEO en SEA vergroot je jouw zichtbaarheid en bereik in Google. Je klanten vinden je sneller, je Click True Rate (CTR) ...",
+       "url": "https://cherry-marketing.nl/online-marketing-bureau-harderwijk/",
+       "breadcrumb": "https://cherry-marketing.nl › online-marketing-bureau-h..."
+      },
+      {
+       "type": "organic",
+       "rank_group": 2,
+       "rank_absolute": 7,
+       "page": 1,
+       "domain": "www.wauw.nl",
+       "title": "WAUW Creative & digital agency in Amersfoort & Harderwijk",
+       "description": "WAUW is het full-service digital agency met techniek , design en online marketing in Amersfoort en Harderwijk voor merken met ambitie. Geen standaardwerk ...",
+       "url": "https://www.wauw.nl/",
+       "breadcrumb": "https://www.wauw.nl"
+      },
+      {
+       "type": "organic",
+       "rank_group": 3,
+       "rank_absolute": 8,
+       "page": 1,
+       "domain": "www.leadlogic.nl",
+       "title": "Online marketing bureau Harderwijk",
+       "description": "Samenwerken aan structurele groei voor jouw organisatie. Wij zijn LeadLogic: een online marketing bureau in Harderwijk. Wil jij online groeien?",
+       "url": "https://www.leadlogic.nl/online-marketing-bureau-harderwijk",
+       "breadcrumb": "https://www.leadlogic.nl › online-marketing-bureau-hard..."
+      },
+      {
+       "type": "organic",
+       "rank_group": 4,
+       "rank_absolute": 9,
+       "page": 1,
+       "domain": "trustoo.nl",
+       "title": "Top 10 Online marketing bureaus in Harderwijk",
+       "description": "Online marketing bureaus in Harderwijk vergelijken · Marketing Shift B.V. · Marketingkraam | Jouw plek op de online markt · Sign2Go · Rocket Marketing.",
+       "url": "https://trustoo.nl/gelderland/harderwijk/online-marketing/",
+       "breadcrumb": "https://trustoo.nl › Online marketing bureaus"
+      },
+      {
+       "type": "organic",
+       "rank_group": 5,
+       "rank_absolute": 10,
+       "page": 1,
+       "domain": "www.iexist.nl",
+       "title": "iExist | Webdesign & Online Marketing Bureau in Harderwijk",
+       "description": "Ontdek iExist, jouw online marketingpartner in Harderwijk. Wij creëren conversiegerichte websites die bij jouw bedrijf passen. Neem nu contact op.",
+       "url": "https://www.iexist.nl/",
+       "breadcrumb": "https://www.iexist.nl"
+      },
+      {
+       "type": "organic",
+       "rank_group": 6,
+       "rank_absolute": 11,
+       "page": 1,
+       "domain": "www.sortlist.nl",
+       "title": "De 10 beste Marketing Bureaus in Harderwijk - 2026 Reviews",
+       "description": "Of u nu op zoek bent naar online marketing, contentcreatie of een volledige marketingcampagne, u vindt hier specialisten die uw bedrijf kunnen laten groeien.",
+       "url": "https://www.sortlist.nl/l/harderwijk-nl",
+       "breadcrumb": "https://www.sortlist.nl › Marketing › Gelderland"
+      },
+      {
+       "type": "organic",
+       "rank_group": 7,
+       "rank_absolute": 12,
+       "page": 1,
+       "domain": "onlinemarketingagency.nl",
+       "title": "Online marketing Harderwijk | OMA",
+       "description": "Online marketing bureau in Harderwijk nodig? OMA helpt je groeien met SEO, SEA, GEO, content en conversie. Persoonlijk en resultaatgericht.",
+       "url": "https://onlinemarketingagency.nl/online-marketing-harderwijk/",
+       "breadcrumb": "https://onlinemarketingagency.nl › online-marketing-ha..."
+      },
+      {
+       "type": "organic",
+       "rank_group": 8,
+       "rank_absolute": 13,
+       "page": 1,
+       "domain": "marketingharderwijk.nl",
+       "title": "Marketing Harderwijk | Jouw Partner in Groei en Zichtbaarheid",
+       "description": "Ben je op zoek naar innovatieve manieren om je klanten te bereiken? Verken de online marketingmogelijkheden in Harderwijk voor jouw bedrijf.",
+       "url": "https://marketingharderwijk.nl/",
+       "breadcrumb": "https://marketingharderwijk.nl"
+      },
+      {
+       "type": "organic",
+       "rank_group": 9,
+       "rank_absolute": 14,
+       "page": 1,
+       "domain": "thesuccessagency.nl",
+       "title": "Online marketing bureau Harderwijk – Regionaal resultaat",
+       "description": "Ontdek de kracht van een lokaal online marketing bureau in Harderwijk. Vergroot jouw zichtbaarheid en omzet met de juiste strategie.",
+       "url": "https://thesuccessagency.nl/online-marketing-bureau-harderwijk/",
+       "breadcrumb": "https://thesuccessagency.nl › online-marketing-bureau-..."
+      },
+      {
+       "type": "organic",
+       "rank_group": 10,
+       "rank_absolute": 15,
+       "page": 1,
+       "domain": "www.groeibij.nl",
+       "title": "Marketingbureau Harderwijk | Online Marketing",
+       "description": "Groei Bij is het online marketing bureau voor ondernemers in Harderwijk en Hierden die meer klanten willen, zonder vijf verschillende partijen aan te sturen.",
+       "url": "https://www.groeibij.nl/marketingbureau-harderwijk",
+       "breadcrumb": "https://www.groeibij.nl › marketingbureau-harderwijk"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,33 @@
+{
+ "version": "0.1.20261117",
+ "status_code": 20000,
+ "status_message": "Ok.",
+ "time": "0.0345 sec.",
+ "cost": 0,
+ "tasks_count": 1,
+ "tasks_error": 0,
+ "tasks": [
+  {
+   "id": "12071529-3420-0087-0000-79df193ce756",
+   "status_code": 20000,
+   "status_message": "Ok.",
+   "time": "0.0259 sec.",
+   "cost": 0,
+   "result_count": 0,
+   "path": [
+    "v3",
+    "serp",
+    "google",
+    "organic",
+    "tasks_ready"
+   ],
+   "data": {
+    "api": "serp",
+    "function": "tasks_ready",
+    "se": "google",
+    "se_type": "organic"
+   },
+   "result": null
+  }
+ ]
+}

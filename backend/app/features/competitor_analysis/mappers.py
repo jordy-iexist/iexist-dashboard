@@ -24,6 +24,7 @@ from app.db.models import (
 from app.features.competitor_analysis.schemas import (
     ALL_MODULES,
     ActionItem,
+    ActiveAnalysisStatus,
     AiOverview,
     AiState,
     AiUsage,
@@ -51,6 +52,7 @@ from app.features.competitor_analysis.schemas import (
     PageType,
     PositionSource,
     Sources,
+    UpcomingBrief,
 )
 from app.features.competitor_analysis.services import comparison, page_facts
 from app.features.customers.rankings import host_of
@@ -328,6 +330,18 @@ def to_content_brief_list_item(
         created_at=row.created_at,
         updated_at=row.updated_at,
         completed_at=row.completed_at,
+    )
+
+
+def to_upcoming_brief(row: Any) -> UpcomingBrief:
+    """Regel uit `services/upcoming_briefs.upcoming_brief_rows` → brief die eraan komt."""
+    return UpcomingBrief(
+        analysis_id=row.analysis_id,
+        keyword_id=row.keyword_id,
+        keyword=row.keyword,
+        target_url=row.target_url,
+        status=_choice(row.status, ActiveAnalysisStatus) or "pending",
+        created_at=row.created_at,
     )
 
 

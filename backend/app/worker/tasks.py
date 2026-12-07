@@ -9,6 +9,11 @@ from app.features.blogs.worker.image_generation import (
 from app.features.blogs.worker.wordpress_publish import publish_blog_to_wordpress_task
 from app.features.competitor_analysis.worker.analysis import run_competitor_analysis_task
 from app.features.competitor_analysis.worker.brief import run_content_brief_task
+from app.features.competitor_monitor.worker.run import (
+    run_competitor_monitor_dispatch_task,
+    run_competitor_monitor_task,
+)
+from app.features.google_updates.worker.tasks import refresh_google_updates_task
 from app.features.launch_checklist.worker.content_scan import (
     run_content_analysis_task,
     run_content_scan_task,
@@ -45,11 +50,14 @@ __all__ = [
     "generate_blog_task",
     "generate_landing_page_task",
     "publish_blog_to_wordpress_task",
+    "refresh_google_updates_task",
     "refresh_keyword_competitors_task",
     "refresh_rank_snapshots_task",
     "run_ai_visibility_task",
     "run_ai_visibility_weekly_task",
     "run_competitor_analysis_task",
+    "run_competitor_monitor_dispatch_task",
+    "run_competitor_monitor_task",
     "run_content_analysis_task",
     "run_content_brief_task",
     "run_content_gap_task",

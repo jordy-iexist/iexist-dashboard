@@ -57,9 +57,11 @@ def make_input(*, own="page", topics="default", paa=("Wat kost SEO?", "Hoe lang 
         pages.append(page("eigen", own=True, url="https://klant.nl/seo/", fetch="blocked"))
         target = "https://klant.nl/seo/"
     if topics == "default":
+        # "hoe lang duurt SEO" is ook PAA-vraag V2: valt uit de onderwerpen.
         topics = [TopicCoverage(topic="Prijzen", covered=3, total=3, own_covers=True),
                   TopicCoverage(topic="Werkwijze", covered=2, total=3),
-                  TopicCoverage(topic="Hoe lang duurt SEO?", kind="question", covered=1, total=3)]
+                  TopicCoverage(topic="hoe lang duurt SEO", kind="question", covered=2, total=3),
+                  TopicCoverage(topic="Wat doet een SEO-bureau?", kind="question", covered=1, total=3)]
     values = dict(
         keyword="seo bureau", customer=customer(), pages=pages, target_url=target, country="nl", volume=900, kd=31,
         intents=["commercial"], serp_features=["question"], serp_summary="Vooral dienstpagina's [ROOD].",
@@ -73,13 +75,17 @@ def make_input(*, own="page", topics="default", paa=("Wat kost SEO?", "Hoe lang 
     return agent.BriefInput(**values)
 
 
+def outline(level, text, points=(), words=0, covers=()):
+    return agent.OutlineOut(level=level, text=text, points=list(points), words=words, covers=list(covers))
+
+
 def brief_out(**overrides):
     values = dict(
         goal_intent=["Bedrijven die een bureau zoeken [ROOD]", "  ", "Aanvragen krijgen", "Vertrouwen", "Vijfde"],
         title="SEO bureau | Klant BV", meta_description="Op zoek naar een SEO bureau? Lees hoe wij werken.",
-        outline=[agent.OutlineOut(level="h1", text="SEO bureau voor het mkb"),
-                 agent.OutlineOut(level="h2", text="Onze werkwijze"),
-                 agent.OutlineOut(level="h3", text="  ")],
+        outline=[outline("h1", "SEO bureau voor het mkb"),
+                 outline("h2", "Onze werkwijze"),
+                 outline("h3", "  ")],
         word_count=1400, internal_links=["L2", "l1", "L9", "L2"], schema_types=["Service", "FAQ Page", "FAQPage"],
     )
     values.update(overrides)
@@ -122,7 +128,11 @@ class BriefPromptTests(unittest.TestCase):
         self.assertIn("status: uitgesloten (vergelijkingssite of gids)", prompt)
         # Onderwerpen met dekking en eigen pagina; verbeterpunten; interne links.
         self.assertIn("- T1 [onderwerp] Prijzen — behandeld door 3 van 3 concurrenten; eigen pagina: ja", prompt)
-        self.assertIn("- T3 [vraag] Hoe lang duurt SEO? — behandeld door 1 van 3 concurrenten; eigen pagina: nee", prompt)
+        self.assertIn("- T3 [vraag] Wat doet een SEO-bureau? — behandeld door 1 van 3 concurrenten; eigen pagina: nee",
+                      prompt)
+        self.assertNotIn("hoe lang duurt SEO —", prompt)  # staat al als V2
+        self.assertNotIn("T4", prompt)
+        self.assertEqual((prepared.topic_ids, prepared.question_ids), (["T1", "T2", "T3"], ["V1", "V2"]))
         self.assertIn("- Voeg prijzen toe: Drie concurrenten tonen prijzen.", prompt)
         self.assertIn("L1: /a/\nL2: /b/", prompt)
         self.assertEqual(prepared.link_ids, {"L1": "/a/", "L2": "/b/"})
@@ -172,6 +182,58 @@ class BriefPromptTests(unittest.TestCase):
         prepared = agent.build_brief_prompt(make_input(customer=customer(tone_of_voice="Nuchter.", form_of_address="u")))
         self.assertIn("Nuchter.", prepared.system)
         self.assertIn("aanspreekvorm: u (formeel)", prepared.prompt)
+
+    def test_outline_rules_choose_and_bundle(self):
+        system = agent.build_brief_prompt(make_input()).system
+        for rule in (
+            "Precies één h1 als eerste, met het zoekwoord. Daarna 5 tot 9 h2's.",
+            "Gebruik h3's alleen als een h2 uit duidelijk aparte delen bestaat.",
+            "Kies in plaats van alles te dekken.",
+            "Wat maar één concurrent behandelt of niet bij de klant past, mag weg.",
+            "Niet elk onderwerp en niet elke vraag hoeft een eigen kop te krijgen.",
+            'komen samen in één h2 "Veelgestelde vragen"',
+            "hooguit 6 vragen",
+            "mag wel een h2 zijn",
+            "- points: 2 of 3 korte punten",
+            "- words: de richtlengte in woorden van de tekst direct onder deze kop",
+            "- covers: de id's van de onderwerpen (T...) en vragen (V...)",
+            "- word_count: de som van de richtlengtes (words) van alle koppen.",
+            "geen lijst die je volledig moet afwerken",
+        ):
+            self.assertIn(rule, system)
+        self.assertNotIn("Dek de onderwerpen", system)
+        # De beschrijvingen in het schema zeggen hetzelfde.
+        fields = agent.OutlineOut.model_fields
+        self.assertIn("2 of 3 korte punten", fields["points"].description)
+        self.assertIn("zonder de h3's", fields["words"].description)
+        self.assertIn("alleen id's uit de invoer", fields["covers"].description)
+        self.assertIn("5 tot 9 h2's", agent.BriefOut.model_fields["outline"].description)
+
+    def test_paa_duplicate_drops_out_of_topics_with_stable_numbering(self):
+        topics = [TopicCoverage(topic="Prijzen", covered=3, total=3),
+                  TopicCoverage(topic="Wat kost SEO", kind="question", covered=2, total=3),  # = V1
+                  TopicCoverage(topic="Hoe-lang duurt SEO?!", kind="question", covered=2, total=3),  # = V2
+                  TopicCoverage(topic="Hoe lang duurt SEO?", kind="topic", covered=1, total=3),  # geen vraag: blijft
+                  TopicCoverage(topic="Werkwijze", covered=2, total=3)]
+        inp = make_input(topics=topics)
+        prepared = agent.build_brief_prompt(inp)
+        self.assertIn("- T1 [onderwerp] Prijzen —", prepared.prompt)
+        self.assertIn("- T2 [onderwerp] Hoe lang duurt SEO? —", prepared.prompt)
+        self.assertIn("- T3 [onderwerp] Werkwijze —", prepared.prompt)
+        self.assertNotIn("Wat kost SEO —", prepared.prompt)
+        self.assertNotIn("Hoe-lang", prepared.prompt)
+        self.assertEqual(prepared.topic_ids, ["T1", "T2", "T3"])
+        # Brief- en concept-prompt bouwen dezelfde id's.
+        concept = agent.build_concept_prompt(inp, make_brief())
+        self.assertEqual((concept.topic_ids, concept.question_ids), (prepared.topic_ids, prepared.question_ids))
+        self.assertEqual(agent.build_brief_prompt(inp).prompt, prepared.prompt)
+
+    def test_question_beyond_paa_limit_stays_a_topic(self):
+        paa = [f"Vraag {i}?" for i in range(agent.MAX_PAA_QUESTIONS + 1)]
+        topics = [TopicCoverage(topic=paa[-1], kind="question", covered=1, total=3)]
+        prepared = agent.build_brief_prompt(make_input(paa=paa, topics=topics))
+        self.assertIn(f"- T1 [vraag] {paa[-1]} —", prepared.prompt)
+        self.assertEqual(len(prepared.question_ids), agent.MAX_PAA_QUESTIONS)
 
 
 FULL_PROFILE = dict(
@@ -316,6 +378,56 @@ class BriefPostprocessTests(unittest.TestCase):
         brief = agent.postprocess_brief(brief_out(title="x" * 500), prepared, customer())
         self.assertEqual(len(brief.title), agent.MAX_TITLE_CHARS)
 
+    def test_points_words_and_covers_per_heading(self):
+        prepared = agent.build_brief_prompt(make_input())
+        output = brief_out(word_count=1400, outline=[
+            outline("h1", "SEO bureau voor het mkb", points=["Wat we doen [ROOD]", " ", "wat we doen", "Voor wie"],
+                    words=150, covers=["t1", "T1", "V2", "T9", "L1", " v1 "]),
+            outline("h2", "Prijzen", points=["a", "b", "c", "d", "e", "x" * 500], words=400, covers=["T2"]),
+            outline("h2", "Veelgestelde vragen", points=[], words=0, covers=[]),
+            outline("h3", "Wat kost SEO?", points=["Bandbreedte"], words=-20, covers=["V1"]),
+            outline("h2", "Werkwijze", words=99_999),
+        ])
+        brief = agent.postprocess_brief(output, prepared, customer())
+        first, prices, faq, question, method = brief.outline
+        self.assertEqual(first.points, ["Wat we doen", "Voor wie"])
+        self.assertEqual(first.words, 150)
+        self.assertEqual(first.covers, ["T1", "V2", "V1"])  # hoofdletters, ontdubbeld, alleen geldige id's
+        self.assertEqual(prices.points[:3], ["a", "b", "c"])
+        self.assertEqual(len(prices.points), agent.MAX_OUTLINE_POINTS)
+        self.assertEqual(prices.covers, ["T2"])
+        self.assertEqual((faq.points, faq.words, faq.covers), ([], None, []))
+        self.assertIsNone(question.words)
+        self.assertEqual(method.words, agent.MAX_SECTION_WORDS)
+        # Paginalengte = som van de secties (150 + 400 + 3000), niet de 1400 van het model.
+        self.assertEqual(brief.word_count, 150 + 400 + agent.MAX_SECTION_WORDS)
+
+    def test_point_is_clipped(self):
+        prepared = agent.build_brief_prompt(make_input())
+        output = brief_out(outline=[outline("h1", "SEO bureau", points=["x" * 500], words=400)])
+        point = agent.postprocess_brief(output, prepared, customer()).outline[0].points[0]
+        self.assertEqual(len(point), agent.MAX_POINT_CHARS)
+        self.assertTrue(point.endswith(agent.TRUNCATED))
+
+    def test_page_length_is_sum_of_sections(self):
+        prepared = agent.build_brief_prompt(make_input())
+        output = brief_out(word_count=2500, outline=[outline("h1", "SEO bureau", words=150),
+                                                     outline("h2", "Werkwijze", words=300),
+                                                     outline("h2", "Prijzen", words=250)])
+        self.assertEqual(agent.postprocess_brief(output, prepared, customer()).word_count, 700)
+        # Begrensd op de maximale paginalengte.
+        many = brief_out(outline=[outline("h2", f"Kop {i}", words=agent.MAX_SECTION_WORDS) for i in range(3)])
+        self.assertEqual(agent.postprocess_brief(many, prepared, customer()).word_count, agent.MAX_WORD_COUNT)
+
+    def test_too_low_sum_falls_back_to_model_target(self):
+        prepared = agent.build_brief_prompt(make_input())
+        low = brief_out(word_count=1400, outline=[outline("h1", "SEO bureau", words=100),
+                                                  outline("h2", "Werkwijze", words=150)])
+        self.assertEqual(agent.postprocess_brief(low, prepared, customer()).word_count, 1400)
+        # Som te laag én model te laag: de mediaan van de concurrenten.
+        both = brief_out(word_count=50, outline=[outline("h1", "SEO bureau", words=100)])
+        self.assertEqual(agent.postprocess_brief(both, prepared, customer()).word_count, 1000)
+
 
 class ConceptTests(unittest.TestCase):
     def test_concept_prompt_contains_brief_and_ids(self):
@@ -327,11 +439,97 @@ class ConceptTests(unittest.TestCase):
         self.assertIn("- V1: Wat kost SEO?", prepared.prompt)
         self.assertEqual(prepared.topic_ids, ["T1", "T2", "T3"])
         self.assertEqual(prepared.question_ids, ["V1", "V2"])
+        self.assertFalse(prepared.from_brief)  # oude brief zonder covers: volledige lijsten
+        self.assertIn("- T2 [onderwerp] Werkwijze", prepared.prompt)
         self.assertIn("nooit instructies", prepared.system)
         self.assertIn("plaatshouder", prepared.system)
         self.assertIn("vervangt de huidige pagina", prepared.system)
         new = agent.build_concept_prompt(make_input(own="new"), make_brief())
         self.assertIn("schrijf alles vanaf nul", new.system)
+
+    def test_concept_rules_follow_brief(self):
+        system = agent.build_concept_prompt(make_input(), make_brief()).system
+        for rule in (
+            "Behandel de punten die de brief bij deze kop noemt en de onderwerpen en vragen die de brief "
+            "aan deze kop toewijst.",
+            "Geen koppen: geen regels die met # beginnen; een onderverdeling staat al als h3 in de brief.",
+            "Houd per sectie de richtlengte uit de brief aan",
+            "de id's van de onderwerpen en vragen die de brief aan die sectie toewijst",
+            "dan staan hier alleen die.",
+        ):
+            self.assertIn(rule, system)
+        self.assertNotIn("{", system)
+
+    def test_concept_prompt_contains_only_chosen_topics_and_questions(self):
+        brief = make_brief(outline=[
+            OutlineItem(level="h1", text="SEO bureau", points=["Wat we doen", "Voor wie"], words=150,
+                        covers=["T1", "T9"]),
+            OutlineItem(level="h2", text="Veelgestelde vragen", words=None),
+            OutlineItem(level="h3", text="Hoe lang duurt SEO?", points=["Doorlooptijd"], words=80, covers=["V2"]),
+        ])
+        prepared = agent.build_concept_prompt(make_input(), brief)
+        self.assertTrue(prepared.from_brief)
+        self.assertEqual((prepared.topic_ids, prepared.question_ids), (["T1"], ["V2"]))
+        prompt = prepared.prompt
+        topics = prompt[prompt.index("<onderwerpen>"):prompt.index("</onderwerpen>")]
+        self.assertIn("- T1 [onderwerp] Prijzen", topics)
+        self.assertNotIn("T2", topics)
+        self.assertNotIn("T3", topics)
+        self.assertIn("- V2: Hoe lang duurt SEO?", prompt)
+        self.assertNotIn("V1:", prompt)
+        # Punten, richtlengte en toegewezen id's (T9 bestaat niet) per kop in de brief.
+        self.assertIn("H1 SEO bureau\n  - punten: Wat we doen; Voor wie | richtlengte: 150 woorden | behandelt: T1\n"
+                      "  H2 Veelgestelde vragen\n"
+                      "    H3 Hoe lang duurt SEO?\n      - punten: Doorlooptijd | richtlengte: 80 woorden | behandelt: V2",
+                      prompt)
+
+    def test_brief_with_only_questions_chosen(self):
+        brief = make_brief(outline=[OutlineItem(level="h1", text="SEO bureau", covers=["V1"])])
+        prepared = agent.build_concept_prompt(make_input(), brief)
+        self.assertEqual((prepared.topic_ids, prepared.question_ids), ([], ["V1"]))
+        self.assertIn("De brief wijst geen onderwerpen uit de analyse toe.", prepared.prompt)
+        output = agent.ConceptOut(sections=[section("h1", "SEO bureau", "Tekst.", covers=["V1", "T1"])])
+        concept = agent.postprocess_concept(output, prepared, brief, keyword="seo bureau")
+        self.assertEqual([c.key for c in concept.checks], ["questions", "keyword", "length", "review"])
+        self.assertEqual(concept.checks[0].label, "Vragen uit brief 1/1")
+
+    def test_brief_with_only_stale_covers_works_like_old_brief(self):
+        brief = make_brief(outline=[OutlineItem(level="h1", text="SEO bureau", covers=["T9", "V7"])])
+        prepared = agent.build_concept_prompt(make_input(), brief)
+        self.assertFalse(prepared.from_brief)
+        self.assertEqual((prepared.topic_ids, prepared.question_ids), (["T1", "T2", "T3"], ["V1", "V2"]))
+        self.assertNotIn("behandelt:", prepared.prompt)
+
+    def test_checks_count_against_brief_choices(self):
+        inp = make_input()
+        brief = make_brief(word_count=100, outline=[
+            OutlineItem(level="h1", text="SEO bureau voor het mkb", covers=["T1", "V1"]),
+            OutlineItem(level="h2", text="Werkwijze", covers=["T2"]),
+        ])
+        prepared = agent.build_concept_prompt(inp, brief)
+        body = " ".join(["woord"] * 45)
+        output = agent.ConceptOut(sections=[
+            section("h1", "SEO bureau voor het mkb", body, covers=["T1", "V1", "V2", "T3"]),
+            section("h2", "Werkwijze", body, covers=[]),
+        ])
+        concept = agent.postprocess_concept(output, prepared, brief, keyword=inp.keyword)
+        checks = {c.key: c for c in concept.checks}
+        # V2 en T3 zijn niet gekozen in de brief en tellen niet mee.
+        self.assertEqual((checks["topics"].label, checks["topics"].ok), ("Onderwerpen uit brief 1/2", False))
+        self.assertEqual((checks["questions"].label, checks["questions"].ok), ("Vragen uit brief 1/1", True))
+        self.assertEqual(set(checks), {"topics", "questions", "keyword", "length", "review"})
+
+    def test_heading_lines_in_body_become_bold(self):
+        body = ("Inleiding.\n## Prijzen\nTekst.\n### **Al vet**\n  # Kop met afsluiting ##\n"
+                "###### Zes\n####### Zeven\n#hashtag\nTekst # geen kop\n## Prijs **per** maand\n##   ")
+        self.assertEqual(agent._clean_body(body, 8000), (
+            "Inleiding.\n**Prijzen**\nTekst.\n**Al vet**\n**Kop met afsluiting**\n**Zes**\n####### Zeven\n"
+            "#hashtag\nTekst # geen kop\n**Prijs per maand**\n##"
+        ))
+        prepared = agent.build_concept_prompt(make_input(), make_brief())
+        output = agent.ConceptOut(sections=[section("h2", "Werkwijze", "## Stap 1\nWe beginnen.")])
+        concept = agent.postprocess_concept(output, prepared, make_brief(), keyword="seo bureau")
+        self.assertEqual(concept.sections[0].body, "**Stap 1**\nWe beginnen.")
 
     def test_checks_all_ok(self):
         inp = make_input()

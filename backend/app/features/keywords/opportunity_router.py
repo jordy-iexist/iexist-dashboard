@@ -30,6 +30,7 @@ from app.db.models import (
     CustomerWebsite,
 )
 from app.db.session import get_db
+from app.features.competitor_analysis.services.upcoming_briefs import upcoming_brief_rows
 from app.features.keywords.mappers import customer_domain
 from app.features.keywords.opportunity_mappers import NO_WEBSITE_MESSAGE, blocked_of, to_overview
 from app.features.keywords.opportunity_schemas import (
@@ -73,7 +74,14 @@ def _find(db: Session, customer_id: str) -> Row | None:
 
 
 def _briefs(db: Session, customer_id: str) -> dict[str, BriefRef]:
-    """De nieuwste content brief per `keyword_key` voor deze klant."""
+    """Per `keyword_key` voor deze klant: status `analysis` als er een lopende analyse met
+    `auto_brief` is waar nog een brief uit komt (nieuwste analyse; gaat vóór een oudere brief),
+    anders de nieuwste content brief. Vastgelopen analyses worden eerst `failed`."""
+    briefs: dict[str, BriefRef] = {}
+    for upcoming in upcoming_brief_rows(db, customer_id):
+        if upcoming.keyword_key and upcoming.keyword_key not in briefs:
+            briefs[upcoming.keyword_key] = BriefRef(status="analysis", analysis_id=upcoming.analysis_id,
+                                                    keyword_id=upcoming.keyword_id)
     rows = (
         db.query(ContentBrief.status, ContentBrief.analysis_id, ContentBrief.keyword_id,
                  CompetitorAnalysisKeyword.keyword_key)
@@ -82,7 +90,6 @@ def _briefs(db: Session, customer_id: str) -> dict[str, BriefRef]:
         .order_by(ContentBrief.updated_at.desc(), ContentBrief.id.desc())
         .all()
     )
-    briefs: dict[str, BriefRef] = {}
     for status, analysis_id, keyword_id, key in rows:
         if key and key not in briefs:
             briefs[key] = BriefRef(status=str(status or ""), analysis_id=analysis_id, keyword_id=keyword_id)

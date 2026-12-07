@@ -35,7 +35,7 @@ import {
   type KeywordDetailOverview,
   type RecentKeywordDetail,
 } from "@/lib/keyword-detail"
-import { opportunitiesHref } from "@/lib/keyword-opportunities"
+import { isBriefInProgress, opportunitiesHref, type OpportunityBrief } from "@/lib/keyword-opportunities"
 import { cn } from "@/lib/utils"
 
 export type ZoekwoordDetailViewProps = {
@@ -47,6 +47,10 @@ export type ZoekwoordDetailViewProps = {
 }
 
 const POLL_INTERVAL_MS = 3000
+/** Rustiger verversen zolang er alleen een analyse of brief loopt (dat duurt minuten). */
+const BRIEF_POLL_INTERVAL_MS = 5000
+/** Zoveel rondes nog verversen nadat de analyse voor een brief klaar is. */
+const GRACE_ROUNDS = 2
 
 const COUNTRY_LABELS: Record<string, string> = { nl: "Nederland", be: "België" }
 
@@ -247,20 +251,44 @@ function DetailSkeleton({ label }: { label: string }) {
   )
 }
 
-/** "Content brief maken", of een link naar de bestaande brief. */
+/**
+ * De brief zoals het scherm hem toont: die van de server, of direct na het starten (nog voor de
+ * eerste verversing) een lopende analyse zonder zoekwoord-id.
+ */
+type BriefState = Omit<OpportunityBrief, "keyword_id"> & { keyword_id: string | null }
+
+/**
+ * "Content brief maken"; "Analyse loopt…" (link naar de analyse) zolang de concurrentieanalyse
+ * voor de brief loopt; anders een link naar de bestaande brief.
+ */
 function BriefButton({
-  overview,
+  brief,
+  ready,
   customerId,
   onBrief,
   className,
 }: {
-  overview: KeywordDetailOverview | null
+  brief: BriefState | null
+  /** Het zoekwoord is geladen. */
+  ready: boolean
   customerId: string
   onBrief: () => void
   className?: string
 }) {
-  const brief = overview?.brief
-  if (brief) {
+  if (brief?.status === "analysis") {
+    return (
+      <Button asChild variant="outline" className={cn("font-semibold", className)}>
+        <Link
+          href={analysisHref(customerId, brief.analysis_id, brief.keyword_id)}
+          title="De concurrentieanalyse loopt; de brief start automatisch zodra die klaar is."
+        >
+          <Loader2 className="animate-spin" aria-hidden="true" />
+          Analyse loopt…
+        </Link>
+      </Button>
+    )
+  }
+  if (brief && brief.keyword_id) {
     const label =
       brief.status === "completed" ? "Brief bekijken" : brief.status === "failed" ? "Brief mislukt" : "Brief wordt gemaakt"
     return (
@@ -273,7 +301,7 @@ function BriefButton({
     )
   }
   return (
-    <Button onClick={onBrief} disabled={!overview} className={cn("font-semibold", className)}>
+    <Button onClick={onBrief} disabled={!ready} className={cn("font-semibold", className)}>
       <FileText aria-hidden="true" />
       Content brief maken
     </Button>
@@ -288,13 +316,27 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionInfo, setActionInfo] = useState<string | null>(null)
   const [briefTargets, setBriefTargets] = useState<BriefTarget[] | null>(null)
-  const [briefStarted, setBriefStarted] = useState<string | null>(null)
+  // Net een brief gestart (analyse-id en tijdstip): overbrugt het gat tot de eerste verversing die
+  // ná de start begon. Daarna bepaalt de serverstatus (`brief.status === "analysis"`) knop en melding.
+  const [briefStarted, setBriefStarted] = useState<{ analysisId: string; at: number } | null>(null)
+  // Na het einde van de analyse nog een paar rondes verversen: de worker maakt de brief pas direct
+  // ná `completed` aan, dus een ronde daartussen ziet even geen brief.
+  const [graceRounds, setGraceRounds] = useState(0)
   // Een nieuw zoekwoord (status `idle`) wordt één keer vanzelf opgehaald.
   const autoStarted = useRef(false)
 
+  /** Nieuwe stand van de server; `requestedAt` = wanneer die is opgevraagd. */
+  function applyOverview(next: KeywordDetailOverview, requestedAt: number) {
+    const analysisEnded = overview?.brief?.status === "analysis" && !isBriefInProgress(next.brief)
+    setOverview(next)
+    setGraceRounds((rounds) => (analysisEnded ? GRACE_ROUNDS : Math.max(0, rounds - 1)))
+    setBriefStarted((current) => (current && requestedAt >= current.at ? null : current))
+  }
+
   async function reload() {
+    const requestedAt = Date.now()
     const latest = await fetchKeywordDetail(customerId, keyword).catch(() => null)
-    if (latest) setOverview(latest)
+    if (latest) applyOverview(latest, requestedAt)
   }
 
   async function start() {
@@ -351,12 +393,24 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
     if (!active) setActionInfo(null)
   }
 
+  const serverBrief = overview?.brief ?? null
+  // Direct na de start, zolang de server de analyse nog niet heeft gemeld: als lopende analyse tonen.
+  const brief: BriefState | null =
+    serverBrief ??
+    (briefStarted ? { status: "analysis", analysis_id: briefStarted.analysisId, keyword_id: null } : null)
+  const briefAnalysis = brief?.status === "analysis" ? brief : null
+
+  // Ook verversen zolang de analyse voor de brief loopt of de brief nog wordt gemaakt, zodat de knop
+  // vanzelf "Brief wordt gemaakt" en daarna "Brief bekijken" wordt.
+  const briefPolling = briefStarted !== null || isBriefInProgress(serverBrief) || graceRounds > 0
+
   const { failing } = usePolling(
     async () => {
-      setOverview(await fetchKeywordDetail(customerId, keyword))
+      const requestedAt = Date.now()
+      applyOverview(await fetchKeywordDetail(customerId, keyword), requestedAt)
     },
-    active,
-    POLL_INTERVAL_MS
+    active || briefPolling,
+    active ? POLL_INTERVAL_MS : BRIEF_POLL_INTERVAL_MS
   )
 
   const data = overview?.data ?? null
@@ -434,7 +488,7 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
               Toevoegen aan cluster
             </Button>
           </span>
-          <BriefButton overview={overview} customerId={customerId} onBrief={openBrief} />
+          <BriefButton brief={brief} ready={overview !== null} customerId={customerId} onBrief={openBrief} />
         </div>
       </header>
 
@@ -454,17 +508,17 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
         <DetailSkeleton label="Zoekwoorddetail laden" />
       ) : (
         <>
-          {(actionError || actionInfo || briefStarted || failing || overview.status === "failed" || (active && data)) && (
+          {(actionError || actionInfo || briefAnalysis || failing || overview.status === "failed" || (active && data)) && (
             <div className="space-y-2">
               {actionError && <Notice tone="red">{actionError}</Notice>}
               {actionInfo && <Notice tone="neutral">{actionInfo}</Notice>}
-              {briefStarted && (
+              {briefAnalysis && (
                 <Notice
                   tone="neutral"
                   action={
                     <div className="flex flex-wrap gap-2">
                       <Button asChild variant="outline" size="sm">
-                        <Link href={analysisHref(customerId, briefStarted)}>
+                        <Link href={analysisHref(customerId, briefAnalysis.analysis_id, briefAnalysis.keyword_id)}>
                           Naar de analyse
                           <ArrowRight aria-hidden="true" />
                         </Link>
@@ -526,7 +580,13 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
                   data={data}
                   aiConfigured={overview.ai_configured}
                   action={
-                    <BriefButton overview={overview} customerId={customerId} onBrief={openBrief} className="w-full" />
+                    <BriefButton
+                      brief={brief}
+                      ready={overview !== null}
+                      customerId={customerId}
+                      onBrief={openBrief}
+                      className="w-full"
+                    />
                   }
                 />
               </div>
@@ -568,7 +628,7 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
         estimate={overview?.brief_estimate ?? null}
         onClose={() => setBriefTargets(null)}
         onStarted={(analysis) => {
-          setBriefStarted(analysis.id)
+          setBriefStarted({ analysisId: analysis.id, at: Date.now() })
           void reload()
         }}
       />
@@ -584,7 +644,9 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
  *   vanzelf. Zolang er een run loopt wordt elke 3 seconden ververst; oude gegevens blijven dan
  *   zichtbaar met een balk "Wordt vernieuwd…".
  * - "Content brief maken" start een concurrentieanalyse met `auto_brief` (zoals bij Zoekwoordkansen);
- *   bestaat er al een brief, dan wordt het een link naar die brief.
+ *   zolang die loopt (`brief.status === "analysis"`) staan er een link "Analyse loopt…" en de melding
+ *   "Concurrentieanalyse gestart", ook na verversen. Bestaat er al een brief, dan wordt het een link
+ *   naar die brief. Zolang de analyse of de brief loopt wordt elke 5 seconden ververst.
  */
 export function ZoekwoordDetailView(props: ZoekwoordDetailViewProps) {
   if (!props.keyword) return <KeywordSearch customerId={props.customerId} customerName={props.customerName} />

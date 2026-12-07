@@ -2,11 +2,13 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { Check, CircleAlert, Copy, FileText, Loader2, RotateCcw } from "lucide-react"
+import { Check, Copy, FileText, Loader2, RefreshCw, RotateCcw } from "lucide-react"
 
-import { BriefCard } from "@/components/klanten/analyses/brief/BriefCard"
+import { BriefSummary } from "@/components/klanten/analyses/brief/BriefSummary"
 import { ConceptCard, ConceptCopyText, conceptMarkdown } from "@/components/klanten/analyses/brief/ConceptCard"
-import { formatShortDate, formatUsd, ResultCard } from "@/components/klanten/analyses/result-parts"
+import { RebuildBriefDialog } from "@/components/klanten/analyses/brief/RebuildBriefDialog"
+import { formatShortDate, formatUsd } from "@/components/klanten/analyses/result-parts"
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Pill, PollingFailedNotice } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -22,6 +24,8 @@ import {
 import {
   fetchBrief,
   isBriefActive,
+  isLegacyBrief,
+  regenerateBrief,
   regenerateConcept,
   startBrief,
   type ContentBrief,
@@ -68,12 +72,19 @@ function targetPath(url: string) {
   }
 }
 
-/** Welke stap loopt er: de brief, of (als die er al is) de concepttekst. */
-function runningLabel(brief: ContentBrief) {
-  if (brief.status === "concept" || (brief.status === "pending" && brief.brief !== null)) {
-    return "Concepttekst wordt geschreven…"
-  }
-  return "Brief wordt opgesteld…"
+/** Welke actie is er op dit scherm net gestart; nodig om `pending` te kunnen duiden. */
+type StartedAction = "start" | "concept" | "rebuild"
+
+/**
+ * Welke stap loopt er. Bij `pending` is aan de status niet te zien of de brief of de tekst volgt
+ * (er kan al een brief staan bij "Brief opnieuw maken"); dan helpt de actie die hier net is gestart.
+ */
+function runningLabel(brief: ContentBrief, started: StartedAction | null) {
+  if (brief.status === "brief") return "Brief wordt opgesteld…"
+  if (brief.status === "concept") return "Concepttekst wordt geschreven…"
+  if (started === "rebuild") return "In de wachtrij: de brief en daarna de tekst worden opnieuw gemaakt…"
+  if (started === "concept") return "In de wachtrij: de tekst wordt opnieuw geschreven…"
+  return "In de wachtrij…"
 }
 
 // --- Kleine onderdelen ----------------------------------------------------------------------
@@ -125,21 +136,8 @@ function Breadcrumb({
   )
 }
 
-function ErrorBlock({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
-  return (
-    <div
-      role="alert"
-      className="flex flex-wrap items-center gap-3 rounded-md border border-red-300 bg-card px-3 py-2 text-sm text-red-700 dark:text-red-300"
-    >
-      <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 flex-1">{children}</span>
-      {action}
-    </div>
-  )
-}
-
-/** Melding in plaats van de inhoud (niet gevonden, ontbrekend zoekwoord, laadfout). */
-function Notice({ title, children, action }: { title?: string; children: React.ReactNode; action?: React.ReactNode }) {
+/** Grote melding in plaats van de inhoud (niet gevonden, ontbrekend zoekwoord, laadfout, nog geen brief). */
+function EmptyState({ title, children, action }: { title?: string; children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed bg-card px-6 py-10 text-center">
       {title && <p className="text-base font-semibold">{title}</p>}
@@ -190,11 +188,17 @@ function WorkflowBar() {
 /**
  * Content brief en concepttekst voor één zoekwoord van een analyse (Figma 04, node 1:182).
  *
+ * Indeling: kop → meldingen → drie compacte kaarten (doel, title & meta, randvoorwaarden) →
+ * "Structuur & tekst" (per sectie wat erin moet, richtlengte en geschreven tekst) → workflowbalk.
+ *
  * - Bij het openen worden de analyse (voor het zoekwoord en de kruimel) en de brief opgehaald.
  *   Geen brief (404) → lege staat met "Content brief maken".
  * - Zolang de brief loopt (`pending`/`brief`/`concept`) wordt hij elke 3 seconden ververst; de
- *   brief staat er al zodra die stap klaar is, ook als de concepttekst nog loopt.
- * - "Opnieuw genereren" schrijft alleen de tekst opnieuw; de vorige tekst blijft gedimd staan.
+ *   structuur staat er al zodra de brief klaar is, ook als de concepttekst nog loopt.
+ * - "Tekst opnieuw schrijven" (in de kaart) schrijft alleen de tekst opnieuw; "Brief opnieuw maken"
+ *   (in de kop, na bevestiging) maakt de brief én de tekst opnieuw. In beide gevallen blijft de
+ *   vorige versie gedimd staan tot de nieuwe er is.
+ * - Een brief met de oude opzet (geen punten per sectie) krijgt een melding met dezelfde knop.
  */
 export function ContentBriefView({ customerId, customerName, analysisId, keywordId }: ContentBriefViewProps) {
   const [analysis, setAnalysis] = useState<AnalysisDetail | null>(null)
@@ -205,6 +209,9 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
   const [attempt, setAttempt] = useState(0)
   const [starting, setStarting] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
+  const [rebuilding, setRebuilding] = useState(false)
+  const [confirmRebuild, setConfirmRebuild] = useState(false)
+  const [started, setStarted] = useState<StartedAction | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
@@ -258,6 +265,7 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
     try {
       setBrief(await startBrief(analysisId, keywordId))
       setBriefError(null)
+      setStarted("start")
     } catch (err) {
       if (err instanceof CompetitorAnalysisError && err.status === 409) {
         // Bestaat al of loopt al: de actuele stand tonen.
@@ -280,12 +288,29 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
     setActionError(null)
     try {
       setBrief(await regenerateConcept(analysisId, keywordId))
+      setStarted("concept")
     } catch (err) {
       setActionError(errorMessage(err))
       const latest = await fetchBrief(analysisId, keywordId).catch(() => null)
       if (latest) setBrief(latest)
     } finally {
       setRegenerating(false)
+    }
+  }
+
+  async function rebuild() {
+    if (!keywordId) return
+    setRebuilding(true)
+    setActionError(null)
+    try {
+      setBrief(await regenerateBrief(analysisId, keywordId))
+      setStarted("rebuild")
+    } catch (err) {
+      setActionError(errorMessage(err))
+      const latest = await fetchBrief(analysisId, keywordId).catch(() => null)
+      if (latest) setBrief(latest)
+    } finally {
+      setRebuilding(false)
     }
   }
 
@@ -332,9 +357,9 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
     return (
       <div className="space-y-6">
         {breadcrumb}
-        <Notice title="Geen zoekwoord gekozen" action={<BackToAnalyses customerId={customerId} />}>
+        <EmptyState title="Geen zoekwoord gekozen" action={<BackToAnalyses customerId={customerId} />}>
           Open de content brief vanuit het resultaat van een analyse, via de knop “Content brief maken”.
-        </Notice>
+        </EmptyState>
       </div>
     )
   }
@@ -343,14 +368,14 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
     return (
       <div className="space-y-6">
         {breadcrumb}
-        <Notice
+        <EmptyState
           title={analysisError ? "Analyse niet gevonden" : "Zoekwoord niet gevonden"}
           action={<BackToAnalyses customerId={customerId} />}
         >
           {analysisError
             ? "Deze analyse bestaat niet (meer) of hoort bij een andere klant."
             : "Dit zoekwoord hoort niet bij deze analyse."}
-        </Notice>
+        </EmptyState>
       </div>
     )
   }
@@ -362,7 +387,7 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
     return (
       <div className="space-y-6">
         {breadcrumb}
-        <Notice
+        <EmptyState
           action={
             <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
               <RotateCcw />
@@ -371,7 +396,7 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
           }
         >
           De content brief kon niet worden opgehaald: {(briefError && !briefMissing ? briefError : analysisError)?.message}
-        </Notice>
+        </EmptyState>
       </div>
     )
   }
@@ -387,10 +412,12 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
           <Skeleton className="h-9 w-80 max-w-full" />
           <Skeleton className="h-4 w-96 max-w-full" />
         </div>
-        <div className="grid items-start gap-6 lg:grid-cols-[420px_minmax(0,1fr)]">
-          <Skeleton className="h-96 w-full rounded-xl" />
-          <Skeleton className="h-96 w-full rounded-xl" />
+        <div className="grid gap-4 lg:grid-cols-3">
+          <Skeleton className="h-36 w-full rounded-xl" />
+          <Skeleton className="h-36 w-full rounded-xl" />
+          <Skeleton className="h-36 w-full rounded-xl" />
         </div>
+        <Skeleton className="h-96 w-full rounded-xl" />
       </div>
     )
   }
@@ -411,8 +438,8 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
           {breadcrumb}
           {title}
         </header>
-        {actionError && <ErrorBlock>{actionError}</ErrorBlock>}
-        <Notice
+        {actionError && <Notice tone="red">{actionError}</Notice>}
+        <EmptyState
           title="Nog geen content brief"
           action={
             // Een uitgeschakelde knop krijgt geen muisgebeurtenissen; de uitleg staat op de omhulling.
@@ -424,10 +451,11 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
             </span>
           }
         >
-          Claude stelt op basis van deze analyse een content brief op (doel, title en meta, structuur en randvoorwaarden)
-          en schrijft daarna een concepttekst om te reviewen. Er wordt niets gepubliceerd.
+          Claude stelt op basis van deze analyse een content brief op: doel, title en meta, randvoorwaarden en een
+          structuur met per sectie wat erin moet en een richtlengte. Daarna schrijft Claude per sectie een
+          concepttekst om te reviewen. Er wordt niets gepubliceerd.
           {!keywordReady && <span className="mt-2 block">{NOT_READY_TEXT}</span>}
-        </Notice>
+        </EmptyState>
       </div>
     )
   }
@@ -442,6 +470,9 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
   ]
   const failed = brief.status === "failed"
   const concept = brief.concept
+  const legacy = brief.brief !== null && !active && isLegacyBrief(brief.brief)
+  const busy = active || rebuilding || regenerating
+  const busyTitle = "Er loopt al een run; wacht tot die klaar is."
 
   return (
     <div className="space-y-6">
@@ -458,25 +489,39 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
             ))}
           </p>
         </div>
-        {concept && (
-          <Button variant="outline" onClick={copyText} className="shrink-0">
-            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-            {copied ? "Gekopieerd" : "Kopieer tekst"}
-          </Button>
+        {(brief.brief || concept) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {brief.brief && (
+              // Een uitgeschakelde knop krijgt geen muisgebeurtenissen; de uitleg staat op de omhulling.
+              <span title={busy ? busyTitle : "Maakt de brief én de concepttekst opnieuw."}>
+                <Button variant="outline" onClick={() => setConfirmRebuild(true)} disabled={busy}>
+                  {rebuilding ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+                  Brief opnieuw maken
+                </Button>
+              </span>
+            )}
+            {concept && (
+              <Button variant="outline" onClick={copyText}>
+                {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                {copied ? "Gekopieerd" : "Kopieer tekst"}
+              </Button>
+            )}
+          </div>
         )}
       </header>
 
       {active && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          {runningLabel(brief)}
+          {runningLabel(brief, started)}
         </p>
       )}
       <PollingFailedNotice failing={failing} />
-      {actionError && <ErrorBlock>{actionError}</ErrorBlock>}
-      {copyError && <ErrorBlock>{copyError}</ErrorBlock>}
+      {actionError && <Notice tone="red">{actionError}</Notice>}
+      {copyError && <Notice tone="red">{copyError}</Notice>}
       {failed && (
-        <ErrorBlock
+        <Notice
+          tone="red"
           action={
             <Button size="sm" variant="outline" onClick={start} disabled={starting}>
               {starting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
@@ -486,41 +531,52 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
         >
           Het maken van de content brief is mislukt: {brief.error_message?.trim() || "onbekende fout"}.
           {brief.brief ? " Wat wel klaar is, staat hieronder." : ""}
-        </ErrorBlock>
+        </Notice>
+      )}
+      {legacy && (
+        <Notice
+          tone="neutral"
+          action={
+            <Button size="sm" variant="outline" onClick={() => setConfirmRebuild(true)} disabled={busy}>
+              <RefreshCw aria-hidden="true" />
+              Brief opnieuw maken
+            </Button>
+          }
+        >
+          Deze brief is gemaakt met de oude opzet, zonder toelichting en richtlengte per sectie. Maak hem opnieuw
+          voor een kortere structuur met per sectie wat erin moet.
+        </Notice>
       )}
 
-      <div className="grid items-start gap-6 lg:grid-cols-[420px_minmax(0,1fr)]">
-        {brief.brief ? (
-          <BriefCard brief={brief.brief} customerId={customerId} />
-        ) : (
-          <ResultCard id="content-brief" title="Content brief" description="Automatisch opgesteld uit de concurrentieanalyse.">
-            {active ? (
-              <p role="status" className="flex items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-sm text-muted-foreground">
-                <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
-                Brief wordt opgesteld…
-              </p>
-            ) : (
-              <p className="rounded-lg border border-dashed px-4 py-5 text-sm text-muted-foreground">
-                De brief kon niet worden opgesteld.
-              </p>
-            )}
-          </ResultCard>
-        )}
+      {brief.brief && <BriefSummary brief={brief.brief} customerId={customerId} />}
 
-        <ConceptCard
-          concept={concept}
-          model={brief.model}
-          running={active}
-          runningLabel={brief.brief ? "Concepttekst wordt geschreven…" : "De tekst wordt geschreven zodra de brief klaar is…"}
-          failed={failed}
-          errorMessage={failed ? brief.error_message : null}
-          regenerating={regenerating}
-          onRegenerate={regenerate}
-        />
-      </div>
+      <ConceptCard
+        brief={brief.brief}
+        concept={concept}
+        model={brief.model}
+        running={active}
+        runningLabel={
+          !brief.brief
+            ? "Brief wordt opgesteld; daarna volgt de concepttekst…"
+            : brief.status === "brief"
+              ? "Er wordt een nieuwe brief opgesteld; daarna volgt de concepttekst. Hieronder staat nog de huidige structuur."
+              : "Concepttekst wordt geschreven. De punten en richtlengtes per sectie staan er al."
+        }
+        failed={failed}
+        errorMessage={failed ? brief.error_message : null}
+        regenerating={regenerating}
+        onRegenerate={regenerate}
+      />
 
       <WorkflowBar />
       <UsageLine brief={brief} />
+
+      <RebuildBriefDialog
+        open={confirmRebuild}
+        conceptVersion={concept?.version ?? null}
+        onClose={() => setConfirmRebuild(false)}
+        onConfirm={() => void rebuild()}
+      />
 
       {/* Bron voor "Kopieer tekst": de volledige tekst met echte kopniveaus, zonder review-meldingen. */}
       {concept && (

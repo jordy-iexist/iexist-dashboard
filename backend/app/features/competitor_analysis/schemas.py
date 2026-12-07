@@ -30,6 +30,7 @@ AnalysisStatus = Literal[
     "pending", "serp", "fetching", "analyzing",
     "completed", "failed", "canceled",
 ]
+ActiveAnalysisStatus = Literal["pending", "serp", "fetching", "analyzing"]
 ACTIVE_STATUSES = {"pending", "serp", "fetching", "analyzing"}
 FINAL_STATUSES = {"completed", "failed", "canceled"}
 
@@ -531,17 +532,26 @@ class ActionUpdate(BaseModel):
 
 
 class OutlineItem(BaseModel):
-    """Eén kop in de aanbevolen structuur van de brief."""
+    """Eén kop in de aanbevolen structuur van de brief.
+
+    `points`: wat de sectie moet uitleggen of beantwoorden; `words`: richtlengte van de sectie;
+    `covers`: korte id's (T…, V…) van de onderwerpen en vragen die de brief aan deze sectie
+    toewijst. Briefs van vóór deze velden hebben ze niet: dan leeg of None.
+    """
 
     level: OutlineLevel
     text: str
+    points: list[str] = Field(default_factory=list)
+    words: int | None = None
+    covers: list[str] = Field(default_factory=list)
 
 
 class Brief(BaseModel):
     """`content_briefs.brief`: de content brief (linkerkaart).
 
     `tone_of_voice` en `form_of_address` komen uit het klantprofiel (door de code ingevuld);
-    `word_count` is de richtlengte die het model kiest; `internal_links` zijn paden uit de
+    `word_count` is de richtlengte van de pagina (de som van de richtlengtes per sectie, of bij
+    een te lage som de richtlengte die het model kiest); `internal_links` zijn paden uit de
     sitemap van de klant.
     """
 
@@ -626,16 +636,32 @@ class ContentBriefListItem(BaseModel):
     completed_at: datetime | None = None
 
 
+class UpcomingBrief(BaseModel):
+    """Een brief die eraan komt: een zoekwoord van een lopende analyse met `auto_brief` waarvoor
+    nog geen rij in `content_briefs` bestaat (zie `services/upcoming_briefs.py`). `status` en
+    `created_at` zijn die van de analyse."""
+
+    analysis_id: str
+    keyword_id: str
+    keyword: str
+    target_url: str | None = None
+    status: ActiveAnalysisStatus
+    created_at: datetime
+
+
 class ContentBriefListResponse(BaseModel):
-    """`GET /customers/{cid}/briefs`: nieuwste wijziging eerst."""
+    """`GET /customers/{cid}/briefs`: `items` nieuwste wijziging eerst; `upcoming` de briefs die
+    nog uit een lopende analyse komen, nieuwste analyse eerst (leeg als er niets loopt)."""
 
     items: list[ContentBriefListItem]
+    upcoming: list[UpcomingBrief] = Field(default_factory=list)
 
 
 __all__ = [
     "ACTIVE_BRIEF_STATUSES",
     "ContentBriefListItem",
     "ContentBriefListResponse",
+    "UpcomingBrief",
     "Brief",
     "BriefStatus",
     "CheckKey",
@@ -665,6 +691,7 @@ __all__ = [
     "AnalysisDetail",
     "AnalysisListItem",
     "AnalysisListResponse",
+    "ActiveAnalysisStatus",
     "AnalysisStatus",
     "Cwv",
     "CwvSource",

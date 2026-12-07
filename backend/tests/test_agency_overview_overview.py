@@ -17,6 +17,7 @@ from app.db.models import (
     Base,
     CustomerRankSnapshot,
     CustomerWebsite,
+    GoogleUpdate,
     LaunchScan,
     LaunchSitemapSnapshot,
     MonthlyReport,
@@ -24,6 +25,7 @@ from app.db.models import (
 )
 from app.features.agency_overview.services import overview as overview_module
 from app.features.agency_overview.services import signals as sig
+from app.features.agency_overview.mappers import to_overview
 from app.features.agency_overview.services.overview import build_overview
 from app.services.search_console.client import SearchConsoleServiceError
 
@@ -396,6 +398,104 @@ class OverviewTest(_Base):
         self.assertIsNone(data["rankings_fetched_at"])
         self.assertEqual(data["signals"], [])
         self.assertEqual(data["kpis"]["customers_attention"], 0)
+
+
+class GoogleUpdateSignalTest(_Base):
+    """Signaal "update" bij een lopende, net aangekondigde of net afgeronde Google-update (DAY20 = 20 nov)."""
+
+    def add_update(self, id, status, *, title=None, kind="core", announced=None, started=None, ended=None):
+        self.add(GoogleUpdate(
+            id=id, title=title or f"Update {id}", kind=kind, status=status, notes=[],
+            announced_at=_noon(DAY20 - timedelta(days=announced)) if announced is not None else None,
+            started_at=_noon(DAY20 - timedelta(days=started)) if started is not None else None,
+            ended_at=_noon(DAY20 - timedelta(days=ended)) if ended is not None else None,
+            created_at=_noon(DAY3), updated_at=_noon(DAY3),
+        ))
+
+    def update_signals(self, today=DAY20):
+        return self.signals(today, kind="update")
+
+    def test_rolling(self):
+        self.add_update("dec", "rolling", title="December 2026 core update", announced=20, started=18)
+        found = self.update_signals()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0], {
+            "id": "update:bureau:dec", "kind": "update", "severity": "middel", "customer_id": None,
+            "customer_name": None, "text": "December 2026 core update wordt uitgerold sinds 2 november",
+            "link": {"type": "google_updates", "customer_id": None, "month": None},
+        })
+
+    def test_rolling_longer_than_45_days(self):
+        self.add_update("oud", "rolling", started=45)
+        self.assertEqual(len(self.update_signals()), 1)
+        self.assertEqual(self.update_signals(DAY20 + timedelta(days=1)), [])
+
+    def test_announced_within_and_after_7_days(self):
+        self.add_update("dec", "announced", title="December 2026 core update", announced=7)
+        found = self.update_signals()
+        self.assertEqual([s["text"] for s in found],
+                         ["December 2026 core update is aangekondigd; de uitrol is nog niet gestart"])
+        self.assertEqual(found[0]["id"], "update:bureau:dec")
+        self.assertEqual(self.update_signals(DAY20 + timedelta(days=1)), [])
+
+    def test_done_within_and_after_7_days(self):
+        self.add_update("nov", "done", title="November 2026 core update", started=20, ended=7)
+        self.assertEqual([s["text"] for s in self.update_signals()],
+                         ["November 2026 core update is afgerond op 13 november"])
+        self.assertEqual(self.update_signals(DAY20 + timedelta(days=1)), [])
+
+    def test_old_updates_give_no_signal(self):
+        self.add_update("aug", "done", started=100, ended=80)
+        self.add_update("x", "announced", announced=30)
+        self.assertEqual(self.update_signals(), [])
+
+    def test_only_one_signal_rolling_first(self):
+        self.add_update("nov", "done", started=20, ended=2)
+        self.add_update("dec", "announced", announced=1)
+        self.add_update("spam", "rolling", started=3)
+        self.assertEqual([s["id"] for s in self.update_signals()], ["update:bureau:spam"])
+
+    def test_announced_before_done(self):
+        self.add_update("nov", "done", started=20, ended=1)
+        self.add_update("dec", "announced", announced=5)
+        self.assertEqual([s["id"] for s in self.update_signals()], ["update:bureau:dec"])
+
+    def test_always_on_top(self):
+        self.add_snapshot(self.a, drops=[_drop("advocaat", 15, 3)])
+        self.gsc_configured = False
+        self.add_update("nov", "done", started=20, ended=2)
+        found = self.signals(DAY20)
+        self.assertEqual([s["kind"] for s in found[:3]], ["update", "daling", "storing"])
+        # Het antwoordmodel kent de nieuwe soort en link.
+        with self.Session() as db:
+            response = to_overview(build_overview(db, today=DAY20))
+        self.assertEqual((response.signals[0].kind, response.signals[0].link.type), ("update", "google_updates"))
+
+    def test_sort_key_does_not_change_other_order(self):
+        work = sig.work_signal("x", "Aap", 1, 0)
+        drop = sig.drop_signal("y", "Zebra", [_drop("k", 30, 4)])
+        update = sig.google_update_signal("dec", "announced", "December", None)
+        self.assertEqual([s.kind for s in sig.sort_signals([work, drop, update])], ["update", "daling", "werk"])
+
+    def test_signal_builder_unknown_state(self):
+        self.assertIsNone(sig.google_update_signal("x", "onbekend", "X", None))
+
+    def test_error_does_not_break_overview(self):
+        self.add_update("spam", "rolling", started=3)
+        self.add_snapshot(self.a, drops=[_drop("advocaat", 15, 3)])
+        with patch.object(overview_module, "current_update", side_effect=RuntimeError("tabel bestaat niet")):
+            with self.assertLogs(overview_module.logger, level="ERROR"):
+                data = self.overview()
+        self.assertEqual([s["kind"] for s in data["signals"]], ["daling"])
+        self.assertEqual(data["kpis"]["customers"], 2)
+
+    def test_missing_table_does_not_break_overview(self):
+        self.add_snapshot(self.a, drops=[_drop("advocaat", 15, 3)])
+        GoogleUpdate.__table__.drop(self.Session.kw["bind"])
+        with self.assertLogs(overview_module.logger, level="ERROR"):
+            data = self.overview()
+        self.assertEqual([s["kind"] for s in data["signals"]], ["daling"])
+        self.assertEqual(len(data["customers"]), 2)
 
 
 if __name__ == "__main__":
