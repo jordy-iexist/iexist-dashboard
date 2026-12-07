@@ -234,7 +234,7 @@ function CurveTile({ curve, onSave }: { curve: PotentialCurve; onSave: SaveFn })
 
   const details =
     own && curve.days > 0
-      ? `${curve.days} dagen, zonder merkzoektermen; ${curve.own_positions} van de 20 posities uit eigen data (minimaal ${curve.min_impressions.toLocaleString("nl-NL")} vertoningen), de rest uit de standaardcurve.`
+      ? `${curve.days} dagen, zonder merkzoektermen; ${curve.own_positions} van de 20 posities uit eigen data (minimaal ${curve.min_impressions.toLocaleString("nl-NL")} vertoningen, gemengd met de standaardcurve), de rest uit de standaardcurve.`
       : undefined
 
   return (

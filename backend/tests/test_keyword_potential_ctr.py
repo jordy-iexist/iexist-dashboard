@@ -18,41 +18,57 @@ def gsc_row(query, position, clicks, impressions):
             "impressions": float(impressions), "ctr": clicks / impressions if impressions else 0.0}
 
 
+def blend(clicks, impressions, index):
+    """De eigen CTR gemengd met de standaardcurve, zoals `curve_from_rows`."""
+    return (clicks + ctr.PRIOR_IMPRESSIONS * EXPECTED_CTR[index]) / (impressions + ctr.PRIOR_IMPRESSIONS)
+
+
 class CurveFromRowsTest(unittest.TestCase):
     def test_own_positions_and_fallback(self):
         rows = [
-            gsc_row("dakkapel", 1.2, 300, 1000),  # positie 1: 30%
-            gsc_row("dakkapel prijs", 2.6, 50, 1000),  # positie 3: 5%
+            gsc_row("dakkapel", 1.2, 300, 1000),  # positie 1: 30% eigen, gemengd met 25%
+            gsc_row("dakkapel prijs", 2.6, 50, 1000),  # positie 3: 5% eigen, gemengd met 9%
             gsc_row("dakkapel kosten", 5, 10, 499),  # positie 5: te weinig vertoningen
             gsc_row("ver weg", 25, 0, 9000),  # boven 20: telt niet
         ]
         curve, own = ctr.curve_from_rows(rows)
+        pos3 = round(blend(50, 1000, 2), 6)
         self.assertEqual(len(curve), 20)
         self.assertEqual(own, 2)
-        self.assertEqual(curve[0], 0.3)
+        self.assertEqual(curve[0], round(blend(300, 1000, 0), 6))
         self.assertEqual(curve[1], EXPECTED_CTR[1])
-        self.assertEqual(curve[2], 0.05)
-        # Positie 4 en 5 (standaard 6,5% en 5%) mogen niet boven positie 3 uitkomen.
-        self.assertEqual(curve[3], 0.05)
-        self.assertEqual(curve[4], 0.05)
+        self.assertEqual(curve[2], pos3)
+        # Positie 4 (standaard 6,5%) mag niet boven positie 3 uitkomen; positie 5 (5%) ligt eronder.
+        self.assertEqual(curve[3], pos3)
+        self.assertEqual(curve[4], EXPECTED_CTR[4])
 
     def test_buckets_add_up(self):
         rows = [gsc_row("a", 4.4, 20, 300), gsc_row("b", 3.6, 20, 300)]
         curve, own = ctr.curve_from_rows(rows)
         self.assertEqual(own, 1)
-        self.assertAlmostEqual(curve[3], min(40 / 600, EXPECTED_CTR[2]), places=5)
+        self.assertAlmostEqual(curve[3], min(blend(40, 600, 3), EXPECTED_CTR[2]), places=5)
 
     def test_monotone(self):
         rows = [gsc_row(f"q{pos}", pos, 10 * pos, 1000) for pos in range(1, 21)]  # stijgend: wordt vlak
         curve, own = ctr.curve_from_rows(rows)
         self.assertEqual(own, 20)
         self.assertTrue(all(curve[i] <= curve[i - 1] for i in range(1, 20)))
-        self.assertEqual(set(curve), {0.01})
+        self.assertEqual(curve[0], round(blend(10, 1000, 0), 6))
+
+    def test_no_clicks_does_not_zero_the_curve(self):
+        # Veel vertoningen zonder klikken op positie 3 (zoals bij iexist.nl): de curve zakt daar,
+        # maar wordt nergens 0, dus een doel van 3–5 levert nog bezoek op.
+        rows = [gsc_row("dakkapel", 1, 300, 1000), gsc_row("dakkapel prijs", 3, 0, 800)]
+        curve, own = ctr.curve_from_rows(rows)
+        self.assertEqual(own, 2)
+        self.assertEqual(curve[2], round(blend(0, 800, 2), 6))
+        self.assertTrue(all(value > 0 for value in curve))
+        self.assertGreater(curve[4], 0.03)
 
     def test_brand_excluded(self):
         rows = [gsc_row("klant amsterdam", 1, 900, 1000), gsc_row("dakkapel", 1, 100, 1000)]
         curve, own = ctr.curve_from_rows(rows, is_brand=lambda q: q.startswith("klant"))
-        self.assertEqual((curve[0], own), (0.1, 1))
+        self.assertEqual((curve[0], own), (round(blend(100, 1000, 0), 6), 1))
 
     def test_property_label(self):
         self.assertEqual(ctr.property_label(SITE), "klant.nl")
@@ -86,7 +102,7 @@ class OwnCurveTest(unittest.TestCase):
         result = self.run_curve()
         self.assertEqual(result["source"], "own")
         self.assertEqual(result["own_positions"], 1)
-        self.assertEqual(result["values"][0], 0.2)  # merkzoekterm "klant" valt af
+        self.assertEqual(result["values"][0], round(blend(200, 1000, 0), 6))  # merkzoekterm "klant" valt af
         self.assertEqual((result["property"], result["property_label"]), (SITE, "klant.nl"))
         self.assertIsNone(result["reason"])
         args, kwargs = self.analytics.call_args

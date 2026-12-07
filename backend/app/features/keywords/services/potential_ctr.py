@@ -1,10 +1,12 @@
 """De CTR-curve van Zoekwoorden › Omzetpotentieel: eigen Search Console-data of de standaard.
 
 Eigen curve: de laatste `DAYS` dagen uit Search Console, dimensie `query`, zonder
-merkzoektermen (`brand_matcher`). Per afgeronde positie 1–20: klikken ÷ vertoningen. Een positie
-met minder dan `MIN_IMPRESSIONS` vertoningen krijgt de standaardwaarde (`EXPECTED_CTR`). Daarna
-wordt de curve dalend gemaakt (nooit hoger dan de positie ervoor), zodat stijgen nooit minder
-bezoek geeft.
+merkzoektermen (`brand_matcher`). Per afgeronde positie 1–20 met minstens `MIN_IMPRESSIONS`
+vertoningen: de eigen CTR gemengd met de standaardwaarde (`EXPECTED_CTR`) naar het aantal
+vertoningen, `(klikken + PRIOR × standaard) ÷ (vertoningen + PRIOR)`. Zo telt veel eigen data
+zwaar, maar trekt één positie zonder klikken de curve nooit naar 0. Een positie met minder
+vertoningen krijgt de standaardwaarde. Daarna wordt de curve dalend gemaakt (nooit hoger dan de
+positie ervoor), zodat stijgen nooit minder bezoek geeft.
 
 Terugval op de standaardcurve (met `reason` en een Nederlandse `message`, nooit een fout):
 `chosen` (zelf gekozen in de aannames), `not_configured`, `token_expired`, `no_property`
@@ -31,6 +33,7 @@ from app.services.search_console.client import SearchConsoleServiceError
 DAYS = 90
 QUERY_ROWS = 5_000
 MIN_IMPRESSIONS = 500
+PRIOR_IMPRESSIONS = 500  # gewicht van de standaardcurve, in vertoningen
 POSITIONS = 20
 
 CACHE_TTL_SECONDS = 3600.0
@@ -88,7 +91,7 @@ def curve_from_rows(
     own = 0
     for index in range(POSITIONS):
         if impressions[index] >= MIN_IMPRESSIONS:
-            value = clicks[index] / impressions[index]
+            value = (clicks[index] + PRIOR_IMPRESSIONS * standard[index]) / (impressions[index] + PRIOR_IMPRESSIONS)
             own += 1
         else:
             value = standard[index]

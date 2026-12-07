@@ -243,6 +243,13 @@ function SourceBadges({ sources }: { sources: PotentialSource[] }) {
   )
 }
 
+/** Waarom een zoekwoord geen extra bezoek oplevert. */
+function noGainReason(row: PotentialRow) {
+  if (row.position != null && row.position <= row.target) return "staat al op of boven het doel"
+  if (!row.volume) return "geen zoekvolume bekend"
+  return "geen extra bezoek volgens de CTR-curve"
+}
+
 function PotentialTableRow({
   row,
   customerId,
@@ -270,7 +277,7 @@ function PotentialTableRow({
         >
           {row.keyword}
         </Link>
-        {!gaining && <span className="text-xs">staat al op of boven het doel</span>}
+        {!gaining && <span className="text-xs">{noGainReason(row)}</span>}
       </th>
       <td className={cn(td, "min-w-0")}>
         <PageCell row={row} />
@@ -407,7 +414,7 @@ function PageGroupRows({
                 className="cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
               >
                 {page.keyword_count === 1 ? "1 zoekwoord" : `${formatNumber(page.keyword_count)} zoekwoorden`}
-                {!gaining && " · staat al op of boven het doel"}
+                {!gaining && " · geen extra bezoek"}
               </button>
             </span>
           </span>
