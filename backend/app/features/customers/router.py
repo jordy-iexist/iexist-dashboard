@@ -162,7 +162,8 @@ async def list_customers(
     )
 
 
-# Hooguit twee aanvullingen tegelijk (elk houdt een thread tot ruim twee minuten bezet).
+# Hooguit twee aanvullingen tegelijk. Elk houdt een thread tot ongeveer drie minuten bezet
+# (homepage, herkansing via de browser, Claude) en start bij een herkansing één Chromium.
 _PROFILE_SUGGESTION_SLOTS = threading.BoundedSemaphore(2)
 PROFILE_SUGGESTION_BUSY = (
     "Er lopen al twee aanvullingen vanuit een website. Wacht even en probeer het dan opnieuw."

@@ -545,6 +545,12 @@ class BrowserSession:
 
     def page_html(self, url: str, *, timeout: float = 20) -> str | None:
         """HTML van een pagina via de browser, als herkansing na een geblokkeerde gewone fetch.
+        Zie ``page``; zelfde controles, alleen zonder eindadres."""
+        result = self.page(url, timeout=timeout)
+        return result[0] if result else None
+
+    def page(self, url: str, *, timeout: float = 20) -> tuple[str, str] | None:
+        """(HTML, eindadres) van een pagina via de browser.
 
         Controleert de URL vooraf met ``is_safe_external_url``; elk verzoek van de pagina gaat
         langs dezelfde controle (per host). Playwright laat redirect-stappen niet langs de
@@ -574,7 +580,7 @@ class BrowserSession:
                     page.wait_for_load_state("networkidle", timeout=deadline.left_ms(SETTLE_MS))
                 except Exception:
                     pass
-            return page.content()
+            return page.content(), page.url
         except SoftTimeLimitExceeded:
             raise
         except Exception as exc:

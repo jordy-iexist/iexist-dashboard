@@ -20,10 +20,19 @@ Vier zuivere stappen plus één ingang:
 samen), Claude, naverwerking. Fouten worden een `ProfileSuggestionError` met een `code` en een
 Nederlandse zin voor de gebruiker; de router vertaalt de code naar een HTTP-status.
 
+Weigert de website de gewone aanvraag (verbinding verbroken of geweigerd, time-out, of een
+status uit `BLOCKED_STATUSES`), dan volgt één herkansing met de headless browser van de
+concurrentieanalyse (`BrowserSession`): `_fetch_all_in_browser`, in de thread van de aanroep
+(Playwright-sync hoort bij één thread), samen binnen `BROWSER_DEADLINE_SECONDS`. De notitie
+zegt dan dat de pagina's met de browser zijn gelezen. Een aanroep kan daardoor tot ongeveer
+drie minuten duren (homepage 25 s, browser 60 s, Claude 90 s).
+
 Ophaalfouten vertalen we hier zelf (`_fetch_error`) in plaats van met
 `competitor_analysis.services.pipeline.fetch_error_outcome`: die module trekt Ahrefs,
 PageSpeed en Celery mee in het API-proces, en we hebben andere zinnen nodig (met de hint over
-een firewall).
+een firewall). `BrowserSession` importeren we pas bij een herkansing. `google_serp` zelf haalt
+alleen Celery's uitzonderingen en de URL-controle binnen (Playwright pas bij het starten van de
+browser) en is in het API-proces toch al geladen, dus dat trekt niets extra's mee.
 """
 from __future__ import annotations
 
@@ -36,6 +45,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 from urllib.parse import unquote, urlparse
 
+import httpx
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -43,6 +53,7 @@ from app.features.customers.profile import CustomerProfile
 from app.features.customers.schemas import ProfileSuggestionExisting, ProfileSuggestionProfile
 from app.features.launch_checklist.services.content_extract import ContentExtract, extract_content
 from app.features.launch_checklist.services.discovery import root_domain_of, url_key
+from app.features.launch_checklist.services.golive_probes import TIMEOUT_SECONDS as FETCH_TIMEOUT_SECONDS
 from app.features.launch_checklist.services.schema_markup import SchemaMarkupError, fetch_page
 from app.features.seo_tracker.services import normalize_website_url
 from app.services.anthropic import client as claude
@@ -55,6 +66,8 @@ MAX_PAGE_CHARS = 8000
 MIN_WORDS = 150
 HOME_DEADLINE_SECONDS = 25
 SUBPAGES_DEADLINE_SECONDS = 20
+BROWSER_DEADLINE_SECONDS = 60  # herkansing via de browser: starten, homepage en subpagina's samen
+BROWSER_PAGE_SECONDS = 20  # per pagina, nooit langer dan wat er van de deadline over is
 CLAUDE_TIMEOUT_SECONDS = 90
 CLAUDE_MAX_RETRIES = 0
 EFFORT = "low"
@@ -69,17 +82,41 @@ PROFILE_FIELDS = tuple(ProfileSuggestionProfile.model_fields)
 class ProfileSuggestionError(Exception):
     """Fout met een Nederlandse zin voor de gebruiker; `code` bepaalt de HTTP-status (router)."""
 
-    def __init__(self, message: str, code: str):
+    def __init__(self, message: str, code: str, *, retry_in_browser: bool = False):
         super().__init__(message)
         self.message = message
         self.code = code
+        # Ophaalfout van de homepage waarbij een herkansing via de browser zin heeft.
+        self.retry_in_browser = retry_in_browser
 
 
 MESSAGES: dict[str, str] = {
     "not_configured": "Claude is niet gekoppeld: ANTHROPIC_API_KEY ontbreekt in de backend-configuratie.",
+    # `blocked`, `refused`, `fetch_timeout` en `home_timeout` krijgen altijd een herkansing via
+    # de browser; de uitkomst daarvan (`browser_failed`/`browser_unavailable`) komt erachter.
     "blocked": (
         "De website weigert ons verzoek (HTTP {status}). Waarschijnlijk blokkeert een firewall of "
-        "beveiligingsplugin de bot van het dashboard; vul het profiel dan met de hand in."
+        "beveiligingsplugin de bot van het dashboard."
+    ),
+    "refused": (
+        "De website verbreekt de verbinding met het dashboard. Het adres kan kloppen; waarschijnlijk "
+        "houdt een firewall bij de hoster de bot van het dashboard tegen."
+    ),
+    "fetch_timeout": (
+        f"De website gaf binnen {FETCH_TIMEOUT_SECONDS:g} seconden geen antwoord; ook een firewall kan de bot "
+        "van het dashboard tegenhouden."
+    ),
+    "browser_failed": (
+        "Ook via de browser is het niet gelukt; vul het profiel met de hand in of laat de bot toelaten bij de hoster."
+    ),
+    "browser_unavailable": (
+        "Een tweede poging via de browser was niet mogelijk, omdat de browser van het dashboard niet startte. "
+        "Vul het profiel met de hand in of probeer het later opnieuw."
+    ),
+    "browser_note": "De website weigerde de gewone aanvraag; de pagina's zijn met de browser gelezen.",
+    "certificate": (
+        "Het beveiligingscertificaat van de website klopt niet, daarom is de website niet gelezen. "
+        "Laat het certificaat controleren of vul het profiel met de hand in."
     ),
     "http_error": "De website gaf een foutmelding (HTTP {status}). Controleer het adres en probeer het later opnieuw.",
     "not_html": "Het adres geeft geen gewone webpagina terug. Controleer of het naar de homepage van de klant wijst.",
@@ -91,13 +128,18 @@ MESSAGES: dict[str, str] = {
         "dashboard tegenhouden."
     ),
     "home_timeout": (
-        f"De website reageerde niet binnen {HOME_DEADLINE_SECONDS} seconden. Probeer het later opnieuw; "
-        "ook een firewall kan de bot van het dashboard tegenhouden."
+        f"De website reageerde niet binnen {HOME_DEADLINE_SECONDS} seconden; ook een firewall kan de bot "
+        "van het dashboard tegenhouden."
     ),
     "other_fetch": "De website kon niet worden gelezen. {detail}",
     "too_little_text": (
         "Er staat te weinig leesbare tekst op de website ({words} woorden op {pages} pagina's). "
         "Waarschijnlijk bouwt de site zijn tekst op met JavaScript; vul het profiel dan met de hand in."
+    ),
+    # Na de browser klopt de JavaScript-verklaring niet meer: die voert JavaScript uit.
+    "too_little_text_browser": (
+        "Er staat te weinig leesbare tekst op de website ({words} woorden op {pages} pagina's), ook bij "
+        "lezen met de browser. Vul het profiel dan met de hand in."
     ),
     "rate_limited": (
         "Claude is op dit moment overbelast of de limiet van de bureausleutel is bereikt. "
@@ -137,12 +179,18 @@ _STATUS_RE = re.compile(r"status (\d{3})")
 
 def _fetch_error(exc: BaseException) -> ProfileSuggestionError:
     """Fout van `fetch_page` (homepage) → zin voor de gebruiker; altijd code `site_unreachable`,
-    behalve een adres dat de SSRF-controle tegenhoudt (`invalid_url`)."""
+    behalve een adres dat de SSRF-controle tegenhoudt (`invalid_url`).
+
+    Bij een verbindingsfout kijken we naar de httpx-fout erachter (`__cause__`): time-out,
+    certificaatfout of anders verbroken/geweigerd. `retry_in_browser` staat aan bij een weigering
+    (`BLOCKED_STATUSES`), een time-out en een verbroken of geweigerde verbinding."""
     message = str(exc)
     if isinstance(exc, SchemaMarkupError):
         match = _STATUS_RE.search(message)
         if match and int(match.group(1)) in BLOCKED_STATUSES:
-            return ProfileSuggestionError(MESSAGES["blocked"].format(status=match.group(1)), "site_unreachable")
+            return ProfileSuggestionError(
+                MESSAGES["blocked"].format(status=match.group(1)), "site_unreachable", retry_in_browser=True
+            )
         if match:
             return ProfileSuggestionError(MESSAGES["http_error"].format(status=match.group(1)), "site_unreachable")
         if "geen HTML" in message:
@@ -150,9 +198,22 @@ def _fetch_error(exc: BaseException) -> ProfileSuggestionError:
         if "toegestane externe website" in message:
             return ProfileSuggestionError(MESSAGES["not_allowed"], "invalid_url")
         if "kon niet worden opgehaald" in message:
-            return ProfileSuggestionError(MESSAGES["unreachable"], "site_unreachable")
+            cause = exc.__cause__
+            if isinstance(cause, httpx.TimeoutException):
+                return ProfileSuggestionError(MESSAGES["fetch_timeout"], "site_unreachable", retry_in_browser=True)
+            # Alleen "certificate": een firewall die de TLS-handdruk afbreekt geeft ook een
+            # SSL-fout (bijv. UNEXPECTED_EOF), en daar helpt de browser misschien wel.
+            if cause is not None and "certificate" in str(cause).lower():
+                return ProfileSuggestionError(MESSAGES["certificate"], "site_unreachable")
+            return ProfileSuggestionError(MESSAGES["refused"], "site_unreachable", retry_in_browser=True)
         return ProfileSuggestionError(MESSAGES["other_fetch"].format(detail=message[:200]), "site_unreachable")
     return ProfileSuggestionError(MESSAGES["unreachable"], "site_unreachable")
+
+
+def _after_browser(failure: ProfileSuggestionError, outcome: str) -> ProfileSuggestionError:
+    """De ophaalfout van de homepage, aangevuld met de uitkomst van de browser
+    (`browser_failed` of `browser_unavailable`)."""
+    return ProfileSuggestionError(f"{failure.message} {MESSAGES[outcome]}", failure.code)
 
 
 @dataclass
@@ -163,11 +224,14 @@ class ReadPage:
     extract: ContentExtract
 
 
+def _read_html(html: str, final_url: str) -> ReadPage:
+    return ReadPage(url=final_url, extract=extract_content(html, final_url, root_domain_of(final_url) or ""))
+
+
 def _read(url: str) -> ReadPage:
     """Ophalen (SSRF-veilig, per redirect) en uitlezen. Gooit de fout van `fetch_page` door."""
     page = fetch_page(url)
-    extract = extract_content(page.html, page.final_url, root_domain_of(page.final_url) or "")
-    return ReadPage(url=page.final_url, extract=extract)
+    return _read_html(page.html, page.final_url)
 
 
 def _host(url: str) -> str:
@@ -524,6 +588,22 @@ def _claude_error(exc: AnthropicServiceError) -> ProfileSuggestionError:
     return ProfileSuggestionError(MESSAGES["claude_error"], "claude_error")
 
 
+def _unique_subpages(home: ReadPage, pages: Iterable[ReadPage | None]) -> list[ReadPage]:
+    """Subpagina's in de gegeven volgorde, zonder mislukte (`None`), dubbele (ook met de
+    homepage) of uitwijkende (andere host dan de homepage, afgezien van `www.`)."""
+    seen = {_page_key(home.url)}
+    kept: list[ReadPage] = []
+    for page in pages:
+        if page is None:
+            continue
+        key = _page_key(page.url)
+        if key in seen or _host(page.url) != _host(home.url):
+            continue
+        seen.add(key)
+        kept.append(page)
+    return kept
+
+
 def _fetch_all(start_url: str) -> tuple[ReadPage, list[ReadPage]]:
     """Homepage (deadline `HOME_DEADLINE_SECONDS`), daarna de subpagina's parallel (deadline
     `SUBPAGES_DEADLINE_SECONDS` samen). Mislukte, te late, dubbele of uitwijkende subpagina's
@@ -534,28 +614,71 @@ def _fetch_all(start_url: str) -> tuple[ReadPage, list[ReadPage]]:
         future = pool.submit(_read, start_url)
         try:
             home = future.result(timeout=HOME_DEADLINE_SECONDS)
-        except FutureTimeoutError as exc:
-            raise ProfileSuggestionError(MESSAGES["home_timeout"], "site_unreachable") from exc
         except Exception as exc:  # noqa: BLE001 - elke ophaalfout wordt een melding
+            cause = exc.__cause__ or exc
+            detail = str(cause) or f"geen antwoord binnen {HOME_DEADLINE_SECONDS} s"
+            logger.warning(
+                "Profielvoorstel %s: homepage niet opgehaald: %s: %s",
+                _host(start_url), type(cause).__name__, _clip(detail, 300),
+            )
+            if isinstance(exc, FutureTimeoutError):
+                raise ProfileSuggestionError(
+                    MESSAGES["home_timeout"], "site_unreachable", retry_in_browser=True
+                ) from exc
             raise _fetch_error(exc) from exc
 
         urls = select_pages(home.extract, home.url)
         futures = [pool.submit(_read, url) for url in urls]
         done, _pending = wait(futures, timeout=SUBPAGES_DEADLINE_SECONDS) if futures else (set(), set())
-        seen = {_page_key(home.url)}
-        subpages: list[ReadPage] = []
-        for sub in futures:  # volgorde van de selectie aanhouden
-            if sub not in done or sub.exception() is not None:
-                continue
-            page = sub.result()
-            key = _page_key(page.url)
-            if key in seen or _host(page.url) != _host(home.url):
-                continue
-            seen.add(key)
-            subpages.append(page)
-        return home, subpages
+        return home, _unique_subpages(home, (  # volgorde van de selectie aanhouden
+            sub.result() if sub in done and sub.exception() is None else None for sub in futures
+        ))
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _fetch_all_in_browser(start_url: str, failure: ProfileSuggestionError) -> tuple[ReadPage, list[ReadPage]]:
+    """Herkansing van `_fetch_all` met de headless browser, na een fout met `retry_in_browser`.
+
+    Eén sessie in de thread van de aanroep (Playwright-sync hoort bij één thread; de route is
+    een synchrone functie, dus hier draait geen event loop): eerst de homepage, dan de
+    subpagina's van `select_pages` na elkaar. Starten en alle pagina's samen binnen
+    `BROWSER_DEADLINE_SECONDS`, per pagina hooguit `BROWSER_PAGE_SECONDS`; wat er niet meer in
+    past valt stil weg. Start de browser niet of geeft de homepage niets, dan gooien we
+    `failure` aangevuld met die uitkomst.
+    """
+    started = time.monotonic()
+    end = started + BROWSER_DEADLINE_SECONDS
+
+    def read(browser: Any, url: str) -> ReadPage | None:
+        left = min(BROWSER_PAGE_SECONDS, end - time.monotonic())
+        if left < 1:  # de browser rekent met minstens 1 s per pagina
+            return None
+        try:
+            result = browser.page(url, timeout=left)
+            return _read_html(*result) if result else None
+        except Exception:  # noqa: BLE001 - net als een mislukte gewone subpagina
+            return None
+
+    try:
+        from app.features.competitor_analysis.services.google_serp import BrowserSession
+    except ImportError as exc:
+        logger.warning("Profielvoorstel %s: browser niet te laden: %s", _host(start_url), exc)
+        raise _after_browser(failure, "browser_unavailable") from failure
+
+    with BrowserSession() as browser:
+        if not browser.available:
+            raise _after_browser(failure, "browser_unavailable") from failure
+        home = read(browser, start_url)
+        if home is None:
+            raise _after_browser(failure, "browser_failed") from failure
+        urls = select_pages(home.extract, home.url)
+        subpages = _unique_subpages(home, (read(browser, url) for url in urls))
+    logger.info(
+        "Profielvoorstel %s: gewone aanvraag geweigerd, %d pagina's met de browser gelezen in %.1f s.",
+        _host(home.url), 1 + len(subpages), time.monotonic() - started,
+    )
+    return home, subpages
 
 
 def suggest_profile(
@@ -573,17 +696,28 @@ def suggest_profile(
     if not claude.is_configured():
         raise ProfileSuggestionError(MESSAGES["not_configured"], "not_configured")
 
-    home, subpages = _fetch_all(start_url)
+    in_browser = False
+    try:
+        home, subpages = _fetch_all(start_url)
+    except ProfileSuggestionError as exc:
+        if not exc.retry_in_browser:
+            raise
+        home, subpages = _fetch_all_in_browser(start_url, exc)
+        in_browser = True
     read = [page for page in [home, *subpages] if (page.extract.body_text or "").strip()]
     words = sum(page.extract.word_count for page in [home, *subpages])
     if words < MIN_WORDS or not read:
+        key = "too_little_text_browser" if in_browser else "too_little_text"
         raise ProfileSuggestionError(
-            MESSAGES["too_little_text"].format(words=words, pages=1 + len(subpages)), "too_little_text"
+            MESSAGES[key].format(words=words, pages=1 + len(subpages)), "too_little_text"
         )
 
-    note = None
+    notes: list[str] = []
     if root_domain_of(home.url) != root_domain_of(start_url):
-        note = MESSAGES["redirect"].format(host=urlparse(home.url).hostname or home.url)
+        notes.append(MESSAGES["redirect"].format(host=urlparse(home.url).hostname or home.url))
+    if in_browser:
+        notes.append(MESSAGES["browser_note"])
+    note = " ".join(notes) or None
 
     prepared = build_prompt(
         [PagePrompt(url=p.url, title=p.extract.title or "", text=p.extract.body_text) for p in read], existing
