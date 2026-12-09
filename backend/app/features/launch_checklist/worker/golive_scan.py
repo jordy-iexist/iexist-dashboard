@@ -12,6 +12,7 @@ Statussen: discovering → inventory → checking → completed.
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -24,10 +25,16 @@ from app.db.models import CustomerWebsite, LaunchScan
 from app.db.session import SessionLocal
 from app.features.launch_checklist.services.discovery import (
     FALLBACK_SITEMAP_WARNING,
+    USER_AGENT,
     crawl_warning,
     discover_from_sitemaps,
 )
-from app.features.launch_checklist.services.golive_checks import blocked_ratio, build_golive_payload
+from app.features.launch_checklist.services.golive_checks import (
+    blocked_ratio,
+    build_golive_payload,
+    refused_count,
+    refused_majority,
+)
 from app.features.launch_checklist.services.golive_extract import GoLiveSite, make_page_hook
 from app.features.launch_checklist.services.golive_probes import run_probes
 from app.features.launch_checklist.services.inventory import PageRecord, run_inventory
@@ -62,6 +69,22 @@ def _update(scan_id: str, **fields: Any) -> None:
             LaunchScan.id == scan_id, LaunchScan.status != "canceled"
         ).update(fields, synchronize_session=False)
         db.commit()
+
+
+def scanner_name(user_agent: str = USER_AGENT) -> str:
+    """Productnaam uit de User-Agent ("... (compatible; iExistLaunchScan/1.0; ...)" → iExistLaunchScan)."""
+    match = re.search(r"compatible;\s*([A-Za-z][\w.-]*)/", user_agent)
+    return match.group(1) if match else user_agent
+
+
+def _refused_warning(refused: int, total: int) -> str:
+    return (
+        f"De website verbreekt de verbinding met de scanner ({refused} van de {total} pagina's); de punten "
+        "hieronder zijn daardoor niet te beoordelen. Opent de site wel in je browser, dan houdt een firewall bij "
+        "de hoster de scanner tegen. Vraag de hoster om de scanner toe te laten: hij meldt zich als "
+        f"\"{scanner_name()}\" (User-Agent) en komt van het IP-adres van de dashboard-server. "
+        "Start daarna de scan opnieuw."
+    )
 
 
 def _home_icons(records: list[PageRecord]) -> list[str]:
@@ -152,9 +175,16 @@ def run_golive_scan_task(self, scan_id: str) -> None:
         if _is_stopped(scan_id):
             return
         blocked, total = blocked_ratio(records)
-        if total and blocked * 2 > total:
+        refused = refused_count(records)
+        if refused_majority(records):
+            # "Geen sitemap gevonden" komt dan door de weigering; die melding klopt niet.
+            warnings = [w for w in warnings if w != crawl_warning(discovery)]
+            warnings.append(_refused_warning(refused, total))
+        elif total and blocked * 2 > total:
+            # `blocked` telt geweigerde verbindingen mee; noem alleen de statuscodes als statuscodes.
+            refused_text = f" en bij {refused} verbrak de website de verbinding" if refused else ""
             warnings.append(
-                f"{blocked} van de {total} pagina's gaven 401/403/429/503: de scanner "
+                f"{blocked - refused} van de {total} pagina's gaven 401/403/429/503{refused_text}: de scanner "
                 "wordt waarschijnlijk geblokkeerd door een firewall of bot-protectie."
             )
         with SessionLocal() as db:

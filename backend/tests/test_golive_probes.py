@@ -121,6 +121,18 @@ class HostMatrixTest(unittest.TestCase):
         self.assertEqual(verdict["status"], "error")
         self.assertIn("certificate has expired", verdict["message"])
 
+    def test_aborted_tls_handshake_is_not_a_certificate_error(self):
+        error = httpx.ConnectError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol "
+                                   "(_ssl.c:1000)")
+        self.assertEqual(golive_probes._connect_error(error), ("Verbindingsfout: ConnectError", False))
+        result = probe(CLEAN, transport_kw={"errors": {HOME: error}})
+        self.assertFalse(result["https"]["cert_error"])
+        self.assertEqual(result["https"]["error"], "Verbindingsfout: ConnectError")
+
+    def test_disconnect_without_response(self):
+        error = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        self.assertEqual(golive_probes._connect_error(error), ("Verbindingsfout: RemoteProtocolError", False))
+
     def test_redirect_loop_is_capped(self):
         result = probe({**CLEAN, "https://klant.nl/": moved("https://klant.nl/a"),
                         "https://klant.nl/a": moved("https://klant.nl/")})
@@ -352,6 +364,53 @@ class GoLiveWorkerTest(unittest.TestCase):
         scan = self.scan(scan_id)
         self.assertEqual(scan.status, "completed", scan.error_message)
         self.assertIn(golive_scan.FALLBACK_SITEMAP_WARNING, scan.warnings)
+
+    def test_refused_site_gets_a_warning_for_the_hoster(self):
+        scan_id = self.add_scan()
+        p1, _p2, _p3, p4 = self.patches()
+
+        async def refused(**kwargs):
+            records = [PageRecord(url=HOME, path="/", in_sitemap=False,
+                                  error="Verbindingsfout: RemoteProtocolError")]
+            kwargs["on_batch"](records)
+            return records
+
+        empty = DiscoveryResult(urls=[])
+        with p1, patch.object(golive_scan, "discover_from_sitemaps", return_value=empty), \
+                patch.object(golive_scan, "run_inventory", side_effect=refused), p4:
+            golive_scan.run_golive_scan_task.run(scan_id)
+        scan = self.scan(scan_id)
+        self.assertEqual(scan.status, "completed", scan.error_message)
+        self.assertEqual(len(scan.warnings), 1, scan.warnings)
+        warning = scan.warnings[0]
+        self.assertTrue(warning.startswith("De website verbreekt de verbinding met de scanner (1 van de 1 pagina's)"))
+        self.assertIn('"iExistLaunchScan" (User-Agent)', warning)
+        self.assertNotIn("crawlen", " ".join(scan.warnings))
+        self.assertNotIn("401/403", " ".join(scan.warnings))
+        self.assertEqual(scan.summary_stats["refused_pages"], 1)
+        self.assertEqual(scan.checklist["items"]["gl_pages_ok"]["status"], "unknown")
+
+    def test_mixed_block_warning_names_both(self):
+        scan_id = self.add_scan()
+        p1, p2, _p3, p4 = self.patches()
+
+        async def mixed(**kwargs):
+            records = [PageRecord(url=f"{HOME}{i}/", path=f"/{i}/", in_sitemap=True, status_code=403,
+                                  final_url=f"{HOME}{i}/", final_status=403) for i in range(2)]
+            records.append(PageRecord(url=HOME, path="/", in_sitemap=True,
+                                      error="Verbindingsfout: RemoteProtocolError"))
+            return records
+
+        with p1, p2, patch.object(golive_scan, "run_inventory", side_effect=mixed), p4:
+            golive_scan.run_golive_scan_task.run(scan_id)
+        scan = self.scan(scan_id)
+        self.assertEqual(scan.status, "completed", scan.error_message)
+        self.assertIn("2 van de 3 pagina's gaven 401/403/429/503 en bij 1 verbrak de website de verbinding: de "
+                      "scanner wordt waarschijnlijk geblokkeerd door een firewall of bot-protectie.", scan.warnings)
+
+    def test_scanner_name_from_user_agent(self):
+        self.assertEqual(golive_scan.scanner_name(), "iExistLaunchScan")
+        self.assertEqual(golive_scan.scanner_name("iets anders"), "iets anders")
 
     def test_soft_timeout_marks_failed(self):
         scan_id = self.add_scan()

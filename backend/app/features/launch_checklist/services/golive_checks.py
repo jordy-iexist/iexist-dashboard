@@ -27,6 +27,9 @@ MAX_LIST = 25
 MAX_EVIDENCE = 10
 GOOGLEBOT = "Googlebot"
 _RANK = {"ok": 0, "nvt": 0, "info": 0, "unknown": 1, "warning": 2, "error": 3}
+# Begin van de fout bij een verbroken of geweigerde verbinding zonder HTTP-antwoord, zoals
+# `inventory.fetch_page` (inventory.py:213) en `golive_probes._connect_error` hem zetten.
+REFUSED_ERROR_PREFIX = "Verbindingsfout"
 _TRACKING_NOTE = (
     "Tags die server-side of via een tagmanager worden geladen, zijn voor deze scan onzichtbaar."
 )
@@ -48,10 +51,18 @@ def _more(total: int, shown: int) -> str:
     return f" (en nog {total - shown})" if total > shown else ""
 
 
-def _blocked_message(blocked: int, total: int) -> str:
+def _blocked_message(blocked: int, total: int, refused: int = 0) -> str:
+    """`blocked` telt de geweigerde verbindingen (`refused`) mee, zie `blocked_ratio`."""
+    if not refused:
+        return (
+            f"Niet te beoordelen: {blocked} van de {total} pagina's gaven 401/403/429/503, de scanner "
+            "werd waarschijnlijk geblokkeerd door een firewall of bot-protectie."
+        )
+    others = blocked - refused
+    extra = f" en gaf bij {others} andere pagina('s) 401/403/429/503" if others else ""
     return (
-        f"Niet te beoordelen: {blocked} van de {total} pagina's gaven 401/403/429/503, de scanner "
-        "werd waarschijnlijk geblokkeerd door een firewall of bot-protectie."
+        f"Niet te beoordelen: de website verbrak bij {refused} van de {total} pagina's de verbinding met de "
+        f"scanner{extra}. Opent de site wel in je browser, dan houdt een firewall bij de hoster de scanner tegen."
     )
 
 
@@ -587,9 +598,32 @@ CONTENT_ITEMS = (
 )
 
 
+PROBE_ITEMS = ("gl_https", "gl_http_redirect", "gl_host_variants", "gl_404", "gl_favicon", "gl_sitemap")
+
+
+def is_refused(rec: PageRecord) -> bool:
+    """Geen HTTP-antwoord: de site verbrak of weigerde de verbinding. Een time-out telt niet."""
+    return rec.final_status is None and (rec.error or "").startswith(REFUSED_ERROR_PREFIX)
+
+
+def refused_count(records: list[PageRecord]) -> int:
+    return len([r for r in records if is_refused(r)])
+
+
 def blocked_ratio(records: list[PageRecord]) -> tuple[int, int]:
-    blocked = len([r for r in records if r.final_status in BLOCKED_STATUSES])
+    """(tegengehouden pagina's: statusblokkade of geweigerde verbinding, totaal)."""
+    blocked = len([r for r in records if r.final_status in BLOCKED_STATUSES or is_refused(r)])
     return blocked, len(records)
+
+
+def refused_majority(records: list[PageRecord]) -> bool:
+    return bool(records) and refused_count(records) * 2 > len(records)
+
+
+def _probe_refused(variant: dict[str, Any] | None) -> bool:
+    """De https-probe kreeg geen antwoord, en niet door een certificaatfout."""
+    return bool(variant) and not variant.get("cert_error") and \
+        (variant.get("error") or "").startswith(REFUSED_ERROR_PREFIX)
 
 
 def evaluate_golive(
@@ -603,6 +637,7 @@ def evaluate_golive(
     """item_key → resultaat voor alle auto- en hybride punten."""
     parsed = [r for r in records if _signals(r) is not None]
     blocked, total = blocked_ratio(records)
+    refused = refused_count(records)
     is_blocked = total > 0 and blocked * 2 > total
     origin = probes.get("origin") or origin_of(base_url) or base_url
     preferred_host = urlparse(origin).hostname or site.host
@@ -632,7 +667,14 @@ def evaluate_golive(
             items[key] = _r("unknown", "Geen pagina's gevonden om te controleren.")
     elif is_blocked:
         for key in CONTENT_ITEMS:
-            items[key] = _r("unknown", _blocked_message(blocked, total), details=items[key].get("details"))
+            items[key] = _r("unknown", _blocked_message(blocked, total, refused), details=items[key].get("details"))
+    # Scanner geweigerd (pagina's én https-probe zonder antwoord): de probe-fouten zeggen dan niets
+    # over de site. Een certificaatfout blijft een fout; 'nvt' (subdomein) blijft staan.
+    if refused_majority(records) and _probe_refused(probes.get("https")):
+        message = _blocked_message(blocked, total, refused)
+        for key in PROBE_ITEMS:
+            if items[key]["status"] != "nvt":
+                items[key] = _r("unknown", message, items[key].get("evidence"), items[key].get("details"))
     # Hybride punten nooit 'ok' (vangnet; de checks hierboven geven het al niet).
     for key, result in items.items():
         if ITEMS[key].mode == "hybrid" and result["status"] == "ok":
@@ -657,7 +699,9 @@ def build_golive_payload(
             "auto_status": dict(Counter(r.get("status") for r in items.values())),
             "pages": total,
             "pages_parsed": len([r for r in records if _signals(r) is not None]),
+            # blocked_pages telt geweigerde verbindingen mee (zoals blocked_ratio); refused_pages is dat deel.
             "blocked_pages": blocked,
+            "refused_pages": refused_count(records),
             "discovery_source": "sitemap" if discovery.urls else "crawl",
             "origin": probes.get("origin"),
         },

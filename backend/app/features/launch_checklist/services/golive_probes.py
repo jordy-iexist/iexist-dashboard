@@ -37,10 +37,11 @@ def origin_of(url: str | None) -> str | None:
 
 
 def _connect_error(exc: Exception) -> tuple[str, bool]:
-    """(melding, certificaatfout)."""
+    """(melding, certificaatfout). Alleen "certificate": een firewall die de TLS-handdruk afbreekt
+    geeft ook een SSL-fout (bijv. UNEXPECTED_EOF), en dat is een verbroken verbinding."""
     text = str(exc)
     low = text.lower()
-    if "certificate" in low or "ssl" in low or "tls" in low:
+    if "certificate" in low:
         reason = text.split("certificate verify failed:")[-1].strip(" )]") if "verify failed" in low else text
         return f"Certificaatfout: {reason[:200]}", True
     return f"Verbindingsfout: {exc.__class__.__name__}", False

@@ -31,7 +31,14 @@ from app.features.launch_checklist import router as router_module
 from app.features.launch_checklist.services.content_checklist import ITEMS as CONTENT_ITEMS
 from app.features.launch_checklist.services.discovery import DiscoveryResult
 from app.features.launch_checklist.services.geo_checklist import ITEMS as GEO_ITEMS
-from app.features.launch_checklist.services.golive_checks import evaluate_golive
+from app.features.launch_checklist.services.golive_checks import CONTENT_ITEMS as CONTENT_KEYS
+from app.features.launch_checklist.services.golive_checks import PROBE_ITEMS as PROBE_KEYS
+from app.features.launch_checklist.services.golive_checks import (
+    blocked_ratio,
+    build_golive_payload,
+    evaluate_golive,
+    refused_count,
+)
 from app.features.launch_checklist.services.golive_extract import (
     GoLiveSite,
     classify_host,
@@ -392,6 +399,106 @@ class EvaluateCoverageTest(unittest.TestCase):
         items = evaluate([])
         self.assertEqual(status(items, "gl_pages_ok"), "unknown")
         self.assertEqual(status(items, "gl_tracking_installed"), "unknown")
+
+
+REFUSED = "Verbindingsfout: RemoteProtocolError"
+
+
+def refused_probes(https_error=REFUSED, cert_error=False):
+    """Alle probes zonder antwoord, zoals bij een firewall die de scanner afkapt."""
+    variants = [variant(v["start"], error=REFUSED) for v in clean_variants()]
+    variants[3] = {**variant(f"{ORIGIN}/", error=https_error), "cert_error": cert_error}
+    slug = f"{ORIGIN}/livegang-404-controle-x"
+    return probes(variants,
+                  not_found=[variant(slug, error=REFUSED), variant(slug + "/", error=REFUSED)],
+                  favicon=[{"url": f"{ORIGIN}/favicon.ico", "final_url": None, "status": None,
+                            "content_type": None, "error": REFUSED, "ok": False}])
+
+
+def no_sitemap():
+    return discovery(urls=[], sitemaps=[], robots_txt=None, robots_status=None)
+
+
+class RefusedScannerTest(unittest.TestCase):
+    """De site verbreekt de verbinding zonder HTTP-antwoord (firewall bij de hoster)."""
+
+    def test_refused_pages_give_unknown_not_all_clear(self):
+        items = evaluate([page(f"{ORIGIN}/", error=REFUSED)])
+        for key in CONTENT_KEYS:
+            self.assertEqual(status(items, key), "unknown", key)
+            self.assertIn("verbrak bij 1 van de 1 pagina's de verbinding", items[key]["message"])
+            self.assertIn("firewall bij de hoster", items[key]["message"])
+        for key in ("gl_internal_urls", "gl_staging_refs"):
+            self.assertNotEqual(status(items, key), "ok", key)
+        # De probes kregen wel antwoord: die blijven gewoon beoordeeld.
+        self.assertEqual(status(items, "gl_https"), "ok")
+
+    def test_refused_scanner_judges_nothing(self):
+        items = evaluate([page(f"{ORIGIN}/", error=REFUSED)], disc=no_sitemap(), prb=refused_probes())
+        for key in PROBE_KEYS:
+            self.assertEqual(status(items, key), "unknown", key)
+            self.assertIn("verbrak bij 1 van de 1 pagina's", items[key]["message"])
+        self.assertEqual(items["gl_https"]["details"]["variant"]["error"], REFUSED)
+        self.assertTrue(items["gl_https"]["evidence"])
+        self.assertIn("variants", items["gl_host_variants"]["details"])
+        self.assertEqual(status(items, "gl_robots_open"), "unknown")
+        for key, result in items.items():
+            self.assertNotIn(result["status"], ("ok", "error", "warning"), (key, result["message"]))
+
+    def test_certificate_error_stays_an_error(self):
+        prb = refused_probes("Certificaatfout: certificate has expired", cert_error=True)
+        items = evaluate([page(f"{ORIGIN}/", error=REFUSED)], disc=no_sitemap(), prb=prb)
+        self.assertEqual(status(items, "gl_https"), "error")
+        self.assertIn("certificate has expired", items["gl_https"]["message"])
+
+    def test_probe_override_needs_refused_pages(self):
+        # Pagina's in orde, alleen de probes zonder antwoord: niets overschrijven.
+        items = evaluate(prb=refused_probes())
+        self.assertEqual(status(items, "gl_https"), "error")
+
+    def test_subdomain_stays_nvt(self):
+        sub = GoLiveSite.from_base_url("https://shop.klant.nl/")
+        variants = [variant("http://shop.klant.nl/", error=REFUSED), variant("https://shop.klant.nl/", error=REFUSED)]
+        prb = {"variants": variants, "https": variants[1], "origin": "https://shop.klant.nl",
+               "not_found": [], "favicon": []}
+        items = evaluate_golive(base_url="https://shop.klant.nl/", site=sub, discovery=no_sitemap(), probes=prb,
+                                records=[page("https://shop.klant.nl/", error=REFUSED)])
+        self.assertEqual(status(items, "gl_host_variants"), "nvt")
+        self.assertEqual(status(items, "gl_https"), "unknown")
+
+    def test_timeouts_are_not_refused(self):
+        records = [page(f"{ORIGIN}/", error="Timeout"), page(f"{ORIGIN}/contact/", error="Timeout")]
+        self.assertEqual(blocked_ratio(records), (0, 2))
+        self.assertEqual(refused_count(records), 0)
+        prb = refused_probes("Timeout")
+        items = evaluate(records, prb=prb)
+        self.assertEqual(status(items, "gl_pages_ok"), "error")
+        self.assertEqual(status(items, "gl_https"), "error")
+
+    def test_mixed_refused_and_status_blocks(self):
+        records = [page(f"{ORIGIN}/a/", error=REFUSED), page(f"{ORIGIN}/b/", error=REFUSED),
+                   page(f"{ORIGIN}/c/", status=403), page(f"{ORIGIN}/d/", status=403), page(f"{ORIGIN}/")]
+        self.assertEqual(blocked_ratio(records), (4, 5))
+        items = evaluate(records, prb=refused_probes())
+        message = items["gl_pages_ok"]["message"]
+        self.assertEqual(status(items, "gl_pages_ok"), "unknown")
+        self.assertIn("verbrak bij 2 van de 5 pagina's de verbinding", message)
+        self.assertIn("en gaf bij 2 andere pagina('s) 401/403/429/503", message)
+        # Geen meerderheid geweigerd: de probes worden gewoon beoordeeld.
+        self.assertEqual(status(items, "gl_https"), "error")
+
+    def test_status_block_keeps_the_old_sentence(self):
+        blocked = [page(f"{ORIGIN}/p{i}/", status=403) for i in range(5)] + clean_records()
+        message = evaluate(blocked)["gl_pages_ok"]["message"]
+        self.assertEqual(message, "Niet te beoordelen: 5 van de 7 pagina's gaven 401/403/429/503, de scanner "
+                         "werd waarschijnlijk geblokkeerd door een firewall of bot-protectie.")
+
+    def test_summary_counts_refused_pages(self):
+        records = [page(f"{ORIGIN}/", error=REFUSED), page(f"{ORIGIN}/contact/", status=403)]
+        payload = build_golive_payload(base_url=f"{ORIGIN}/", site=SITE, records=records, discovery=no_sitemap(),
+                                       probes=refused_probes())
+        self.assertEqual(payload["summary"]["refused_pages"], 1)
+        self.assertEqual(payload["summary"]["blocked_pages"], 2)
 
 
 class DomainChecksTest(unittest.TestCase):
