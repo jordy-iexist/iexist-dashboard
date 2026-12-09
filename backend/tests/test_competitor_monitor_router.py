@@ -18,6 +18,7 @@ from app.db.models import (
     CompetitorMonitorChange,
     CompetitorMonitorRun,
     CompetitorMonitorSettings,
+    CustomerCompetitorOverview,
     CustomerKeywordResearch,
     CustomerWebsite,
     WorkItem,
@@ -93,10 +94,10 @@ class _Base(unittest.TestCase):
                                       finished_at=started if status == "done" else None, updated_at=started))
 
     def add_change(self, change_id, *, kind="content", impact="middel", days_ago=1, status="open", customer=CID,
-                   run_id="run-1", url="https://bureau-a.nl/seo/"):
+                   run_id="run-1", url="https://bureau-a.nl/seo/", domain="bureau-a.nl"):
         self.add(CompetitorMonitorChange(
             id=change_id, customer_website_id=customer, run_id=run_id, kind=kind, impact=impact,
-            domain="bureau-a.nl", url=url,
+            domain=domain, url=url,
             keywords=[{"keyword": "seo bureau", "position": 1, "customer_position": 3}],
             summary="Pagina flink aangepast: +640 woorden. Staat op #1 voor “seo bureau”.",
             detail={"change_pct": 30.0}, advice="Voeg prijzen toe.", status=status,
@@ -286,6 +287,125 @@ class ChangeActionTests(_Base):
         body = self.client.post(f"{API}/{CID}/changes/c1/ignore").json()
         self.assertEqual(body["status"], "ignored")
         self.assertEqual(self.client.get(f"{API}/{CID}").json()["changes"], [])
+
+
+class RunHistoryTests(_Base):
+    def setUp(self):
+        super().setUp()
+        serp = {"keyword": "seo bureau", "customer_position": 3, "customer_url": "https://www.klant.nl/seo/",
+                "results": [{"position": 1, "url": "https://bureau-a.nl/seo/", "domain": "bureau-a.nl"},
+                            {"position": 3, "url": "https://www.klant.nl/seo/", "domain": "klant.nl"}]}
+        self.add_run("run-1", started=NOW - timedelta(days=7), keywords=[serp])
+        self.add_run("run-2", started=NOW - timedelta(days=1), keywords=[serp])
+        self.add_run("run-ander", customer=OTHER)
+        self.add_change("c1", run_id="run-2", status="ignored")
+
+    def test_list_newest_first_with_baseline(self):
+        body = self.client.get(f"{API}/{CID}/runs").json()
+        self.assertEqual([(r["id"], r["is_baseline"]) for r in body["runs"]], [("run-2", False), ("run-1", True)])
+        self.assertEqual(set(body["runs"][0]), {"id", "status", "trigger", "error", "stats", "started_at",
+                                                "finished_at", "is_baseline"})
+
+    def test_detail(self):
+        body = self.client.get(f"{API}/{CID}/runs/run-2").json()
+        self.assertEqual(body["previous_run"]["id"], "run-1")
+        self.assertFalse(body["is_baseline"])
+        self.assertFalse(body["has_page_status"])
+        [keyword] = body["keywords"]
+        self.assertEqual(set(keyword), {"keyword", "customer_position", "customer_url", "previous_customer_position",
+                                        "serp_ok", "serp_error", "results", "dropped"})
+        self.assertEqual(keyword["previous_customer_position"], 3)
+        self.assertEqual(set(keyword["results"][0]), {"position", "url", "domain", "title", "is_customer",
+                                                      "excluded", "previous_position", "is_new", "fetch",
+                                                      "fetch_error"})
+        self.assertEqual([c["id"] for c in body["changes"]], ["c1"])
+
+    def test_other_customers_run_is_404(self):
+        self.assertEqual(self.client.get(f"{API}/{CID}/runs/run-ander").status_code, 404)
+        self.assertEqual(self.client.get(f"{API}/{CID}/runs/onbekend").status_code, 404)
+        self.assertEqual(self.client.get(f"{API}/x/runs").status_code, 404)
+        self.assertEqual(self.client.get(f"{API}/x/runs/run-1").status_code, 404)
+
+    def test_runs_path_does_not_collide_with_start(self):
+        self.assertEqual(self.client.post(f"{API}/{CID}/runs").status_code, 405)
+        self.assertEqual(self.client.get(f"{API}/{CID}/run").status_code, 405)
+
+
+class ExcludeDomainTests(_Base):
+    def setUp(self):
+        super().setUp()
+        self.set_settings("weekly")
+        with self.Session() as db:
+            db.get(CompetitorMonitorSettings, CID).domain_judgments = {
+                "youtube.com": {"is_competitor": False, "reason": "Videoplatform", "judged_at": NOW.isoformat()},
+            }
+            db.commit()
+        self.add_run()
+        self.add_change("c-a", kind="content", impact="hoog")
+        self.add_change("c-linkedin", kind="new_competitor", url="https://www.linkedin.com/in/x",
+                        domain="linkedin.com")
+        self.add_change("c-youtube", kind="new_competitor", url="https://www.youtube.com/watch?v=1",
+                        domain="youtube.com")
+
+    def overview(self):
+        return self.client.get(f"{API}/{CID}").json()
+
+    def overrides(self):
+        with self.Session() as db:
+            row = db.get(CustomerCompetitorOverview, CID)
+            return row.overrides if row is not None else None
+
+    def test_claude_judgment_hides_changes_and_is_listed(self):
+        body = self.overview()
+        self.assertEqual({c["id"] for c in body["changes"]}, {"c-a", "c-linkedin"})
+        self.assertEqual(body["counts"], {"all": 2, "content": 1, "title_meta": 0, "new_competitor": 1})
+        self.assertEqual(self.client.get(f"{API}/{CID}/domains/excluded").json(), {"domains": [
+            {"domain": "youtube.com", "source": "ai", "reason": "Videoplatform"}]})
+
+    def test_exclude_then_restore(self):
+        response = self.client.post(f"{API}/{CID}/domains/exclude",
+                                    json={"domain": "https://www.LinkedIn.com/in/x", "excluded": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["domains"], [
+            {"domain": "linkedin.com", "source": "manual", "reason": "Handmatig uitgesloten"},
+            {"domain": "youtube.com", "source": "ai", "reason": "Videoplatform"},
+        ])
+        # Zelfde rij als Zoekwoorden › Concurrenten (aangemaakt omdat hij er nog niet was).
+        self.assertEqual(self.overrides()["domains"]["linkedin.com"], {"type": None, "excluded": True})
+        body = self.overview()
+        self.assertEqual([c["id"] for c in body["changes"]], ["c-a"])
+        self.assertEqual(body["counts"]["all"], 1)
+        with self.Session() as db:  # de rij zelf blijft staan
+            self.assertIsNotNone(db.get(CompetitorMonitorChange, "c-linkedin"))
+
+        # Terugzetten, en "Toch concurrent" voor het domein dat Claude uitsloot.
+        self.client.post(f"{API}/{CID}/domains/exclude", json={"domain": "linkedin.com", "excluded": False})
+        response = self.client.post(f"{API}/{CID}/domains/exclude", json={"domain": "youtube.com", "excluded": False})
+        self.assertEqual(response.json(), {"domains": []})
+        self.assertEqual(self.overrides()["domains"]["youtube.com"], {"type": None, "excluded": False})
+        body = self.overview()
+        self.assertEqual({c["id"] for c in body["changes"]}, {"c-a", "c-linkedin", "c-youtube"})
+        self.assertEqual(body["counts"]["new_competitor"], 2)
+
+    def test_type_choice_is_kept_and_overrides_changed_at_set(self):
+        self.add(CustomerCompetitorOverview(customer_website_id=CID, status="completed", created_by=USER,
+                                            overrides={"manual": [], "domains": {"linkedin.com": {"type": "lokaal"}}},
+                                            created_at=NOW, updated_at=NOW))
+        self.client.post(f"{API}/{CID}/domains/exclude", json={"domain": "linkedin.com", "excluded": True})
+        self.assertEqual(self.overrides()["domains"]["linkedin.com"], {"type": "lokaal", "excluded": True})
+        with self.Session() as db:
+            row = db.get(CustomerCompetitorOverview, CID)
+            self.assertIsNotNone(row.overrides_changed_at)
+            self.assertEqual(row.status, "completed")
+
+    def test_invalid_own_and_unknown(self):
+        for domain in ("geen domein", "klant.nl", "https://blog.klant.nl/"):
+            response = self.client.post(f"{API}/{CID}/domains/exclude", json={"domain": domain, "excluded": True})
+            self.assertEqual(response.status_code, 400, domain)
+        self.assertIsNone(self.overrides())
+        self.assertEqual(self.client.get(f"{API}/x/domains/excluded").status_code, 404)
+        self.assertEqual(self.client.post(f"{API}/x/domains/exclude",
+                                          json={"domain": "a.nl", "excluded": True}).status_code, 404)
 
 
 if __name__ == "__main__":

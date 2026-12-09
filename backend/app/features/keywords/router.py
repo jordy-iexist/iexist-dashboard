@@ -13,13 +13,13 @@ endpoints geven `CompetitorOverview` terug. Klanten zijn team-globaal: geen eige
   concurrenten; kan altijd, ook zonder momentopname en tijdens een run.
 - `PATCH /customers/{cid}/competitors/choice` `{domain, type, excluded}`: keuze per domein.
 
-Alleen deze router schrijft `overrides` (gelezen met `with_for_update()`), en alleen die kolom
-plus `overrides_changed_at`: `updated_at` is het levensteken van de taak.
+Alleen deze router en de knoppen "Geen concurrent"/"Toch concurrent" van de Monitoring
+schrijven `overrides` (via `services/overrides.py`, gelezen met `with_for_update()`), en alleen
+die kolom plus `overrides_changed_at`: `updated_at` is het levensteken van de taak.
 """
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -52,6 +52,12 @@ from app.features.keywords.schemas import (
     RefreshMode,
     RefreshRequest,
 )
+from app.features.keywords.services.overrides import (
+    find_row,
+    locked_row,
+    normalize_domain,
+    save_overrides,
+)
 from app.features.launch_checklist.services.scan_recovery import is_older_than
 
 logger = logging.getLogger(__name__)
@@ -75,10 +81,6 @@ MESSAGES: dict[str, str] = {
                 "Verwijder er eerst een.",
 }
 
-_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-_DOMAIN_RE = re.compile(rf"^(?:{_LABEL}\.)+(?:[a-z]{{2,63}}|xn--[a-z0-9-]{{1,59}})$")
-
-
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -91,25 +93,12 @@ def _require_customer(db: Session, customer_id: str) -> CustomerWebsite:
 
 
 def _find(db: Session, customer_id: str, *, lock: bool = False) -> Row | None:
-    query = db.query(Row).filter(Row.customer_website_id == customer_id)
-    if lock:
-        query = query.with_for_update()
-    return query.first()
+    return find_row(db, customer_id, lock=lock)
 
 
 def _response(db: Session, customer: CustomerWebsite) -> CompetitorOverview:
     db.expire_all()
     return to_overview(_find(db, customer.id), customer)
-
-
-def normalize_domain(value: str) -> str:
-    """"https://www.voorbeeld.nl/pad" → "voorbeeld.nl"; leeg als het geen geldig domein is."""
-    domain = host_of(value).strip(".")
-    try:
-        domain = domain.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        return ""
-    return domain if len(domain) <= 253 and _DOMAIN_RE.match(domain) else ""
 
 
 def recover_stale_run(db: Session, row: Row | None, now: datetime | None = None) -> bool:
@@ -179,17 +168,7 @@ def _auto_refresh(db: Session, customer: CustomerWebsite, row: Row | None) -> No
 
 def _locked_row(db: Session, customer_id: str, user_id: str) -> Row:
     """De rij met een schrijfslot; maakt hem aan (status `idle`) als hij ontbreekt."""
-    row = _find(db, customer_id, lock=True)
-    if row is not None:
-        return row
-    now = _now()
-    db.add(Row(customer_website_id=customer_id, status="idle", overrides=Overrides().model_dump(mode="json"),
-               created_by=user_id, created_at=now, updated_at=now))
-    try:
-        db.commit()
-    except IntegrityError:  # tegelijk aangemaakt: dan de bestaande rij
-        db.rollback()
-    row = _find(db, customer_id, lock=True)
+    row = locked_row(db, customer_id, user_id)
     if row is None:  # pragma: no cover - net weer verwijderd
         raise HTTPException(status_code=404, detail=MESSAGES["customer"])
     return row
@@ -197,11 +176,7 @@ def _locked_row(db: Session, customer_id: str, user_id: str) -> Row:
 
 def _save_overrides(db: Session, customer_id: str, overrides: Overrides, *, changed: bool) -> None:
     """Alleen `overrides` (en zo nodig `overrides_changed_at`); `updated_at` blijft ongemoeid."""
-    fields: dict = {"overrides": overrides.model_dump(mode="json")}
-    if changed:
-        fields["overrides_changed_at"] = _now()
-    db.query(Row).filter(Row.customer_website_id == customer_id).update(fields, synchronize_session=False)
-    db.commit()
+    save_overrides(db, customer_id, overrides, changed=changed)
 
 
 # --- endpoints -------------------------------------------------------------------------------

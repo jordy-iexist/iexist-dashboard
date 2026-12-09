@@ -8,6 +8,7 @@ import { formatInt } from "@/components/klanten/analyses/result-parts"
 import { ChangeDetail } from "@/components/klanten/monitoring/ChangeDetail"
 import { ChangeFilters, type ChangeFilter } from "@/components/klanten/monitoring/ChangeFilters"
 import { ChangeList } from "@/components/klanten/monitoring/ChangeList"
+import { ExcludedDomains } from "@/components/klanten/monitoring/ExcludedDomains"
 import { KeywordPicker } from "@/components/klanten/monitoring/KeywordPicker"
 import {
   FrequencyChoice,
@@ -24,9 +25,11 @@ import { usePolling } from "@/hooks/use-polling"
 import { customerHref } from "@/lib/active-customer"
 import {
   MonitorError,
+  fetchExcludedDomains,
   fetchMonitor,
   saveMonitorSettings,
   startMonitorRun,
+  type ExcludedDomain,
   type Frequency,
   type MonitorChange,
   type MonitorOverview,
@@ -38,6 +41,11 @@ export type MonitoringViewProps = {
 }
 
 const POLL_INTERVAL_MS = 4000
+
+/** Domeinen vergelijken zonder hoofdletters en zonder "www.". */
+function domainKey(domain: string) {
+  return domain.trim().toLowerCase().replace(/^www\./, "")
+}
 
 function plural(count: number, one: string, many: string) {
   return `${formatInt(count)} ${count === 1 ? one : many}`
@@ -132,6 +140,8 @@ function NotificationsBar() {
  *   opnieuw (de server vult bij de eerste keer aanzetten het voorstel uit het zoekwoordonderzoek).
  * - "Zoekwoorden kiezen" opent het zijpaneel; "Concurrenten beheren" gaat naar Zoekwoorden › Concurrenten.
  * - Links de wijzigingen (filter in de browser), rechts "Wat veranderde er?" voor de gekozen wijziging.
+ * - Onder de wijzigingen het inklapbare blok "Niet als concurrent geteld"; "Geen concurrent" en
+ *   "Toch concurrent" laden daarna het overzicht opnieuw (de server laat die domeinen weg).
  */
 export function MonitoringView({ customerId, customerName }: MonitoringViewProps) {
   const [overview, setOverview] = useState<MonitorOverview | null>(null)
@@ -144,6 +154,20 @@ export function MonitoringView({ customerId, customerName }: MonitoringViewProps
   const [starting, setStarting] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionInfo, setActionInfo] = useState<string | null>(null)
+  const [excludedDomains, setExcludedDomains] = useState<ExcludedDomain[]>([])
+
+  // Lukt het ophalen van deze lijst niet, dan blijft het blok weg; de rest van het scherm werkt gewoon.
+  useEffect(() => {
+    let ignore = false
+    fetchExcludedDomains(customerId)
+      .then((next) => {
+        if (!ignore) setExcludedDomains(next.domains)
+      })
+      .catch(() => {})
+    return () => {
+      ignore = true
+    }
+  }, [customerId])
 
   useEffect(() => {
     let ignore = false
@@ -250,6 +274,27 @@ export function MonitoringView({ customerId, customerName }: MonitoringViewProps
         },
       }
     })
+  }
+
+  /** "Geen concurrent": alle wijzigingen van het domein meteen weghalen, daarna de echte stand ophalen. */
+  function excludeDomain(domain: string, domains: ExcludedDomain[]) {
+    setExcludedDomains(domains)
+    const key = domainKey(domain)
+    setOverview((current) => {
+      if (!current) return current
+      const removed = current.changes.filter((change) => domainKey(change.domain) === key)
+      if (removed.length === 0) return current
+      const counts = { ...current.counts, all: Math.max(0, current.counts.all - removed.length) }
+      for (const change of removed) counts[change.kind] = Math.max(0, counts[change.kind] - 1)
+      return { ...current, changes: current.changes.filter((change) => domainKey(change.domain) !== key), counts }
+    })
+    void reload()
+  }
+
+  /** "Toch concurrent": de wijzigingen van het domein komen terug na opnieuw ophalen. */
+  function restoreDomains(domains: ExcludedDomain[]) {
+    setExcludedDomains(domains)
+    void reload()
   }
 
   const runStatus = overview?.last_run?.status ?? null
@@ -416,6 +461,7 @@ export function MonitoringView({ customerId, customerName }: MonitoringViewProps
               customerName={customerName}
               onUpdated={updateChange}
               onIgnored={removeChange}
+              onDomainExcluded={excludeDomain}
             />
           ) : (
             <section className="rounded-xl border border-dashed bg-card px-6 py-10 text-center text-[13px] text-muted-foreground">
@@ -442,6 +488,19 @@ export function MonitoringView({ customerId, customerName }: MonitoringViewProps
             {overview
               ? subtitle(overview)
               : "Wat concurrenten in de top 10 van je zoekwoorden aan hun pagina’s veranderen."}
+            {/* Ook in het paneel naast het menu; op mobiel is dit de weg naar de controles. */}
+            {overview?.last_run && (
+              <>
+                {" "}
+                <span aria-hidden="true">·</span>{" "}
+                <Link
+                  href={customerHref("monitoringRuns", customerId)}
+                  className="font-medium text-foreground underline-offset-2 hover:underline"
+                >
+                  Alle controles
+                </Link>
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -507,6 +566,8 @@ export function MonitoringView({ customerId, customerName }: MonitoringViewProps
           )}
 
           {body(overview)}
+
+          <ExcludedDomains customerId={customerId} domains={excludedDomains} onChanged={restoreDomains} />
 
           {overview.configured && overview.frequency !== "off" && <NotificationsBar />}
         </>

@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 
@@ -285,14 +285,30 @@ def tasks_ready(*, client: httpx.Client | None = None) -> list[dict[str, Any]]:
     return ready
 
 
+# Volgparameters die Google en advertentieplatforms aan een URL hangen. `srsltid` wisselt per
+# zoekopdracht; zonder opschonen lijkt dezelfde pagina elke run een nieuwe URL.
+_TRACKING_PARAMS = frozenset({"srsltid", "gclid", "gbraid", "wbraid", "fbclid", "msclkid", "dclid"})
+
+
+def _is_tracking_param(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in _TRACKING_PARAMS or lowered.startswith("utm_")
+
+
 def _http_url(value: Any) -> str | None:
+    """Bruikbare http(s)-URL zonder volgparameters en zonder fragment, anders None."""
     if not isinstance(value, str):
         return None
     url = value.strip()
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return None
-    return url
+    if not parsed.query and not parsed.fragment:
+        return url
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    kept = [(name, val) for name, val in pairs if not _is_tracking_param(name)]
+    query = parsed.query if len(kept) == len(pairs) else urlencode(kept)
+    return urlunparse(parsed._replace(query=query, fragment=""))
 
 
 def organic_top10(result: dict[str, Any] | None) -> Top10:

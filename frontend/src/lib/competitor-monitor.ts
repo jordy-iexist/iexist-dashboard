@@ -173,6 +173,86 @@ export type MonitorKeywords = {
   cost_per_serp_usd: number
 }
 
+export type ExcludedDomainSource = "manual" | "ai"
+
+/** Een domein dat niet als concurrent telt; geldt ook voor Zoekwoorden › Concurrenten. */
+export type ExcludedDomain = {
+  domain: string
+  /** "ai" = door Claude als geen concurrent beoordeeld; "manual" = met de hand uitgesloten. */
+  source: ExcludedDomainSource
+  reason: string | null
+}
+
+/** Antwoord van GET …/domains/excluded en van POST …/domains/exclude (gesorteerd op domein). */
+export type ExcludedDomainsOut = {
+  domains: ExcludedDomain[]
+}
+
+// --- Controles (historie van de runs) ---------------------------------------------------------
+
+/** Een controle in de lijst Controles; `is_baseline` = de nulmeting (eerste geslaagde run). */
+export type RunListItem = MonitorRun & {
+  is_baseline: boolean
+}
+
+/** Antwoord van GET …/runs: nieuwste eerst. */
+export type RunsOut = {
+  runs: RunListItem[]
+}
+
+/** Ophaalstatus van de pagina in deze run; null = niet opgehaald (klant, uitgesloten) of oude run. */
+export type PageFetch = "ok" | "blocked"
+
+/** Eén plek in de top 10 van een zoekwoord in deze run. */
+export type RunResult = {
+  position: number
+  url: string
+  domain: string
+  title: string | null
+  is_customer: boolean
+  /** Telt volgens de huidige uitsluitingen niet als concurrent. */
+  excluded: boolean
+  /** Positie van dezelfde pagina in de vorige run; null als hij er niet in stond (of geen vorige run). */
+  previous_position: number | null
+  /** Niet in de top 10 van de vorige run (altijd false bij de nulmeting). */
+  is_new: boolean
+  fetch: PageFetch | null
+  fetch_error: string | null
+}
+
+/** Een pagina die in de vorige run in de top 10 stond en nu niet meer. */
+export type DroppedResult = {
+  url: string
+  domain: string
+  title: string | null
+  previous_position: number
+}
+
+export type KeywordHistory = {
+  keyword: string
+  customer_position: number | null
+  customer_url: string | null
+  /** Null als er geen vorige run is of de klant toen niet in de top 10 stond. */
+  previous_customer_position: number | null
+  serp_ok: boolean
+  serp_error: string | null
+  results: RunResult[]
+  dropped: DroppedResult[]
+}
+
+/** Antwoord van GET …/runs/{runId}; 404 als de controle niet bij deze klant hoort. */
+export type RunDetail = {
+  run: MonitorRun
+  is_baseline: boolean
+  /** De laatste geslaagde run van deze klant vóór deze; null bij de nulmeting. */
+  previous_run: { id: string; started_at: string } | null
+  /** De run heeft de ophaalstatus per pagina bewaard (oude runs niet). */
+  has_page_status: boolean
+  keywords: KeywordHistory[]
+  /** Alle wijzigingen van deze run, ook de genegeerde. */
+  changes: MonitorChange[]
+}
+
 /** PUT …/settings: alleen meegegeven velden wijzigen; `keywords` is de volledige nieuwe lijst. */
 export type SettingsUpdate = {
   frequency?: Frequency
@@ -263,4 +343,27 @@ export function ignoreChange(customerId: string, changeId: string) {
     `${customerPath(customerId)}/changes/${encodeURIComponent(changeId)}/ignore`,
     { method: "POST" }
   )
+}
+
+export function fetchExcludedDomains(customerId: string) {
+  return apiFetch<ExcludedDomainsOut>(`${customerPath(customerId)}/domains/excluded`)
+}
+
+/** "Geen concurrent" (`excluded: true`) of "Toch concurrent" (`excluded: false`); geeft de bijgewerkte lijst. */
+export function setDomainExcluded(customerId: string, domain: string, excluded: boolean) {
+  return apiFetch<ExcludedDomainsOut>(`${customerPath(customerId)}/domains/exclude`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ domain, excluded }),
+  })
+}
+
+/** Alle controles van de klant, nieuwste eerst. */
+export function fetchRuns(customerId: string) {
+  return apiFetch<RunsOut>(`${customerPath(customerId)}/runs`)
+}
+
+/** Eén controle met de top 10 per zoekwoord en de vergelijking met de vorige controle. */
+export function fetchRunDetail(customerId: string, runId: string) {
+  return apiFetch<RunDetail>(`${customerPath(customerId)}/runs/${encodeURIComponent(runId)}`)
 }

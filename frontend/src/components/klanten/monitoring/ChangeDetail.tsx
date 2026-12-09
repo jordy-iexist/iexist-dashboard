@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { ArrowRight, ArrowUp, EyeOff, Loader2 } from "lucide-react"
+import { ArrowRight, ArrowUp, Ban, EyeOff, Loader2 } from "lucide-react"
 
 import { formatInt, shortUrl } from "@/components/klanten/analyses/result-parts"
 import {
@@ -15,8 +15,10 @@ import { Button } from "@/components/ui/button"
 import {
   ignoreChange,
   prioritizeChange,
+  setDomainExcluded,
   type ChangeKeyword,
   type DiffLine,
+  type ExcludedDomain,
   type Metric,
   type MonitorChange,
 } from "@/lib/competitor-monitor"
@@ -173,6 +175,8 @@ function NewCompetitorInfo({ change, customerName }: { change: MonitorChange; cu
  * - Nieuwe concurrent: nieuw domein of nieuwe pagina, positie en zoekwoord, en of het een contentkans is.
  * - "Prioriteit verhogen" zet een kaart in de werkvoorraad; daarna een link naar die kaart.
  * - "Negeren" verbergt de wijziging; de view haalt hem dan uit de lijst.
+ * - "Geen concurrent" sluit het hele domein uit (ook bij Zoekwoorden › Concurrenten); de view haalt
+ *   dan alle wijzigingen van dat domein weg en werkt het blok "Niet als concurrent geteld" bij.
  */
 export function ChangeDetail({
   change,
@@ -180,26 +184,32 @@ export function ChangeDetail({
   customerName,
   onUpdated,
   onIgnored,
+  onDomainExcluded,
 }: {
   change: MonitorChange
   customerId: string
   customerName: string
   onUpdated: (change: MonitorChange) => void
   onIgnored: (change: MonitorChange) => void
+  /** Het domein is uitgesloten; `domains` is de bijgewerkte lijst van uitgesloten domeinen. */
+  onDomainExcluded: (domain: string, domains: ExcludedDomain[]) => void
 }) {
-  const [busy, setBusy] = useState<"prioritize" | "ignore" | null>(null)
+  const [busy, setBusy] = useState<"prioritize" | "ignore" | "exclude" | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { detail } = change
 
-  async function run(action: "prioritize" | "ignore") {
+  async function run(action: "prioritize" | "ignore" | "exclude") {
     setBusy(action)
     setError(null)
     try {
       if (action === "prioritize") {
         onUpdated(await prioritizeChange(customerId, change.id))
-      } else {
+      } else if (action === "ignore") {
         await ignoreChange(customerId, change.id)
         onIgnored(change)
+      } else {
+        const { domains } = await setDomainExcluded(customerId, change.domain, true)
+        onDomainExcluded(change.domain, domains)
       }
     } catch (err) {
       setError(errorMessage(err))
@@ -306,6 +316,15 @@ export function ChangeDetail({
         <Button variant="outline" onClick={() => void run("ignore")} disabled={busy !== null}>
           {busy === "ignore" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
           Negeren
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => void run("exclude")}
+          disabled={busy !== null}
+          title={`Telt ${change.domain} niet meer als concurrent, ook bij Zoekwoorden › Concurrenten`}
+        >
+          {busy === "exclude" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Ban aria-hidden="true" />}
+          Geen concurrent
         </Button>
       </div>
       {error && (

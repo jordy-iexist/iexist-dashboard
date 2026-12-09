@@ -45,6 +45,7 @@ import {
   Sparkles,
   Megaphone,
   Binoculars,
+  History,
   type LucideIcon,
 } from "lucide-react";
 
@@ -464,8 +465,9 @@ export function AppSidebar({
   const onClusters = pathSection === "clusters";
   // Omzetpotentieel (ook de offerteversie): onder de klantpagina, met een eigen menu-item.
   const onPotential = pathSection === "potentieel";
-  // Concurrentmonitoring: onder de klantpagina, met een eigen menu-item.
-  const onMonitoring = pathSection === "monitoring";
+  // Concurrentmonitoring (Overzicht en Controles): onder de klantpagina, met een eigen menu-item.
+  const onMonitoring =
+    pathSection === "monitoring" || pathSection === "monitoringRuns";
   // AI-zichtbaarheid: ook onder de klantpagina, met een eigen item onder Vindbaarheid.
   const onAiVisibility = pathSection === "aiZichtbaarheid";
   // Content briefs staan ook onder de klantpagina (het overzicht, en de brief zelf onder
@@ -694,13 +696,41 @@ export function AppSidebar({
     ],
   };
 
+  // Monitoring opent hetzelfde paneel met Overzicht en Controles. Zonder actieve
+  // klant is er geen paneel: dan is het item de link naar de klantenlijst.
+  // "Controles" heeft het langere adres, dus op een controle is alleen dat item actief.
+  const monitoringItem: NavGroupItem | null = activeCustomerId
+    ? {
+        title: "Monitoring",
+        url: customerHref("monitoring", activeCustomerId),
+        href: customerHref("monitoring", activeCustomerId),
+        icon: Binoculars,
+        children: [
+          {
+            title: "Overzicht",
+            url: customerHref("monitoring", activeCustomerId),
+            href: customerHref("monitoring", activeCustomerId),
+            icon: Binoculars,
+          },
+          {
+            title: "Controles",
+            url: customerHref("monitoringRuns", activeCustomerId),
+            href: customerHref("monitoringRuns", activeCustomerId),
+            icon: History,
+          },
+        ],
+      }
+    : null;
+
   // Staat je op een pagina van een item met een derde niveau, dan komt dat
   // niveau in een eigen paneel rechts naast de sidebar.
   const subNavItem = onSettings
     ? settingsItem
-    : navGroups
-        .flatMap((group) => group.items)
-        .find((item) => item.children && pathname.startsWith(item.url));
+    : onMonitoring && monitoringItem
+      ? monitoringItem
+      : navGroups
+          .flatMap((group) => group.items)
+          .find((item) => item.children && pathname.startsWith(item.url));
   const subNavUrl = subNavItem?.url ?? null;
 
   // Het paneel kan dicht met het pijltje. Het gaat weer open als je in het
@@ -908,9 +938,17 @@ export function AppSidebar({
                     tooltip="Monitoring"
                     className={itemClass}
                   >
-                    <Link href={hrefFor("monitoring", CUSTOMERS_URL)}>
+                    {/* Met een actieve klant opent dit het paneel (weer); op mobiel
+                        staat de link naar Controles op het Overzicht zelf. */}
+                    <Link
+                      href={hrefFor("monitoring", CUSTOMERS_URL)}
+                      onClick={() => setClosedSubNavUrl(null)}
+                    >
                       <Binoculars />
                       <span>Monitoring</span>
+                      {monitoringItem && (
+                        <ChevronRight className="ml-auto group-data-[collapsible=icon]:hidden" />
+                      )}
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

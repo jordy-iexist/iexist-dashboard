@@ -46,7 +46,7 @@ BLOCKED_MESSAGES: dict[str, str] = {
                   "concurrenten op te halen.",
 }
 EXCLUDED_MANUAL_REASON = "handmatig uitgesloten"
-EXCLUDED_AI_REASON = "vergelijkingssite"
+EXCLUDED_AI_REASON = "geen concurrent"
 
 
 def _now() -> datetime:

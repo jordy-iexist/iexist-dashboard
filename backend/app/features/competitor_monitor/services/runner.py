@@ -7,9 +7,11 @@
 2. `serps` → de uitslagen ophalen die klaar zijn (`poll_serps`). Nog niet alles binnen en minder
    dan `MAX_SERP_WAIT` sinds het posten: terugkomen na `POLL_SECONDS`. Daarna de top 10 per
    zoekwoord met de positie van de klant (uit dezelfde uitslag) in `runs.keywords` → `pages`.
-3. `pages` → concurrenten filteren (eigen domein, uitgesloten domeinen en vergelijkingssites uit
-   Zoekwoorden › Concurrenten), elke URL één keer ophalen, vergelijken met de vorige snapshot,
-   impact en samenvatting (`process_pages`), daarna het AI-advies (`advise_changes`) → `done`.
+3. `pages` → eerst laat Claude de domeinen uit de top 10 beoordelen die nog nergens een keuze of
+   oordeel hebben (`judge_new_domains`, één keer per domein per klant). Dan concurrenten filteren
+   (eigen domein en uitgesloten domeinen, zie `exclusions.py`), elke URL één keer ophalen,
+   vergelijken met de vorige snapshot, impact en samenvatting (`process_pages`), daarna het
+   AI-advies (`advise_changes`) → `done`.
 
 De allereerste geslaagde run van een klant is de nulmeting: snapshots opslaan, geen wijzigingen.
 Elke stap werkt het levensteken (`updated_at`) bij; zie `runs.STALE_RUN_AFTER`.
@@ -19,6 +21,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from urllib.parse import urlsplit
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -32,7 +35,6 @@ from app.db.models import (
     CompetitorMonitorPage,
     CompetitorMonitorRun,
     CompetitorMonitorSettings,
-    CustomerCompetitorOverview,
     CustomerKeywordOpportunities,
     CustomerKeywordResearch,
     CustomerWebsite,
@@ -42,21 +44,28 @@ from app.features.competitor_monitor.schemas import (
     MAX_ADVICE_PER_RUN,
     ChangeDetail,
     ChangeKeyword,
+    DomainJudgment,
     KeywordSerp,
     PageSnapshot,
+    RunPage,
     RunStats,
     SerpEntry,
 )
 from app.features.competitor_monitor.services import advice as advice_service
 from app.features.competitor_monitor.services.diff import content_change, new_competitor_detail, title_meta_change
+from app.features.competitor_monitor.services.exclusions import load_sources, monitor_excluded_check
 from app.features.competitor_monitor.services.impact import IMPACT_RANK, impact_of
 from app.features.competitor_monitor.services.selection import research_candidates, stored_keywords
 from app.features.competitor_monitor.services.snapshot import fetch_snapshot
 from app.features.competitor_monitor.services.summary import summarize
+from app.features.customers.profile import parse_profile
 from app.features.customers.rankings import keyword_key
-from app.features.keywords.mappers import customer_domain, effective_excluded, overrides_of, snapshot_of
+from app.features.keywords.mappers import customer_domain
 from app.features.keywords.opportunity_mappers import snapshot_of as opportunity_snapshot_of
+from app.features.keywords.schemas import Candidate, DomainClass
+from app.features.keywords.services import ai as keyword_ai
 from app.services import dataforseo
+from app.services.anthropic import client as claude
 from app.services.dataforseo import DataForSeoServiceError
 
 logger = logging.getLogger(__name__)
@@ -70,6 +79,9 @@ FETCH_WORKERS = 6
 LIFESIGN_EVERY = 20
 # Na zoveel seconden in de stap `pages` geen nieuwe adviezen meer (de taak heeft een harde grens).
 ADVICE_DEADLINE_SECONDS = 2400
+
+# Hooguit zoveel domeinen per Claude-aanroep bij het beoordelen (de output past dan ruim).
+JUDGE_BATCH = 100
 
 # Tijdelijke fouten bij het pollen: de taak blijft "pending" en wordt de volgende keer opnieuw gevraagd.
 TRANSIENT_CODES = frozenset({"timeout", "connection_error", "rate_limited", "dataforseo_error"})
@@ -85,6 +97,8 @@ MESSAGES = {
 
 FetchFn = Callable[[str], "tuple[PageSnapshot | None, str | None]"]
 AdviseFn = Callable[[advice_service.AdviceInput], "str | None"]
+# Zelfde vorm als `keywords.services.ai.classify_domains`.
+ClassifyFn = Callable[..., "tuple[dict[str, DomainClass], dict, str | None]"]
 
 
 @dataclass(frozen=True)
@@ -297,11 +311,136 @@ def poll_serps(db: Session, run: CompetitorMonitorRun, customer: CustomerWebsite
 # --- stap 3: pagina's ophalen en vergelijken -------------------------------------------------
 
 
-def _excluded_check(db: Session, customer_id: str) -> Callable[[str], bool]:
-    """Uitgesloten volgens Zoekwoorden › Concurrenten (handmatig of als vergelijkingssite)."""
-    row = db.get(CustomerCompetitorOverview, customer_id)
-    overrides, snapshot = overrides_of(row), snapshot_of(row)
-    return lambda domain: effective_excluded(domain, overrides, snapshot)
+def _titled_path(url: str, title: str | None) -> str:
+    """Titel met het pad ervoor ("/blog/…: titel"): een ranglijst op het blog van een aanbieder
+    is iets anders dan een ranglijstsite. Pad eerst en kort, want de titel wordt afgekapt."""
+    title = " ".join((title or "").split())
+    if not title:
+        return ""
+    segments = [part for part in urlsplit(url or "").path.split("/") if part]
+    if not segments:
+        return title
+    path = "/" + "/".join(segment[:30] for segment in segments[:2]) + ("/…" if len(segments) > 2 else "/")
+    return f"{path}: {title}"
+
+
+def judge_candidates(serps: list[KeywordSerp], own: str, is_known: Callable[[str], bool]) -> list[Candidate]:
+    """Domeinen uit de top 10 die nog geen keuze of oordeel hebben, met hun SERP-titels en het
+    aantal gevolgde zoekwoorden waarop ze in de top 10 staan; meest gedeelde eerst."""
+    found: dict[str, dict[str, Any]] = {}
+    for serp in serps:
+        for entry in serp.results:
+            domain = entry.domain
+            if not domain or is_own_domain(domain, own) or is_known(domain):
+                continue
+            item = found.setdefault(domain, {"keywords": set(), "titles": []})
+            item["keywords"].add(keyword_key(serp.keyword))
+            title = _titled_path(entry.url, entry.title)
+            if title and title not in item["titles"]:
+                item["titles"].append(title)
+    candidates = [
+        Candidate(domain=domain, origin="tracked", domain_rating=None, shared=len(item["keywords"]),
+                  titles=item["titles"][:keyword_ai.MAX_TITLES])
+        for domain, item in found.items()
+    ]
+    return sorted(candidates, key=lambda c: (-c.shared, c.domain))
+
+
+def homepage_line(snapshot: PageSnapshot | None) -> str:
+    """"homepage: titel — omschrijving", of "" als de homepage niets bruikbaars gaf."""
+    if snapshot is None:
+        return ""
+    title = " ".join((snapshot.title or snapshot.h1 or "").split())
+    meta = " ".join((snapshot.meta_description or "").split())
+    text = " — ".join(part for part in (title, meta) if part)
+    return f"homepage: {text}" if text else ""
+
+
+def with_homepages(
+    db: Session, run: CompetitorMonitorRun, candidates: list[Candidate], fetch: FetchFn
+) -> list[Candidate]:
+    """Zet de homepage (titel + omschrijving) vóór de SERP-titels van elke kandidaat. Een
+    homepage die niet op te halen is, wordt overgeslagen."""
+    urls = {f"https://{c.domain}/": c.domain for c in candidates}
+    fetched = fetch_all(db, run, list(urls), fetch)
+    lines = {domain: homepage_line(fetched.get(url, (None, None))[0]) for url, domain in urls.items()}
+    out: list[Candidate] = []
+    for candidate in candidates:
+        line = lines.get(candidate.domain)
+        titles = ([line] if line else []) + list(candidate.titles)
+        out.append(candidate.model_copy(update={"titles": titles[:keyword_ai.MAX_TITLES]}))
+    return out
+
+
+def judge_new_domains(
+    db: Session,
+    run: CompetitorMonitorRun,
+    customer: CustomerWebsite,
+    *,
+    classify: ClassifyFn | None = None,
+    fetch: FetchFn | None = None,
+) -> int:
+    """Claude laat beoordelen of nieuwe domeinen uit de top 10 concurrenten zijn; het oordeel gaat
+    in `competitor_monitor_settings.domain_judgments`. Commit. Geeft het aantal beoordeelde
+    domeinen terug.
+
+    Met `fetch` wordt eerst de homepage van elk nieuw domein opgehaald: de titel daarvan zegt meer
+    over het bedrijf dan één pagina uit Google (een ranglijst op het blog van een bureau maakt dat
+    bureau geen ranglijstsite).
+
+    Lukt het niet (Claude niet ingesteld of een fout), dan wordt er niets bewaard: de volgende run
+    probeert het opnieuw en tot die tijd telt het domein als concurrent. Een run valt hierdoor nooit
+    om. Zonder `classify` wordt `keywords.services.ai.classify_domains` gebruikt (alleen als Claude
+    is ingesteld).
+    """
+    settings_row = db.get(CompetitorMonitorSettings, customer.id)
+    if settings_row is None:
+        logger.info("Monitoring: geen instellingen voor klant %s; domeinen niet beoordeeld", customer.id)
+        return 0
+    own = customer_domain(customer)
+    serps = [KeywordSerp.model_validate(raw) for raw in run.keywords or [] if isinstance(raw, dict)]
+    candidates = judge_candidates(serps, own, load_sources(db, customer.id).is_known)
+    if not candidates:
+        return 0
+    if classify is None:
+        if not claude.is_configured():
+            logger.info("Monitoring: Claude niet ingesteld; %d domein(en) van klant %s niet beoordeeld",
+                        len(candidates), customer.id)
+            return 0
+        classify = keyword_ai.classify_domains
+    if fetch is not None:
+        candidates = with_homepages(db, run, candidates, fetch)
+
+    profile = parse_profile(customer.profile)
+    judged: dict[str, DomainClass] = {}
+    for start in range(0, len(candidates), JUDGE_BATCH):
+        batch = candidates[start:start + JUDGE_BATCH]
+        try:
+            result, usage, model = classify(batch, customer_domain=own, company_type=profile.company_type,
+                                            service_area=profile.service_area)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001 - beoordelen is een extraatje; de run gaat door
+            logger.warning("Monitoring: domeinen van klant %s niet beoordeeld (%s: %s)",
+                           customer.id, type(exc).__name__, getattr(exc, "code", exc))
+            break
+        judged.update(result)
+        logger.info("Monitoring: %d domein(en) beoordeeld voor run %s (%s tokens in, %s uit, $%.4f)",
+                    len(result), run.id, (usage or {}).get("input_tokens"), (usage or {}).get("output_tokens"),
+                    claude.cost_usd(usage or {}, model))
+    if not judged:
+        return 0
+
+    now = _now()
+    stored = dict(settings_row.domain_judgments) if isinstance(settings_row.domain_judgments, dict) else {}
+    for domain, value in judged.items():
+        stored[domain] = DomainJudgment(
+            is_competitor=not value.is_aggregator, reason=value.reason or None, judged_at=now,
+        ).model_dump(mode="json")
+    settings_row.domain_judgments = stored
+    run.updated_at = now
+    db.commit()
+    return len(judged)
 
 
 def _opportunity_keys(db: Session, customer: CustomerWebsite) -> set[str]:
@@ -369,11 +508,15 @@ def process_pages(
     *,
     fetch: FetchFn = fetch_snapshot,
     workers: int = FETCH_WORKERS,
+    classify: ClassifyFn | None = None,
 ) -> list[CompetitorMonitorChange]:
-    """Pagina's ophalen, snapshots bijwerken en wijzigingen aanmaken (geen bij de nulmeting). Commit."""
+    """Nieuwe domeinen laten beoordelen, pagina's ophalen, snapshots bijwerken en wijzigingen
+    aanmaken (geen bij de nulmeting). Uitgesloten domeinen worden niet opgehaald. De ophaalstatus
+    per pagina (met de reden als het niet lukte) gaat in `run.pages`. Commit."""
+    judge_new_domains(db, run, customer, classify=classify, fetch=fetch)
     own = customer_domain(customer)
     serps = [KeywordSerp.model_validate(raw) for raw in run.keywords or [] if isinstance(raw, dict)]
-    pages = competitor_pages(serps, own, _excluded_check(db, customer.id))
+    pages = competitor_pages(serps, own, monitor_excluded_check(db, customer))
     existing = {
         row.url: row for row in
         db.query(CompetitorMonitorPage).filter(CompetitorMonitorPage.customer_website_id == customer.id).all()
@@ -386,13 +529,16 @@ def process_pages(
     now = _now()
     stats = _stats(run)
     changes: list[CompetitorMonitorChange] = []
+    page_status: list[RunPage] = []
     for url, page in pages.items():
-        snapshot, _error = fetched.get(url, (None, None))
+        snapshot, error = fetched.get(url, (None, None))
         if snapshot is not None:
             stats.pages_ok += 1
         else:
             stats.pages_blocked += 1
         domain, keywords = page["domain"], page["keywords"]
+        page_status.append(RunPage(url=url, domain=domain, ok=snapshot is not None,
+                                   error=None if snapshot is not None else (error or None)))
         found: list[tuple[str, ChangeDetail]] = []
         row = existing.get(url)
         if row is None:
@@ -426,6 +572,7 @@ def process_pages(
             changes.append(change)
     stats.changes = len(changes)
     _save_stats(run, stats)
+    run.pages = [item.model_dump() for item in page_status]
     run.updated_at = _now()
     db.commit()
     return changes
@@ -538,6 +685,7 @@ def advance(
     fetch: FetchFn = fetch_snapshot,
     advise: AdviseFn | None = None,
     workers: int = FETCH_WORKERS,
+    classify: ClassifyFn | None = None,
 ) -> Step:
     """Zet de run zo ver mogelijk door. "wait" = later terugkomen; "done" = klaar (of niets te
     doen). `RunError` en `DataForSeoServiceError` gaan naar de aanroeper (die zet `failed`)."""
@@ -554,7 +702,7 @@ def advance(
             return step
     if run.status == "pages":
         started = time.monotonic()
-        changes = process_pages(db, run, customer, fetch=fetch, workers=workers)
+        changes = process_pages(db, run, customer, fetch=fetch, workers=workers, classify=classify)
         if changes:
             try:
                 advise_changes(db, run, customer, changes, advise=advise,
@@ -580,6 +728,8 @@ __all__ = [
     "fetch_all",
     "is_baseline",
     "is_own_domain",
+    "judge_candidates",
+    "judge_new_domains",
     "keyword_serp",
     "poll_serps",
     "post_serps",

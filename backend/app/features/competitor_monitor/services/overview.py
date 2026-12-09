@@ -24,6 +24,7 @@ from app.features.competitor_monitor.schemas import (
     SelectedKeyword,
 )
 from app.features.competitor_monitor.services import runs
+from app.features.competitor_monitor.services.exclusions import monitor_excluded_check
 from app.features.competitor_monitor.services.impact import IMPACT_RANK
 from app.features.competitor_monitor.services.selection import (
     has_research,
@@ -47,7 +48,8 @@ def period_days(frequency: str) -> int:
 
 
 def build_overview(db: Session, customer: CustomerWebsite, *, now: datetime) -> MonitorOverview:
-    """Kop, laatste run, aantallen en de wijzigingen van de periode (zonder genegeerde)."""
+    """Kop, laatste run, aantallen en de wijzigingen van de periode (zonder genegeerde en zonder
+    domeinen die nu niet als concurrent tellen; die rijen blijven bewaard voor "Toch concurrent")."""
     runs.recover_stale_runs(db, customer.id, now)
     settings_row = db.get(CompetitorMonitorSettings, customer.id)
     frequency = frequency_of(settings_row)
@@ -69,7 +71,8 @@ def build_overview(db: Session, customer: CustomerWebsite, *, now: datetime) -> 
         )
         .all()
     )
-    changes = [to_change_out(row) for row in rows]
+    is_excluded = monitor_excluded_check(db, customer)
+    changes = [to_change_out(row) for row in rows if not is_excluded(row.domain or "")]
     changes.sort(key=lambda c: (IMPACT_RANK.get(c.impact, 3), -c.detected_at.timestamp(), c.id))
     counts = Counts(
         all=len(changes),

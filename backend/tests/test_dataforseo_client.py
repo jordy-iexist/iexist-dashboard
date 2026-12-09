@@ -74,6 +74,22 @@ class OrganicTop10Tests(_Base):
         self.assertEqual(top.entries[1]["title"], "SEO")
         self.assertEqual(top.skipped, 2)
 
+    def test_tracking_parameters_are_stripped_from_urls(self):
+        # `srsltid` wisselt per zoekopdracht: dezelfde pagina moet dezelfde URL houden.
+        result = {"items": [
+            {"type": "organic", "rank_group": 1, "url": "https://imu.nl/?srsltid=AY6E963WjLjC"},
+            {"type": "organic", "rank_group": 2, "url": "https://shop.nl/p?id=7&srsltid=abc&utm_source=x#top"},
+            {"type": "organic", "rank_group": 3, "url": "https://bureau.nl/zoek?q=seo+bureau&page=2"},
+            {"type": "organic", "rank_group": 4, "url": "https://bureau.nl/pad/"},
+        ]}
+        top = dfs.organic_top10(result)
+        self.assertEqual([e["url"] for e in top.entries], [
+            "https://imu.nl/",
+            "https://shop.nl/p?id=7",
+            "https://bureau.nl/zoek?q=seo+bureau&page=2",
+            "https://bureau.nl/pad/",
+        ])
+
     def test_empty_result(self):
         self.assertEqual(dfs.organic_top10(None).entries, [])
         self.assertEqual(dfs.organic_top10({"items": None}).entries, [])

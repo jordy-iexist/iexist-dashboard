@@ -1,5 +1,5 @@
 import { Pill } from "@/components/livegang/shared"
-import type { ChangeKind, Frequency, Impact, RunStatus } from "@/lib/competitor-monitor"
+import type { ChangeKind, Frequency, Impact, RunStatus, RunTrigger } from "@/lib/competitor-monitor"
 import { cn } from "@/lib/utils"
 
 // --- Labels ---------------------------------------------------------------------------------
@@ -43,6 +43,26 @@ export const RUN_STATUS_SHORT: Partial<Record<RunStatus, string>> = {
   queued: "In de wachtrij…",
   serps: "Top 10 ophalen…",
   pages: "Pagina’s vergelijken…",
+}
+
+export const TRIGGER_LABELS: Record<RunTrigger, string> = {
+  scheduled: "Automatisch",
+  manual: "Handmatig",
+}
+
+/** Status van een controle in de lijst en het detail: Geslaagd, Bezig of Mislukt. */
+export function RunStatusBadge({ status }: { status: RunStatus }) {
+  if (status === "done") return <Pill tone="green">Geslaagd</Pill>
+  if (status === "failed") return <Pill tone="red">Mislukt</Pill>
+  return <Pill tone="blue">{RUN_STATUS_SHORT[status] ?? "Bezig…"}</Pill>
+}
+
+export function BaselineBadge() {
+  return (
+    <span title="De eerste geslaagde controle: hiermee worden de volgende controles vergeleken.">
+      <Pill className="bg-[#f4f3ff] text-[#5925dc] dark:bg-violet-900/30 dark:text-violet-300">Nulmeting</Pill>
+    </span>
+  )
 }
 
 export function KindBadge({ kind }: { kind: ChangeKind }) {
@@ -157,6 +177,18 @@ export function formatRunMoment(value: string | null | undefined, now = new Date
   if (days <= 0) return `vandaag ${time}`
   if (days === 1) return `gisteren ${time}`
   return `${formatDayMonth(value, now)} ${time}`
+}
+
+/** "9 dec 06:00" (dit jaar) of "9 dec 2025 06:00" (ander jaar); null bij een lege of ongeldige waarde. */
+export function formatDateTime(value: string | null | undefined, now = new Date()) {
+  const date = parseDate(value)
+  if (!date) return null
+  return `${formatDayMonth(value, now)} ${timeFormat.format(date)}`
+}
+
+/** Kosten van een controle: twee tot vier decimalen, zodat kleine bedragen zichtbaar blijven ($0,0234). */
+export function formatCost(value: number) {
+  return `$${value.toLocaleString("nl-NL", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
 }
 
 /** Dollars met twee decimalen in Nederlandse notatie: 0.0936 → "$0,09". */

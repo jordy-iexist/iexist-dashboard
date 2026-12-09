@@ -49,6 +49,9 @@ ChangeStatus = Literal["open", "prioritized", "ignored"]
 RunStatus = Literal["queued", "serps", "pages", "done", "failed"]
 RunTrigger = Literal["scheduled", "manual"]
 DiffOp = Literal["add", "remove", "context"]
+ExcludedSource = Literal["manual", "ai"]
+# Ophaalstatus van een pagina in een run: opgehaald of niet op te halen.
+FetchStatus = Literal["ok", "blocked"]
 
 
 # --- opgeslagen vormen (JSON-kolommen) -------------------------------------------------------
@@ -90,6 +93,30 @@ class RunStats(BaseModel):
     pages_blocked: int = 0  # niet op te halen (geblokkeerd, fout, geen HTML)
     changes: int = 0
     advice_calls: int = 0
+
+
+class RunPage(BaseModel):
+    """Ophaalstatus van één concurrentpagina in een run (`competitor_monitor_runs.pages`).
+
+    Alleen pagina's die de run heeft opgehaald: niet de klant zelf en niet de uitgesloten domeinen.
+    """
+
+    url: str
+    domain: str
+    ok: bool
+    error: str | None = None  # waarom niet op te halen (geblokkeerd, fout, geen HTML)
+
+
+class DomainJudgment(BaseModel):
+    """Oordeel van Claude over één domein (`competitor_monitor_settings.domain_judgments[domein]`).
+
+    Alleen voor domeinen uit de monitoring-top 10 zonder keuze of oordeel in Zoekwoorden ›
+    Concurrenten. `is_competitor` False = platform, naslagsite, vergelijkingssite e.d.
+    """
+
+    is_competitor: bool
+    reason: str | None = None
+    judged_at: datetime
 
 
 class PageSnapshot(BaseModel):
@@ -185,6 +212,89 @@ class RunOut(BaseModel):
     finished_at: datetime | None = None
 
 
+class RunListItem(RunOut):
+    """Eén regel van Monitoring › Controles. `is_baseline`: de eerste geslaagde run van de klant."""
+
+    is_baseline: bool = False
+
+
+class RunsOut(BaseModel):
+    """Antwoord van GET …/runs: alle runs van de klant, de nieuwste eerst."""
+
+    runs: list[RunListItem] = Field(default_factory=list)
+
+
+class RunRef(BaseModel):
+    id: str
+    started_at: datetime
+
+
+class RunResult(BaseModel):
+    """Eén resultaat uit de top 10 van een run, vergeleken met de vorige run.
+
+    Dezelfde pagina = zelfde `page_key` (host zonder `www.` + pad zonder slash aan het eind).
+    - `excluded`: telt volgens de *huidige* uitsluiting niet als concurrent;
+    - `previous_position`: positie van dezelfde pagina voor dit zoekwoord in de vorige run;
+    - `is_new`: er is een vorige top 10 voor dit zoekwoord en de pagina stond er niet in;
+    - `fetch`: "ok" of "blocked" (niet op te halen, reden in `fetch_error`); None voor de klant,
+      uitgesloten domeinen en runs zonder ophaalstatus.
+    """
+
+    position: int
+    url: str
+    domain: str
+    title: str | None = None
+    is_customer: bool = False
+    excluded: bool = False
+    previous_position: int | None = None
+    is_new: bool = False
+    fetch: FetchStatus | None = None
+    fetch_error: str | None = None
+
+
+class DroppedResult(BaseModel):
+    """Een pagina die in de vorige top 10 stond en nu niet meer."""
+
+    url: str
+    domain: str
+    title: str | None = None
+    previous_position: int
+
+
+class KeywordHistory(BaseModel):
+    """De top 10 van één zoekwoord in een run. `serp_ok` False = de top 10 is niet opgehaald
+    (`serp_error` zegt waarom; leeg zolang de taak nog loopt), `results` is dan leeg.
+    `previous_customer_position` is None zonder vorige top 10 of als de klant daar niet in stond."""
+
+    keyword: str
+    customer_position: int | None = None
+    customer_url: str | None = None
+    previous_customer_position: int | None = None
+    serp_ok: bool = True
+    serp_error: str | None = None
+    # Op positie.
+    results: list[RunResult] = Field(default_factory=list)
+    # Op vorige positie; leeg zonder vorige top 10 voor dit zoekwoord.
+    dropped: list[DroppedResult] = Field(default_factory=list)
+
+
+class RunDetailOut(BaseModel):
+    """Antwoord van GET …/runs/{run_id}.
+
+    `previous_run`: de laatste geslaagde run van de klant die vóór deze run begon (geen bij de
+    nulmeting). `has_page_status`: de run heeft de ophaalstatus per pagina bewaard (runs van vóór
+    die kolom niet). `keywords` in de volgorde van de gevolgde lijst. `changes`: alle wijzigingen
+    van deze run, ook de genegeerde; impact hoog > middel > laag, dan nieuwste eerst.
+    """
+
+    run: RunOut
+    is_baseline: bool = False
+    previous_run: RunRef | None = None
+    has_page_status: bool = False
+    keywords: list[KeywordHistory] = Field(default_factory=list)
+    changes: list[ChangeOut] = Field(default_factory=list)
+
+
 class Counts(BaseModel):
     """Aantallen voor de filterchips (zelfde selectie als `changes`)."""
 
@@ -213,8 +323,24 @@ class MonitorOverview(BaseModel):
     completed_runs: int = 0
     period_days: int = PERIOD_DAYS_WEEKLY
     counts: Counts = Field(default_factory=Counts)
-    # Laatste `period_days` dagen, zonder genegeerde; impact hoog > middel > laag, dan nieuwste eerst.
+    # Laatste `period_days` dagen, zonder genegeerde en zonder domeinen die niet als concurrent tellen
+    # (zie GET …/domains/excluded); impact hoog > middel > laag, dan nieuwste eerst.
     changes: list[ChangeOut] = Field(default_factory=list)
+
+
+class ExcludedDomain(BaseModel):
+    """Een domein dat niet als concurrent telt. `source`: "manual" = gekozen in Monitoring of in
+    Zoekwoorden › Concurrenten; "ai" = oordeel van Claude (in een van beide schermen)."""
+
+    domain: str
+    source: ExcludedSource
+    reason: str | None = None
+
+
+class ExcludedDomainsOut(BaseModel):
+    """Antwoord van GET …/domains/excluded en POST …/domains/exclude; gesorteerd op domein."""
+
+    domains: list[ExcludedDomain] = Field(default_factory=list)
 
 
 class SelectedKeyword(BaseModel):
@@ -263,3 +389,11 @@ class SettingsUpdate(BaseModel):
 
     frequency: Frequency | None = None
     keywords: list[MonitorKeyword] | None = None
+
+
+class DomainExcludeIn(BaseModel):
+    """POST …/domains/exclude. `excluded` True = "Geen concurrent"; False = "Toch concurrent"
+    (ook als Claude het domein had uitgesloten). Geldt ook in Zoekwoorden › Concurrenten."""
+
+    domain: str
+    excluded: bool

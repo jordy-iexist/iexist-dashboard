@@ -8,13 +8,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, get_args
 
-from app.db.models import CompetitorMonitorChange, CompetitorMonitorRun
+from app.db.models import CompetitorMonitorChange, CompetitorMonitorRun, CompetitorMonitorSettings
 from app.features.competitor_monitor.schemas import (
     ChangeDetail,
     ChangeKeyword,
     ChangeKind,
     ChangeOut,
     ChangeStatus,
+    DomainJudgment,
     Impact,
     RunOut,
     RunStats,
@@ -81,4 +82,19 @@ def to_run_out(row: CompetitorMonitorRun) -> RunOut:
     )
 
 
-__all__ = ["as_utc", "to_change_out", "to_run_out"]
+def judgments_of(row: CompetitorMonitorSettings | None) -> dict[str, DomainJudgment]:
+    """De oordelen van Claude per domein; onleesbare items vervallen."""
+    raw = getattr(row, "domain_judgments", None) if row is not None else None
+    out: dict[str, DomainJudgment] = {}
+    for domain, value in (raw.items() if isinstance(raw, dict) else []):
+        if not isinstance(domain, str) or not domain or not isinstance(value, dict):
+            continue
+        try:
+            judgment = DomainJudgment.model_validate(value)
+        except (ValueError, TypeError):
+            continue
+        out[domain] = judgment.model_copy(update={"judged_at": as_utc(judgment.judged_at)})
+    return out
+
+
+__all__ = ["as_utc", "judgments_of", "to_change_out", "to_run_out"]

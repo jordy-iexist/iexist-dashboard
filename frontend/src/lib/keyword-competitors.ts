@@ -105,7 +105,7 @@ export type CompetitorRow = {
   type_source: "ai" | "manual" | null
   excluded: boolean
   excluded_source: "ai" | "manual" | null
-  /** Bijv. "vergelijkingssite" of "handmatig uitgesloten". */
+  /** Bijv. "geen concurrent" of "handmatig uitgesloten". */
   exclude_reason: string | null
   in_top5: boolean
   /** Handmatig toegevoegd na de laatste run: nog geen cijfers, eerst "Bijwerken". */

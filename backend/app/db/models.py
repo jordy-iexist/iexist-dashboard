@@ -2443,6 +2443,10 @@ class CompetitorMonitorSettings(Base):
     `{keyword, source}` met `source` research | manual (`MonitorKeyword` in
     `features/competitor_monitor/schemas.py`); de lijst staat altijd expliciet opgeslagen, zodat
     een nieuw zoekwoordonderzoek de monitoring niet ongemerkt verandert.
+
+    `domain_judgments` is per domein `{is_competitor, reason, judged_at}` (`DomainJudgment`): het
+    oordeel van Claude over domeinen uit de monitoring-top 10 die nog nergens beoordeeld waren
+    (geen keuze en geen oordeel in Zoekwoorden › Concurrenten). Eén keer per domein per klant.
     """
 
     __tablename__ = "competitor_monitor_settings"
@@ -2457,6 +2461,9 @@ class CompetitorMonitorSettings(Base):
     )
     keywords: Mapped[Any] = mapped_column(
         JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    domain_judgments: Mapped[Any] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
     )
     updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -2474,6 +2481,8 @@ class CompetitorMonitorRun(Base):
     `keywords` is een lijst `KeywordSerp` (zoekwoord → top 10 en de positie van de klant),
     `stats` is `RunStats` (vormen in `features/competitor_monitor/schemas.py`). `serp_tasks` is
     intern: per zoekwoord `{keyword, task_id, cost, state, error}` van de DataForSEO-taken.
+    `pages` is een lijst `RunPage` (`{url, domain, ok, error}`) per opgehaalde concurrentpagina;
+    None bij runs van vóór deze kolom en zolang de pagina's nog niet zijn opgehaald.
     `updated_at` is het levensteken van de worker (bij elke stap en elke poging bijgewerkt).
     """
 
@@ -2495,6 +2504,7 @@ class CompetitorMonitorRun(Base):
     keywords: Mapped[Any] = mapped_column(JSON, nullable=True)
     serp_tasks: Mapped[Any] = mapped_column(JSON, nullable=True)
     stats: Mapped[Any] = mapped_column(JSON, nullable=True)
+    pages: Mapped[Any] = mapped_column(JSON, nullable=True)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Leeg bij een geplande run.
     created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)

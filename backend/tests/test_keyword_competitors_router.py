@@ -452,7 +452,7 @@ class RowsTest(_Base):
         self.assertEqual((by["a.nl"].type, by["a.nl"].type_source, by["a.nl"].excluded), ("landelijk", "manual", False))
         self.assertEqual((by["d.nl"].type, by["d.nl"].type_source), (None, None))
         self.assertEqual((by["gids.nl"].excluded, by["gids.nl"].excluded_source, by["gids.nl"].exclude_reason,
-                          by["gids.nl"].type_source), (True, "ai", "vergelijkingssite", "ai"))
+                          by["gids.nl"].type_source), (True, "ai", "geen concurrent", "ai"))
         self.assertEqual((by["c.nl"].excluded, by["c.nl"].excluded_source, by["c.nl"].exclude_reason,
                           by["c.nl"].type, by["c.nl"].type_source),
                          (True, "manual", "handmatig uitgesloten", "lokaal", "ai"))

@@ -24,7 +24,9 @@ from app.db.models import (
 from app.features.competitor_monitor.schemas import PageSnapshot, SerpEntry
 from app.features.competitor_monitor.services import runner, runs
 from app.features.competitor_monitor.services.runner import RunError
+from app.features.keywords.schemas import DomainClass
 from app.services import dataforseo
+from app.services.anthropic.client import AnthropicServiceError
 from app.services.dataforseo import PostedTask, TaskResult
 
 CID = "klant-1"
@@ -70,7 +72,9 @@ class _Base(unittest.TestCase):
             PostedTask(keyword=k, task_id=f"task-{k}", cost=0.0012) for k in keywords])
         self.get = Mock(side_effect=lambda task_id, client=None: TaskResult(
             state="ready", result=_items(self.serps[task_id.removeprefix("task-")]), cost=0.0012))
-        for p in (patch.object(dataforseo, "post_tasks", self.post), patch.object(dataforseo, "get_task", self.get)):
+        # Claude standaard "niet ingesteld": de domeinbeoordeling doet dan niets (zie JudgeTests).
+        for p in (patch.object(dataforseo, "post_tasks", self.post), patch.object(dataforseo, "get_task", self.get),
+                  patch.object(runner.claude, "is_configured", Mock(return_value=False))):
             p.start()
             self.addCleanup(p.stop)
         self.pages = {
@@ -262,6 +266,24 @@ class FullRunTests(_Base):
         self.assertEqual(run.stats["advice_calls"], 4)
         self.assertTrue(all(c.advice == "Voeg een prijzensectie toe." for c in changes.values()))
 
+    def test_page_status_is_stored_with_the_reason(self):
+        run_id = self.new_run()
+        self.advance_until_done(run_id)
+        self.assertEqual(sorted((p["url"], p["ok"], p["error"]) for p in self.run_row(run_id).pages), [
+            ("https://bureau-b.nl/", True, None), ("https://bureau-c.nl/webdesign", True, None),
+            ("https://www.bureau-a.nl/seo/", True, None)])
+
+        del self.pages["https://bureau-c.nl/webdesign"]
+        run_id = self.new_run()
+        self.advance_until_done(run_id)
+        pages = {p["url"]: p for p in self.run_row(run_id).pages}
+        # eigen domein en uitgesloten trustoo.nl worden niet opgehaald, dus staan er niet in
+        self.assertEqual(set(pages), {"https://bureau-b.nl/", "https://bureau-c.nl/webdesign",
+                                      "https://www.bureau-a.nl/seo/"})
+        self.assertEqual(pages["https://bureau-c.nl/webdesign"],
+                         {"url": "https://bureau-c.nl/webdesign", "domain": "bureau-c.nl", "ok": False, "error": "403"})
+        self.assertEqual(self.run_row(run_id).stats["pages_blocked"], 1)
+
     def test_advice_limit_and_failure_do_not_stop_the_run(self):
         self.advance_until_done(self.new_run())
         self.pages = {url: _snap(snap.title + " v2") for url, snap in self.pages.items()}
@@ -278,6 +300,119 @@ class FullRunTests(_Base):
         self.assertEqual(len(changes), 3)
         self.assertEqual(calls, 2)
         self.assertTrue(all(c.advice is None for c in self.changes(run_id)))
+
+
+class JudgeTests(_Base):
+    def classify_result(self, items, **_kwargs):
+        verdicts = {"trustoo.nl": True, "bureau-c.nl": True, "youtube.com": True}
+        return ({item.domain: DomainClass(type="landelijk", is_aggregator=verdicts.get(item.domain, False),
+                                          reason=f"Oordeel {item.domain}") for item in items},
+                {"input_tokens": 100, "output_tokens": 20}, "claude-test")
+
+    def setUp(self):
+        super().setUp()
+        # bureau-b.nl heeft al een oordeel uit een eerdere run.
+        with self.Session() as db:
+            db.get(CompetitorMonitorSettings, CID).domain_judgments = {
+                "bureau-b.nl": {"is_competitor": True, "reason": "Webbureau", "judged_at": NOW.isoformat()},
+            }
+            db.commit()
+        self.serps["webdesign"] = SERP_2 + [(5, "https://www.youtube.com/watch?v=1")]
+        self.classify = Mock(side_effect=self.classify_result)
+
+    def advance_with_classify(self, run_id):
+        for _ in range(5):
+            with self.Session() as db:
+                run = db.get(CompetitorMonitorRun, run_id)
+                if run.status not in runs.ACTIVE_RUN_STATUSES:
+                    break
+                runner.advance(db, run, fetch=self.fetch, advise=self.advise, workers=2, classify=self.classify)
+
+    def judgments(self):
+        with self.Session() as db:
+            return dict(db.get(CompetitorMonitorSettings, CID).domain_judgments)
+
+    def test_only_unknown_domains_go_to_claude_and_are_saved(self):
+        run_id = self.new_run()
+        self.advance_with_classify(run_id)
+        self.assertEqual(self.run_row(run_id).status, "done")
+        self.classify.assert_called_once()
+        items = self.classify.call_args.args[0]
+        # Niet: klant.nl (eigen), trustoo.nl (handmatig uitgesloten), bureau-b.nl (al beoordeeld).
+        self.assertEqual([i.domain for i in items], ["bureau-a.nl", "bureau-c.nl", "youtube.com"])
+        self.assertTrue(all(i.shared == 1 and i.domain_rating is None and i.titles for i in items))
+        self.assertEqual(self.classify.call_args.kwargs["customer_domain"], "klant.nl")
+        judgments = self.judgments()
+        self.assertEqual(set(judgments), {"bureau-a.nl", "bureau-b.nl", "bureau-c.nl", "youtube.com"})
+        self.assertTrue(judgments["bureau-a.nl"]["is_competitor"])
+        self.assertFalse(judgments["youtube.com"]["is_competitor"])
+        self.assertEqual(judgments["youtube.com"]["reason"], "Oordeel youtube.com")
+        # Eerst alleen de homepages van de nieuwe domeinen (voor Claude); daarna van de
+        # concurrentpagina's alleen die van domeinen die als concurrent tellen.
+        fetched = [call.args[0] for call in self.fetch.call_args_list]
+        homepages = {"https://bureau-a.nl/", "https://bureau-c.nl/", "https://youtube.com/"}
+        self.assertEqual(set(fetched[:3]), homepages)
+        self.assertEqual(set(fetched[3:]), {"https://www.bureau-a.nl/seo/", "https://bureau-b.nl/"})
+
+        # Volgende run: alles is bekend, Claude wordt niet meer gevraagd.
+        self.classify.reset_mock()
+        self.advance_with_classify(self.new_run())
+        self.classify.assert_not_called()
+
+    def test_shared_counts_keywords_per_domain(self):
+        self.serps["webdesign"] = SERP_2 + [(7, "https://www.bureau-a.nl/webdesign")]
+        with self.Session() as db:
+            run = db.get(CompetitorMonitorRun, self.new_run())
+            run.keywords = [runner.keyword_serp(k, [
+                {"position": p, "url": u, "domain": u.split("/")[2].removeprefix("www."), "title": f"T{p}"}
+                for p, u in rows], "klant.nl").model_dump() for k, rows in self.serps.items()]
+            db.commit()
+            self.assertEqual(runner.judge_new_domains(db, run, db.get(CustomerWebsite, CID),
+                                                      classify=self.classify), 2)
+        by_domain = {i.domain: i for i in self.classify.call_args.args[0]}
+        self.assertEqual((by_domain["bureau-a.nl"].shared, by_domain["bureau-a.nl"].titles), (2, ["/seo/: T1", "/webdesign/: T7"]))
+        self.assertEqual(by_domain["bureau-c.nl"].shared, 1)
+
+    def test_homepage_goes_first_in_titles_and_failed_fetch_is_skipped(self):
+        pages = {"https://bureau-a.nl/": (PageSnapshot(title="Bureau A | Online marketingbureau",
+                                                       meta_description="SEO en SEA uit Ede."), None),
+                 "https://bureau-c.nl/": (None, "Geblokkeerd.")}
+        fetch = Mock(side_effect=lambda url: pages.get(url, (None, "Niet opgehaald.")))
+        with self.Session() as db:
+            run = db.get(CompetitorMonitorRun, self.new_run())
+            run.keywords = [runner.keyword_serp(k, [
+                {"position": p, "url": u, "domain": u.split("/")[2].removeprefix("www."), "title": f"T{p}"}
+                for p, u in rows], "klant.nl").model_dump() for k, rows in self.serps.items()]
+            db.commit()
+            runner.judge_new_domains(db, run, db.get(CustomerWebsite, CID), classify=self.classify, fetch=fetch)
+        by_domain = {i.domain: i for i in self.classify.call_args.args[0]}
+        self.assertEqual(by_domain["bureau-a.nl"].titles[0],
+                         "homepage: Bureau A | Online marketingbureau — SEO en SEA uit Ede.")
+        self.assertFalse(any(t.startswith("homepage:") for t in by_domain["bureau-c.nl"].titles))
+
+    def test_title_gets_short_path_so_blog_listicles_are_recognisable(self):
+        self.assertEqual(
+            runner._titled_path("https://aanpoters.nl/blog/nieuws-ontwikkelingen/beste-bureaus/", "De  beste bureaus"),
+            "/blog/nieuws-ontwikkelingen/…: De beste bureaus")
+        self.assertEqual(runner._titled_path("https://bureau.nl/", "Home"), "Home")
+        self.assertEqual(runner._titled_path("https://bureau.nl/seo", None), "")
+
+    def test_claude_failure_does_not_exclude_or_store_and_run_continues(self):
+        self.classify = Mock(side_effect=AnthropicServiceError("Claude is overbelast.", code="overloaded"))
+        run_id = self.new_run()
+        with self.assertLogs(runner.logger, "WARNING"):
+            self.advance_with_classify(run_id)
+        self.assertEqual(self.run_row(run_id).status, "done")
+        self.assertEqual(set(self.judgments()), {"bureau-b.nl"})
+        fetched = {call.args[0] for call in self.fetch.call_args_list}
+        self.assertIn("https://bureau-c.nl/webdesign", fetched)
+        self.assertIn("https://www.youtube.com/watch?v=1", fetched)
+
+    def test_without_claude_configured_nothing_is_judged(self):
+        run_id = self.new_run()
+        self.advance_until_done(run_id)  # zonder classify: de echte, maar Claude is "niet ingesteld"
+        self.assertEqual(self.run_row(run_id).status, "done")
+        self.assertEqual(set(self.judgments()), {"bureau-b.nl"})
 
 
 class AdviceTimeoutTests(_Base):
