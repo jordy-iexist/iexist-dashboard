@@ -101,6 +101,8 @@ def create_card(
             status=payload.status,
             assignee_id=payload.assignee_id,
             note=payload.note,
+            severity=payload.severity,
+            effort=payload.effort,
         )
         db.commit()
     except (ActionError, WorkQueueConflict, IntegrityError) as exc:
@@ -125,6 +127,8 @@ def update_card(
         note=payload.note,
         title=payload.title,
         kind=payload.kind,
+        severity=payload.severity,
+        effort=payload.effort,
     )
     try:
         actions.update_card(db, card, changes, user_id=user_id, now=_now())

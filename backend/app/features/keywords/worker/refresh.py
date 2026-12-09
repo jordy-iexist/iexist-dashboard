@@ -8,8 +8,11 @@ levensteken voor het herstel van vastgelopen runs in de router). Bij een fout bl
 bijwerken (de taak leest ze één keer bij de start).
 
 1. Atomair claimen (`pending` → `collecting`, `started_at`); een tweede aflevering doet niets.
-2. Kandidaten ophalen (`collect.collect_candidates`); een Ahrefs-fout hier = run `failed`.
+2. Kandidaten ophalen (`collect.collect_candidates`); een Ahrefs-fout hier = run `failed`. Met
+   een bruikbare controle in Monitoring (status `done`, hooguit `MONITOR_RUN_MAX_AGE_DAYS` oud,
+   genoeg zoekwoorden) komt de steekproef uit die top 10 en vervalt Ahrefs organic-competitors.
 3. Domeinen laten indelen door Claude (`ai.classify_domains`); bij mode "reuse" alleen nieuwe.
+   Een oordeel uit Monitoring (`domain_judgments`) bepaalt daarna de uitsluiting.
 4. Cijfers per domein (`collect.collect_metrics`).
 5. Heatmap: zoekwoorden laten indelen (`ai.assign_keywords`) en nacontroleren.
 6. Momentopname berekenen (`compute.build_snapshot`).
@@ -28,13 +31,19 @@ from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.utils.log import get_task_logger
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models import CustomerCompetitorOverview as Row, CustomerWebsite
+from app.db.models import CompetitorMonitorSettings, CustomerCompetitorOverview as Row, CustomerWebsite
 from app.db.session import SessionLocal
 from app.features.competitor_analysis.schemas import AiUsage
 from app.features.competitor_analysis.services.insights import NOT_CONFIGURED_MESSAGE, add_usage
+from app.features.competitor_monitor.mappers import as_utc, judgments_of
+from app.features.competitor_monitor.schemas import DomainJudgment
+from app.features.competitor_monitor.services import runs as monitor_runs
+from app.features.competitor_monitor.services.history import stored_serps
 from app.features.customers.profile import CustomerProfile, parse_profile
+from app.features.customers.rankings import host_of
 from app.features.keywords.mappers import (
     blocked_of,
     customer_domain,
@@ -134,6 +143,10 @@ class _Context:
     overrides: Overrides
     previous_raw: Raw | None = None
     previous_classes: dict[str, DomainClass] = field(default_factory=dict)
+    # De laatste geslaagde controle in Monitoring, alleen als die bruikbaar is.
+    monitor: collect.MonitorSample | None = None
+    # Oordelen uit Monitoring per domein (kale host).
+    judgments: dict[str, DomainJudgment] = field(default_factory=dict)
 
     @property
     def services(self) -> list[str]:
@@ -171,7 +184,42 @@ def _load(customer_id: str, mode: RefreshMode) -> _Context:
                                                    reason=competitor.ai_reason or "")
                     for competitor in snapshot.competitors if competitor.ai_type is not None
                 }
+        context.monitor = _monitor_sample(db, customer_id, domain)
+        for judged, judgment in judgments_of(db.get(CompetitorMonitorSettings, customer_id)).items():
+            context.judgments.setdefault(host_of(judged) or judged, judgment)
         return context
+
+
+def _monitor_sample(db: Session, customer_id: str, domain: str) -> collect.MonitorSample | None:
+    """De laatste geslaagde controle in Monitoring als steekproef; None als er geen is of als
+    die te oud of te klein is (`collect.usable_monitor`)."""
+    run = monitor_runs.latest_done_run(db, customer_id)
+    if run is None:
+        return None
+    run_at = as_utc(run.finished_at) or as_utc(run.started_at)
+    if run_at is None:
+        return None
+    sample = collect.MonitorSample(run_id=run.id, run_at=run_at, serps=stored_serps(run.keywords))
+    return sample if collect.usable_monitor(sample, customer=domain) else None
+
+
+def _apply_judgments(classes: dict[str, DomainClass], judgments: dict[str, DomainJudgment]) -> None:
+    """Een oordeel uit Monitoring bepaalt `is_aggregator` (en de reden) van een domein dat Claude
+    heeft ingedeeld; het type blijft van Claude.
+
+    Waarom: in Monitoring (`competitor_monitor/services/exclusions.py`) gaat het oordeel uit
+    Concurrenten vóór dat uit Monitoring, terwijl dat minder goed onderbouwd is (Claude ziet
+    hier geen homepage). Zonder deze regel zou een controle als steekproef de uitsluitingen in
+    beide schermen slechter maken. Een domein zonder oordeel van Claude krijgt geen type en
+    blijft daarom buiten deze regel; Monitoring valt dan zelf terug op zijn eigen oordeel.
+    """
+    for domain, cls in list(classes.items()):
+        judgment = judgments.get(domain)
+        if judgment is None:
+            continue
+        aggregator = not judgment.is_competitor
+        reason = judgment.reason or (cls.reason if cls.is_aggregator == aggregator else "")
+        classes[domain] = cls.model_copy(update={"is_aggregator": aggregator, "reason": reason})
 
 
 def skipped_warning(step: str) -> str:
@@ -211,7 +259,7 @@ def _run(customer_id: str, mode: RefreshMode) -> None:
     budget = collect.UnitBudget(settings.ahrefs_competitors_max_units)
     try:
         raw = collect.collect_candidates(base_url=ctx.base_url, country=COUNTRY, manual_domains=ctx.manual,
-                                         previous=ctx.previous_raw, budget=budget)
+                                         previous=ctx.previous_raw, budget=budget, monitor=ctx.monitor)
     except AhrefsServiceError as exc:
         raise _Failed(AHREFS_FAILED_MESSAGE.format(detail=exc)) from exc
     items = compute.candidates(raw, customer_domain=ctx.domain, manual_domains=ctx.manual)
@@ -234,6 +282,8 @@ def _run(customer_id: str, mode: RefreshMode) -> None:
         else:
             classes.update(result)
             usage.add(call_usage, model)
+    # Het oordeel uit Monitoring wint voor de uitsluiting (zie `_apply_judgments`).
+    _apply_judgments(classes, ctx.judgments)
 
     # 4. Cijfers per domein; top 10-zoekwoorden alleen als er een heatmap komt.
     _update(customer_id, status="collecting")

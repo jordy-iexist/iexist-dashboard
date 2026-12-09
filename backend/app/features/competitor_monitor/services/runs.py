@@ -53,6 +53,16 @@ def last_run(db: Session, customer_id: str) -> Run | None:
     )
 
 
+def latest_done_run(db: Session, customer_id: str) -> Run | None:
+    """De laatste geslaagde run (status `done`) van de klant, op `started_at`."""
+    return (
+        db.query(Run)
+        .filter(Run.customer_website_id == customer_id, Run.status == "done")
+        .order_by(Run.started_at.desc(), Run.id.desc())
+        .first()
+    )
+
+
 def recover_stale_runs(db: Session, customer_id: str, now: datetime | None = None) -> int:
     """Zet actieve runs van de klant zonder levensteken op `failed`. Geeft het aantal terug."""
     now = now or _now()
@@ -133,6 +143,7 @@ __all__ = [
     "active_run",
     "fail_run",
     "last_run",
+    "latest_done_run",
     "mark_not_queued",
     "recover_stale_runs",
     "start_run",

@@ -12,6 +12,10 @@ eerste in de zin met "(en N andere)" erachter.
 | rapport | middel| dag 1–7: geen voltooid rapport van vorige maand; of dat is mislukt   | monthly_report  |
 | update  | middel| Google-update loopt, of is ≤ 7 dagen geleden aangekondigd/afgerond   | google_updates  |
 
+Bij "werk" tellen beide termijnen vanaf de laatste wijziging van de kaart (`updated_at`), zodat
+een oude kans die net naar Te doen is gezet niet meteen een signaal geeft. Kansen en voorstellen
+geven nooit een werksignaal.
+
 Werkt de Search Console- of ProRankTracker-koppeling van het hele bureau niet, dan is er één
 signaal zonder klant (`customer_id = None`, link `none`) in plaats van een signaal per klant.
 
@@ -220,7 +224,8 @@ def failure_signal(customer_id: str, customer_name: str, problems: list[Problem]
 
 
 def work_signal(customer_id: str, customer_name: str, review_stale: int, todo_stale: int) -> Signal | None:
-    """Werk: kaarten die vastlopen in Review of (ernst hoog) in Te doen."""
+    """Werk: kaarten die vastlopen in Review of (ernst hoog) in Te doen, gerekend vanaf de
+    laatste wijziging van de kaart."""
     if review_stale > 0:
         text = with_more(f"{_cards(review_stale)} langer dan {REVIEW_STALE_DAYS} dagen in Review", todo_stale)
     elif todo_stale > 0:

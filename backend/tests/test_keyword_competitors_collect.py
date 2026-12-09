@@ -1,9 +1,11 @@
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.features.competitor_monitor.schemas import KeywordSerp, SerpEntry
 from app.features.keywords.schemas import (
+    MONITOR_RUN_MAX_AGE_DAYS,
     Raw,
     RawCompetitor,
     RawMetrics,
@@ -13,7 +15,7 @@ from app.features.keywords.schemas import (
     TrafficPoint,
 )
 from app.features.keywords.services import collect
-from app.features.keywords.services.collect import UnitBudget
+from app.features.keywords.services.collect import MonitorSample, UnitBudget
 from app.services.ahrefs.client import AhrefsResult, AhrefsServiceError
 
 SETTINGS = SimpleNamespace(ahrefs_competitors_keywords_per_domain=150)
@@ -127,6 +129,7 @@ class CollectCandidatesTests(CollectTestCase):
         self.assertEqual(kwargs["country"], "nl")
         hits = raw.serps["zoekwoord 0"]
         self.assertEqual([(h.domain, h.position) for h in hits], [("rivaal.nl", 3), ("ander.nl", 4)])
+        self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_customer), ("tracked", None, None))
         self.assertEqual(hits[0].title, "Titel https://rivaal.nl/x")
         self.assertEqual(budget.spent, 120 + 10 * 100)
 
@@ -224,6 +227,113 @@ class CollectCandidatesTests(CollectTestCase):
         self.assertTrue(budget.allows(40))
         budget.add(None)
         self.assertEqual(budget.spent, 60)
+
+
+def monitor_serp(keyword, *domains, customer_position=None):
+    results = [SerpEntry(position=i + 1, url=f"https://{d}/pagina", domain=d, title=f"Titel {d}")
+               for i, d in enumerate(domains)]
+    return KeywordSerp(keyword=keyword, customer_position=customer_position, results=results)
+
+
+def monitor_sample(*serps, age_days=3):
+    return MonitorSample(run_id="run-1", run_at=datetime.now(timezone.utc) - timedelta(days=age_days),
+                         serps=list(serps))
+
+
+FOUR_SERPS = (
+    monitor_serp("dakdekker utrecht", "rivaal.nl", "www.klant.nl", "ander.nl", customer_position=2),
+    monitor_serp("daklekkage", "blog.klant.nl", "rivaal.nl"),
+    monitor_serp("Dakgoot", "ander.nl", "derde.nl", customer_position=None),
+    monitor_serp("dakgoot", "dubbel.nl"),  # zelfde zoekwoord: de eerste telt
+    monitor_serp("alleen klant", "klant.nl", customer_position=1),
+)
+
+
+class MonitorSampleTests(CollectTestCase):
+    def collect(self, monitor, previous=None, budget=None):
+        return collect.collect_candidates(
+            base_url="https://www.klant.nl/", country="nl", manual_domains=["handmatig.nl"],
+            previous=previous, budget=budget or UnitBudget(5000), monitor=monitor,
+        )
+
+    def test_usable_monitor_replaces_steps_a_a2_and_b(self):
+        budget = UnitBudget(5000)
+        sample = monitor_sample(*FOUR_SERPS)
+        raw = self.collect(sample, budget=budget)
+        self.mocks["organic_competitors"].assert_not_called()
+        self.mocks["serp_overview"].assert_not_called()
+        self.mocks["organic_rows"].assert_called_once()  # stap 0 blijft (heatmap en KPI's)
+        self.assertEqual(budget.spent, 0)
+        self.assertIsNone(raw.competitors)
+        self.assertEqual(list(raw.serps), ["dakdekker utrecht", "daklekkage", "Dakgoot", "alleen klant"])
+        # Het eigen domein en zijn subdomeinen zijn eruit.
+        self.assertEqual([(h.domain, h.position) for h in raw.serps["dakdekker utrecht"]],
+                         [("rivaal.nl", 1), ("ander.nl", 3)])
+        self.assertEqual([h.domain for h in raw.serps["daklekkage"]], ["rivaal.nl"])
+        self.assertEqual(raw.serps["alleen klant"], [])
+        self.assertEqual(raw.serps["Dakgoot"][0].title, "Titel ander.nl")
+        self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_run_at),
+                         ("monitor", "run-1", sample.run_at))
+        self.assertEqual(raw.serps_customer,
+                         {"dakdekker utrecht": 2, "daklekkage": None, "Dakgoot": None, "alleen klant": 1})
+
+    def test_too_old_monitor_falls_back(self):
+        self.mocks["organic_competitors"].return_value = AhrefsResult(
+            rows=[comp_row(f"c{i}.nl", 20) for i in range(5)], units=120)
+        raw = self.collect(monitor_sample(*FOUR_SERPS, age_days=MONITOR_RUN_MAX_AGE_DAYS + 1))
+        self.assertEqual(self.mocks["organic_competitors"].call_count, 2)  # A en A2
+        self.assertIsNone(raw.serps)
+        self.assertIsNone(raw.serps_source)
+        # Precies op de grens telt hij nog wel.
+        self.assertTrue(collect.usable_monitor(monitor_sample(*FOUR_SERPS, age_days=MONITOR_RUN_MAX_AGE_DAYS - 0.01),
+                                               customer="klant.nl"))
+
+    def test_too_small_monitor_falls_back(self):
+        self.mocks["organic_competitors"].return_value = AhrefsResult(rows=[], units=120)
+        # Twee zoekwoorden met resultaten buiten de klant: te weinig (minimaal 3).
+        small = monitor_sample(FOUR_SERPS[0], FOUR_SERPS[1], FOUR_SERPS[4])
+        self.assertFalse(collect.usable_monitor(small, customer="klant.nl"))
+        raw = self.collect(small)
+        self.mocks["organic_competitors"].assert_called()
+        self.assertEqual(self.mocks["serp_overview"].call_count, 10)  # het gewone pad met stap B
+        self.assertEqual(raw.serps_source, "tracked")
+        self.assertFalse(collect.usable_monitor(None, customer="klant.nl"))
+
+    def test_reuse_with_monitor_replaces_previous_sample(self):
+        previous = Raw(
+            fetched_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+            prt=RawPrt(state="ok", rows=[TrackedKeyword(keyword="seo", rank=3, volume=100)]),
+            competitors=[RawCompetitor(domain="c0.nl", keywords_common=10)],
+            serps={"seo": []}, serps_source="tracked",
+        )
+        raw = self.collect(monitor_sample(*FOUR_SERPS), previous=previous)
+        self.mocks["organic_rows"].assert_not_called()
+        self.mocks["organic_competitors"].assert_not_called()
+        self.assertEqual(raw.serps_source, "monitor")
+        self.assertNotIn("seo", raw.serps)
+        self.assertEqual(previous.serps, {"seo": []})  # invoer ongewijzigd
+
+    def test_reuse_drops_monitor_sample_when_no_longer_usable(self):
+        previous = Raw(
+            prt=RawPrt(state="ok", rows=[TrackedKeyword(keyword=f"kw {i}", volume=10 - i) for i in range(4)]),
+            competitors=[], serps={"oud": []}, serps_source="monitor", serps_run_id="run-0",
+            serps_run_at=datetime(2026, 9, 1, tzinfo=timezone.utc), serps_customer={"oud": None},
+        )
+        raw = self.collect(None, previous=previous)
+        self.assertEqual(self.mocks["serp_overview"].call_count, 4)
+        self.assertEqual(list(raw.serps), ["kw 0", "kw 1", "kw 2", "kw 3"])
+        self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_run_at, raw.serps_customer),
+                         ("tracked", None, None, None))
+
+    def test_monitor_serps_skips_invalid_positions(self):
+        serp = KeywordSerp(keyword=" seo ", results=[
+            SerpEntry(position=11, url="https://ver.nl/", domain="ver.nl"),
+            SerpEntry(position=2, url="https://www.Twee.nl/x", domain="www.Twee.nl"),
+            SerpEntry(position=1, url="https://een.nl/", domain=""),
+        ])
+        hits = collect.monitor_serps([serp, KeywordSerp(keyword="  ")], "klant.nl")
+        self.assertEqual(list(hits), ["seo"])
+        self.assertEqual([(h.domain, h.position) for h in hits["seo"]], [("een.nl", 1), ("twee.nl", 2)])
 
 
 class CollectMetricsTests(CollectTestCase):

@@ -21,6 +21,7 @@ export type CustomerSection =
   | "monitoring"
   | "monitoringRuns"
   | "maandrapport"
+  | "zoekwoorden"
   | "zoekwoordConcurrenten"
   | "zoekwoordThemakaart"
   | "zoekwoordContentGap"
@@ -115,6 +116,8 @@ export function customerHref(
       return `/dashboard/klanten/${id}/monitoring/controles`
     case "maandrapport":
       return `/dashboard/klanten/${id}/maandrapport`
+    case "zoekwoorden":
+      return `/dashboard/klanten/${id}/zoekwoorden`
     case "zoekwoordConcurrenten":
       return `/dashboard/klanten/${id}/zoekwoorden/concurrenten`
     case "zoekwoordThemakaart":
@@ -168,12 +171,13 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "ai-zichtbaarheid") return "aiZichtbaarheid"
     // Klantprofiel (het oude adres /bewerken stuurt door); klant wisselen blijft op het profiel.
     if (second === "profiel" || second === "bewerken") return "profiel"
-    // Zoekwoorden: elk scherm (Concurrenten, Themakaart, Content gap, Zoekwoordkansen,
-    // Zoekwoorddetail, Zoekwoordonderzoek) is een eigen onderdeel; klant wisselen blijft op hetzelfde
-    // scherm (bij Zoekwoorddetail zonder zoekwoord, dus op het zoekveld; vanaf de printpagina van het
-    // onderzoek). Een onbekend of leeg subpad
-    // telt als Concurrenten.
+    // Zoekwoorden: het overzicht met de stappen (leeg subpad) en elk scherm (Concurrenten,
+    // Themakaart, Content gap, Zoekwoordkansen, Zoekwoorddetail, Zoekwoordonderzoek) is een eigen
+    // onderdeel; klant wisselen blijft op hetzelfde scherm (bij Zoekwoorddetail zonder zoekwoord, dus
+    // op het zoekveld; vanaf de printpagina van het onderzoek). Een onbekend subpad telt als
+    // Concurrenten.
     if (second === "zoekwoorden") {
+      if (!third) return "zoekwoorden"
       if (third === "themakaart") return "zoekwoordThemakaart"
       if (third === "content-gap") return "zoekwoordContentGap"
       if (third === "kansen") return "zoekwoordKansen"

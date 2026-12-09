@@ -37,10 +37,13 @@ ACTIVE_OVERVIEW_STATUSES: frozenset[str] = frozenset(
 )
 
 CompetitorType = Literal["landelijk", "regio", "lokaal"]
-# ahrefs = organische concurrenten; tracked = gevonden via de gevolgde zoekwoorden; manual = toegevoegd.
-CompetitorOrigin = Literal["ahrefs", "tracked", "manual"]
+# ahrefs = organische concurrenten; tracked = gevonden via de gevolgde zoekwoorden;
+# monitor = gevonden in de top 10 van een controle in Monitoring; manual = toegevoegd.
+CompetitorOrigin = Literal["ahrefs", "tracked", "monitor", "manual"]
 # Waar Gedeeld en Overlap op gebaseerd zijn; één basis per momentopname.
-OverlapBasis = Literal["ahrefs", "tracked"]
+OverlapBasis = Literal["ahrefs", "tracked", "monitor"]
+# Herkomst van de steekproef-SERP's in `Raw.serps`.
+SampleSource = Literal["tracked", "monitor"]
 RefreshMode = Literal["full", "reuse"]
 
 # Waarom ophalen niet kan (POST refresh geeft dan 400).
@@ -65,8 +68,10 @@ MAX_EXCLUDED_SHOWN = 5
 CANDIDATE_LIMIT = 20  # rijen uit organic-competitors
 MIN_SHARED_KEYWORDS = 5  # daaronder telt een Ahrefs-kandidaat niet als bruikbaar
 TRACKED_SAMPLE_MAX = 10  # SERP's voor de aanvulling via gevolgde zoekwoorden
-TRACKED_SAMPLE_MIN = 3
+TRACKED_SAMPLE_MIN = 3  # ook het minimum aan zoekwoorden met resultaten in een controle
 TRACKED_CANDIDATES_MAX = 15
+# Een geslaagde controle in Monitoring telt als steekproef tot zoveel dagen na afloop.
+MONITOR_RUN_MAX_AGE_DAYS = 45
 TRACKED_KEYWORDS_MAX = 150  # gevolgde zoekwoorden in de verzameling van de heatmap
 UNIVERSE_MAX = 600
 MIN_TOPIC_KEYWORDS = 5  # daaronder toont een onderwerp "te weinig zoekwoorden"
@@ -179,14 +184,37 @@ class Raw(BaseModel):
     fetched_at: datetime | None = None
     prt: RawPrt | None = None
     competitors: list[RawCompetitor] | None = None  # stap A + A2
-    # stap B: zoekwoord -> organische top 10; None = de aanvulling heeft niet gedraaid.
+    # Steekproef: zoekwoord -> organische top 10 zonder het klantdomein; None = geen steekproef.
+    # Uit stap B (de aanvulling via gevolgde zoekwoorden) of uit een controle in Monitoring.
     serps: dict[str, list[SerpHit]] | None = None
+    # Herkomst van `serps`; None (oude rijen) = "tracked".
+    serps_source: SampleSource | None = None
+    # Alleen bij "monitor": de gebruikte controle en de positie van de klant per zoekwoord
+    # (sleutels als in `serps`; None = buiten de top 10).
+    serps_run_id: str | None = None
+    serps_run_at: datetime | None = None
+    serps_customer: dict[str, int | None] | None = None
     metrics: dict[str, RawMetrics] = Field(default_factory=dict)  # stap D, per domein
     traffic_history: list[TrafficPoint] | None = None  # stap E, oplopend op datum
     top10: dict[str, RawTop10] = Field(default_factory=dict)  # stap F + nacontrole, per domein
 
 
 # --- tussenvormen ----------------------------------------------------------------------------
+
+
+class SharedKeyword(BaseModel):
+    """Zoekwoord uit de steekproef waarop een concurrent in de top 10 staat (beste positie)."""
+
+    keyword: str
+    position: int
+
+
+class SampleKeyword(BaseModel):
+    """Zoekwoord uit de steekproef met de positie van de klant (None = onbekend of buiten de
+    top 10; bij basis "tracked" de positie uit ProRankTracker, ook buiten de top 10)."""
+
+    keyword: str
+    customer_position: int | None = None
 
 
 class Candidate(BaseModel):
@@ -198,6 +226,8 @@ class Candidate(BaseModel):
     shared: int = 0
     overlap_pct: float = 0.0
     titles: list[str] = Field(default_factory=list)  # paginatitels uit de steekproef-SERP's
+    # Zoekwoorden uit de steekproef waarop het domein in de top 10 staat; leeg bij basis "ahrefs".
+    keywords: list[SharedKeyword] = Field(default_factory=list)
 
 
 class DomainClass(BaseModel):
@@ -252,6 +282,8 @@ class SnapshotCompetitor(BaseModel):
     traffic: int | None = None
     shared: int = 0
     overlap_pct: float = 0.0
+    # Op positie oplopend, dan zoekwoord; leeg bij basis "ahrefs".
+    keywords: list[SharedKeyword] = Field(default_factory=list)
 
 
 class KeywordKpi(BaseModel):
@@ -324,7 +356,12 @@ class Summary(BaseModel):
 
 class Snapshot(BaseModel):
     overlap_basis: OverlapBasis = "ahrefs"
-    tracked_sample: int = 0  # aantal steekproef-SERP's bij basis "tracked"
+    tracked_sample: int = 0  # aantal steekproef-SERP's bij basis "tracked" en "monitor"
+    # Alleen bij basis "monitor": de gebruikte controle (afgerond, anders gestart).
+    monitor_run_at: datetime | None = None
+    monitor_run_id: str | None = None
+    # De zoekwoorden van de steekproef in de volgorde van de steekproef; leeg bij basis "ahrefs".
+    sample_keywords: list[SampleKeyword] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     sources: Sources
     kpis: Kpis | None = None
@@ -373,6 +410,9 @@ class CompetitorRow(BaseModel):
     traffic: int | None = None
     shared: int = 0
     overlap_pct: float = 0.0
+    # Zoekwoorden uit de steekproef waarop het domein in de top 10 staat (positie oplopend, dan
+    # zoekwoord); leeg bij basis "ahrefs" en bij rijen zonder treffers.
+    keywords: list[SharedKeyword] = Field(default_factory=list)
 
 
 class CompetitorsSection(BaseModel):
@@ -402,6 +442,9 @@ class CompetitorOverview(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     overlap_basis: OverlapBasis = "ahrefs"
     tracked_sample: int = 0
+    monitor_run_at: datetime | None = None
+    monitor_run_id: str | None = None
+    sample_keywords: list[SampleKeyword] = Field(default_factory=list)
     sources: Sources | None = None
     kpis: Kpis | None = None
     competitors: CompetitorsSection
@@ -421,10 +464,16 @@ class CompetitorOverview(BaseModel):
 #       def allows(self, estimate: int) -> bool
 #       def add(self, units: int) -> None
 #   def collect_candidates(*, base_url: str, country: str, manual_domains: list[str],
-#                          previous: Raw | None, budget: UnitBudget) -> Raw
+#                          previous: Raw | None, budget: UnitBudget,
+#                          monitor: MonitorSample | None = None) -> Raw
 #       Stap 0 (PRT), A, A2 en zo nodig B. `previous` is alleen gevuld bij mode "reuse" en dan
 #       al jong genoeg: neem over wat erin staat en haal alleen op wat ontbreekt. Gooit
 #       `AhrefsServiceError` als stap A zelf mislukt; PRT-fouten komen in `Raw.prt.state`.
+#       Een bruikbare controle (`monitor`, zie `usable_monitor`) vult de steekproef en
+#       vervangt stap A, A2 en B.
+#   def monitor_serps(serps: list[KeywordSerp], customer: str) -> dict[str, list[SerpHit]]
+#   def usable_monitor(sample: MonitorSample | None, *, customer: str,
+#                      now: datetime | None = None) -> bool
 #   def collect_metrics(raw: Raw, *, base_url: str, country: str, domains: list[str],
 #                       keyword_domains: list[str], budget: UnitBudget) -> Raw
 #       Stap D voor klant + `domains`, stap E voor de klant, stap F voor klant +
@@ -437,6 +486,7 @@ class CompetitorOverview(BaseModel):
 # services/compute.py (puur, geen I/O)
 #   def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> list[Candidate]
 #   def overlap_basis(raw: Raw) -> OverlapBasis
+#   def sample_keywords(raw: Raw) -> list[SampleKeyword]
 #   def select_top5(items: list[Candidate], classes: dict[str, DomainClass],
 #                   overrides: Overrides) -> list[str]
 #   def shown_excluded(items: list[Candidate], classes: dict[str, DomainClass],

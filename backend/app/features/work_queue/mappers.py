@@ -24,6 +24,8 @@ from app.features.work_queue.schemas import (
 from app.features.work_queue.services.board import BoardData
 from app.features.work_queue.services.types import (
     BOARD_STATUSES,
+    EFFORT_MEDIUM,
+    EFFORTS,
     KIND_TECHNIEK,
     KINDS,
     SEVERITIES,
@@ -32,10 +34,13 @@ from app.features.work_queue.services.types import (
     SOURCE_SCAN,
     SOURCE_SEARCH_CONSOLE,
     SOURCE_SITE_CHANGES,
+    score,
     unit_for,
 )
 
 COLUMN_LABELS: dict[str, str] = {
+    "kans": "Kans",
+    "voorstel": "In voorstel",
     "todo": "Te doen",
     "doing": "Bezig",
     "review": "Review",
@@ -64,6 +69,8 @@ def user_name_map(db: Session, ids: set[str | None]) -> dict[str, str]:
 
 def to_card(card: WorkItem, customer_names: dict[str, str], user_names: dict[str, str]) -> Card:
     count = int(card.item_count or 0)
+    severity = card.severity if card.severity in SEVERITIES else SEVERITY_MEDIUM
+    effort = card.effort if card.effort in EFFORTS else EFFORT_MEDIUM
     return Card(
         id=card.id,
         customer_id=card.customer_website_id,
@@ -73,7 +80,9 @@ def to_card(card: WorkItem, customer_names: dict[str, str], user_names: dict[str
         title=card.title,
         item_count=count,
         unit=unit_for(card.source, count),
-        severity=card.severity if card.severity in SEVERITIES else SEVERITY_MEDIUM,
+        severity=severity,
+        effort=effort,
+        score=score(severity, effort),
         status=card.status,
         position=float(card.position),
         assignee_id=card.assignee_id,

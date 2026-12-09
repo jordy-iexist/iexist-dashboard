@@ -22,7 +22,7 @@ function errorMessage(err: unknown) {
 
 /**
  * Kaart "Advies (AI)" (Figma 11:1554): 3–5 concrete stappen van Claude om vaker genoemd te worden in
- * AI-antwoorden, en de knop "Maak taken (n)" die elk punt zonder kaart als eigen taak op de
+ * AI-antwoorden, en de knop "Maak taken (n)" die elk punt zonder kaart als kans (kolom Kans) op de
  * werkvoorraad zet. Punten die al op het bord staan krijgen een vinkje; staan ze er allemaal, dan
  * blijft alleen de link naar de werkvoorraad over. Het nieuwe antwoord gaat naar `onResponse`.
  */
@@ -78,7 +78,7 @@ export function AdviesCard({
         state !== "unavailable" && (
           <p className="text-[13px] text-muted-foreground">
             Na de volgende meting stelt Claude hier 3 tot 5 concrete stappen voor om vaker genoemd en geciteerd te
-            worden. Die zet je daarna met één klik als taken op de werkvoorraad.
+            worden. Die zet je daarna met één klik als kansen op de werkvoorraad.
           </p>
         )
       ) : (
@@ -93,7 +93,7 @@ export function AdviesCard({
                 {item.task_id && (
                   <span
                     className="inline-flex shrink-0 items-center gap-1 self-start text-xs text-green-700 dark:text-green-400"
-                    title="Staat als taak op de werkvoorraad"
+                    title="Staat op de werkvoorraad"
                   >
                     <Check className="size-3.5" aria-hidden="true" />
                     op het bord
@@ -105,7 +105,12 @@ export function AdviesCard({
 
           <div className="flex flex-wrap items-center gap-2">
             {open > 0 && (
-              <Button onClick={() => void makeTasks()} disabled={busy} className="font-semibold">
+              <Button
+                onClick={() => void makeTasks()}
+                disabled={busy}
+                className="font-semibold"
+                title="Zet de punten als kans in de kolom Kans van de werkvoorraad"
+              >
                 {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ListPlus aria-hidden="true" />}
                 Maak taken ({open})
               </Button>

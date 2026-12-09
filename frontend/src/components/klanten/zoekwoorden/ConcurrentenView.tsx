@@ -7,6 +7,7 @@ import { AlertTriangle, Loader2, Plus, RefreshCw, RotateCcw, Search, Users } fro
 import { ResultCard, formatShortDate } from "@/components/klanten/analyses/result-parts"
 import { AddCompetitorDialog } from "@/components/klanten/zoekwoorden/AddCompetitorDialog"
 import { AiSummaryCard } from "@/components/klanten/zoekwoorden/AiSummaryCard"
+import { CompetitorBasis } from "@/components/klanten/zoekwoorden/CompetitorBasis"
 import { CompetitorKpis, formatCount } from "@/components/klanten/zoekwoorden/CompetitorKpis"
 import { CompetitorsTable, type CompetitorChoice } from "@/components/klanten/zoekwoorden/CompetitorsTable"
 import { ConcurrentenSkeleton } from "@/components/klanten/zoekwoorden/ConcurrentenSkeleton"
@@ -14,6 +15,7 @@ import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { TopicHeatmap } from "@/components/klanten/zoekwoorden/TopicHeatmap"
 import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
+import { customerHref } from "@/lib/active-customer"
 import { contentGapHref } from "@/lib/keyword-content-gap"
 import {
   KeywordCompetitorsError,
@@ -53,23 +55,54 @@ function errorMessage(err: unknown) {
   return err instanceof Error && err.message ? err.message : "Er ging iets mis."
 }
 
-/** Uitleg onder de titel: de basis van de concurrenten verschilt per momentopname. */
-function Explanation({ overview }: { overview: CompetitorOverview | null }) {
+/**
+ * Uitleg onder de titel: de basis van de concurrenten verschilt per momentopname. Komen ze niet
+ * uit Monitoring, dan een verwijzing daarheen (met een controle komen ze uit de top 10 in Google).
+ */
+function Explanation({ customerId, overview }: { customerId: string; overview: CompetitorOverview | null }) {
   const country = countryName(overview?.country || "nl")
-  if (overview?.fetched_at && overview.overlap_basis === "tracked") {
+  const hasSnapshot = overview?.fetched_at != null
+  if (hasSnapshot && overview.overlap_basis === "monitor") {
     return (
       <p className="text-[13px] text-muted-foreground">
-        Concurrenten bepaald op basis van {formatCount(overview.tracked_sample)} gevolgde zoekwoorden uit
-        ProRankTracker, omdat Ahrefs te weinig overlap kende, aangevuld met handmatig gekozen concurrenten. Database:{" "}
-        {country}.
+        Concurrenten bepaald op basis van de top 10 in Google op {formatCount(overview.tracked_sample)} zoekwoorden uit
+        Monitoring, aangevuld met handmatig gekozen concurrenten.
       </p>
     )
   }
-  return (
+  const monitoringHint = overview ? (
     <p className="text-[13px] text-muted-foreground">
-      Concurrenten automatisch bepaald op zoekwoordoverlap in Ahrefs (organische concurrenten), aangevuld met
-      handmatig gekozen concurrenten. Database: {country}.
+      Met een controle in{" "}
+      <Link
+        href={customerHref("monitoring", customerId)}
+        className="font-medium text-foreground underline underline-offset-2 hover:no-underline"
+      >
+        Monitoring
+      </Link>{" "}
+      komen de concurrenten uit de top 10 in Google. Doe daar een controle en klik hier op{" "}
+      {hasSnapshot ? "Vernieuwen" : "Concurrenten ophalen"}.
     </p>
+  ) : null
+  if (hasSnapshot && overview.overlap_basis === "tracked") {
+    return (
+      <>
+        <p className="text-[13px] text-muted-foreground">
+          Concurrenten bepaald op basis van {formatCount(overview.tracked_sample)} gevolgde zoekwoorden uit
+          ProRankTracker, omdat Ahrefs te weinig overlap kende, aangevuld met handmatig gekozen concurrenten. Database:{" "}
+          {country}.
+        </p>
+        {monitoringHint}
+      </>
+    )
+  }
+  return (
+    <>
+      <p className="text-[13px] text-muted-foreground">
+        Concurrenten automatisch bepaald op zoekwoordoverlap in Ahrefs (organische concurrenten), aangevuld met
+        handmatig gekozen concurrenten. Database: {country}.
+      </p>
+      {monitoringHint}
+    </>
   )
 }
 
@@ -230,7 +263,7 @@ export function ConcurrentenView({ customerId, customerName, domain }: Concurren
             Zoekwoorden <span aria-hidden="true">/</span> {customerName}
           </p>
           <h1 className="text-2xl font-bold tracking-tight break-words sm:text-[28px]">Concurrenten</h1>
-          <Explanation overview={overview} />
+          <Explanation customerId={customerId} overview={overview} />
           <p className="text-xs text-muted-foreground">
             <span className="break-all">{overview?.domain ?? domain}</span>
             {fetchedAt && (
@@ -382,6 +415,7 @@ export function ConcurrentenView({ customerId, customerName, domain }: Concurren
                     section={overview.competitors}
                     overlapBasis={overview.overlap_basis}
                     trackedSample={overview.tracked_sample}
+                    sampleKeywords={overview.sample_keywords}
                     busyDomain={busyDomain}
                     disabled={rowsDisabled}
                     onChoice={saveChoice}
@@ -404,10 +438,19 @@ export function ConcurrentenView({ customerId, customerName, domain }: Concurren
                 title="Wie concurreert er in Google?"
                 description="Gesorteerd op overlap. Vergelijkingssites worden herkend en uitgesloten van de gap-analyse."
               >
+                <CompetitorBasis
+                  customerId={customerId}
+                  basis={overview.overlap_basis}
+                  trackedSample={overview.tracked_sample}
+                  monitorRunAt={overview.monitor_run_at}
+                  monitorRunId={overview.monitor_run_id}
+                  sampleKeywords={overview.sample_keywords}
+                />
                 <CompetitorsTable
                   section={overview.competitors}
                   overlapBasis={overview.overlap_basis}
                   trackedSample={overview.tracked_sample}
+                  sampleKeywords={overview.sample_keywords}
                   busyDomain={busyDomain}
                   disabled={rowsDisabled}
                   onChoice={saveChoice}

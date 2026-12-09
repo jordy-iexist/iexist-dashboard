@@ -457,7 +457,10 @@ def build_summary_prompt(snapshot: Snapshot, *, customer_name: str) -> str:
                      f"(gemiddeld {_num(kpis.top5_overlap.shared_avg)} gedeelde zoekwoorden)")
     lines.append("</kpis>")
 
-    if snapshot.overlap_basis == "tracked":
+    if snapshot.overlap_basis == "monitor":
+        basis = (f"op basis van de top 10 in Google op {snapshot.tracked_sample} zoekwoorden uit de "
+                 "concurrentmonitoring")
+    elif snapshot.overlap_basis == "tracked":
         basis = f"op basis van {snapshot.tracked_sample} gevolgde zoekwoorden (top 10 in Google)"
     else:
         basis = "op basis van de gedeelde zoekwoorden volgens Ahrefs"

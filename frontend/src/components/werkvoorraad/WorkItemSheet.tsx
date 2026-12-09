@@ -20,9 +20,14 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { AssigneeAvatar, KindBadge } from "@/components/werkvoorraad/parts"
 import type { IssueSeverity } from "@/lib/launch-checklist"
 import {
+  EFFORT_LABELS,
+  EFFORTS,
   fetchCard,
   formatDayMonth,
   KINDS,
+  scoreOf,
+  SEVERITIES,
+  SEVERITY_LABELS,
   SOURCE_LABELS,
   sourceHref,
   STATUS_LABELS,
@@ -33,7 +38,9 @@ import {
   type WorkCardDetail,
   type WorkCardItem,
   type WorkCardPatch,
+  type WorkEffort,
   type WorkKind,
+  type WorkSeverity,
   type WorkSource,
   type WorkStatus,
 } from "@/lib/work-queue"
@@ -53,6 +60,18 @@ type WorkItemSheetProps = {
 const ITEMS_PAGE = 50
 
 const labelClass = "text-xs font-semibold text-muted-foreground"
+
+/** Knoppen naar de volgende stap: de eerste is de hoofdactie. */
+const NEXT_STEPS: Partial<Record<WorkStatus, { status: WorkStatus; label: string }[]>> = {
+  kans: [
+    { status: "voorstel", label: "Naar In voorstel" },
+    { status: "todo", label: "Direct inplannen" },
+  ],
+  voorstel: [
+    { status: "todo", label: "Inplannen" },
+    { status: "kans", label: "Terug naar Kans" },
+  ],
+}
 
 export function WorkItemSheet({ cardId, card, users, onClose, onPatch, onMove, onDelete }: WorkItemSheetProps) {
   // Het laatst geopende id blijft staan tijdens de sluitanimatie, zodat de inhoud niet wegspringt.
@@ -258,11 +277,16 @@ function CardFields({
   const [pendingStatus, setPendingStatus] = useState<WorkStatus | null>(null)
   const [pendingAssignee, setPendingAssignee] = useState<string | null | undefined>(undefined)
   const [pendingKind, setPendingKind] = useState<WorkKind | null>(null)
+  const [pendingEffort, setPendingEffort] = useState<WorkEffort | null>(null)
+  const [pendingSeverity, setPendingSeverity] = useState<WorkSeverity | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const status = pendingStatus ?? view.status
   const assignee = pendingAssignee !== undefined ? pendingAssignee : view.assignee_id
   const kind = pendingKind ?? view.kind
+  const effort = pendingEffort ?? view.effort
+  const severity = pendingSeverity ?? view.severity
+  const nextSteps = NEXT_STEPS[status] ?? []
   const assigneeKnown = !view.assignee_id || users.some((user) => user.id === view.assignee_id)
 
   async function changeStatus(next: WorkStatus) {
@@ -296,9 +320,47 @@ function CardFields({
     else setError("Opslaan mislukt")
   }
 
+  async function changeEffort(next: WorkEffort) {
+    if (next === view.effort) return
+    setError(null)
+    setPendingEffort(next)
+    const result = await onPatch(id, { effort: next })
+    setPendingEffort(null)
+    if (result) onSaved(result)
+    else setError("Opslaan mislukt")
+  }
+
+  async function changeSeverity(next: WorkSeverity) {
+    if (next === view.severity) return
+    setError(null)
+    setPendingSeverity(next)
+    const result = await onPatch(id, { severity: next })
+    setPendingSeverity(null)
+    if (result) onSaved(result)
+    else setError("Opslaan mislukt")
+  }
+
   return (
     <div className="space-y-4">
       {manual && <TitleField id={id} title={view.title} onPatch={onPatch} onSaved={onSaved} />}
+
+      {nextSteps.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {nextSteps.map((step, index) => (
+            <Button
+              key={step.status}
+              size="sm"
+              variant={index === 0 ? "default" : "ghost"}
+              className={index === 0 ? "font-semibold" : "text-muted-foreground"}
+              disabled={pendingStatus !== null || !loaded}
+              onClick={() => void changeStatus(step.status)}
+            >
+              {step.label}
+              {index === 0 && <ArrowRight aria-hidden="true" />}
+            </Button>
+          ))}
+        </div>
+      )}
 
       <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -378,9 +440,98 @@ function CardFields({
             </select>
           </dd>
         </div>
+        {status !== "done" && (
+          <>
+            <div className="space-y-1.5">
+              <dt className={labelClass} id={`${id}-effort`}>
+                Moeite
+              </dt>
+              <dd className="flex flex-wrap items-center gap-2">
+                <ChoiceGroup
+                  labelledBy={`${id}-effort`}
+                  options={EFFORTS}
+                  labels={EFFORT_LABELS}
+                  value={effort}
+                  disabled={pendingEffort !== null}
+                  onChange={(next) => void changeEffort(next)}
+                />
+                <span className="text-xs text-muted-foreground" title="Impact × gemak, van 1 tot 9">
+                  Score{" "}
+                  <span className="font-semibold text-foreground tabular-nums">{scoreOf(severity, effort)}</span>
+                </span>
+              </dd>
+            </div>
+            <div className="space-y-1.5">
+              <dt className={labelClass} id={`${id}-impact`}>
+                Impact
+              </dt>
+              <dd>
+                {manual ? (
+                  <ChoiceGroup
+                    labelledBy={`${id}-impact`}
+                    options={SEVERITIES}
+                    labels={SEVERITY_LABELS}
+                    value={severity}
+                    disabled={pendingSeverity !== null}
+                    onChange={(next) => void changeSeverity(next)}
+                  />
+                ) : (
+                  <span className="inline-flex h-8 items-center gap-2 text-xs text-muted-foreground">
+                    <SeverityBadge severity={view.severity} />
+                    uit de bron
+                  </span>
+                )}
+              </dd>
+            </div>
+          </>
+        )}
       </dl>
 
       {error && <InlineError>{error}</InlineError>}
+    </div>
+  )
+}
+
+/** Drie knoppen naast elkaar waarvan er één gekozen is (moeite, impact). */
+function ChoiceGroup<T extends string>({
+  labelledBy,
+  options,
+  labels,
+  value,
+  disabled,
+  onChange,
+}: {
+  labelledBy: string
+  options: readonly T[]
+  labels: Record<T, string>
+  value: T
+  disabled: boolean
+  onChange: (value: T) => void
+}) {
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelledBy}
+      className="inline-flex max-w-full items-center gap-0.5 rounded-full border bg-card p-0.5"
+    >
+      {options.map((option) => {
+        const active = option === value
+        return (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={active}
+            disabled={disabled}
+            onClick={() => onChange(option)}
+            className={cn(
+              "inline-flex h-7 items-center rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
+              active ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+            )}
+          >
+            {labels[option]}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -624,7 +775,7 @@ function SourceSection({ detail }: { detail: WorkCardDetail }) {
       {siteChanges && (
         <p className="text-sm text-muted-foreground">
           Afronden gebeurt in Aanpassingen: deze kaart gaat vanzelf naar Klaar als alles op de pagina is
-          doorgevoerd of afgewezen.
+          doorgevoerd of afgewezen, ook als hij nog in Kans of In voorstel staat.
         </p>
       )}
     </section>

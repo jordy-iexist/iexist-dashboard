@@ -7,10 +7,12 @@ import { SEO_GEO_BASE_URL, seoGeoSectionHref, type SeoGeoSlug } from "@/lib/seo-
 
 // --- Types ----------------------------------------------------------------------------------
 
-export type WorkStatus = "todo" | "doing" | "review" | "done"
+export type WorkStatus = "kans" | "voorstel" | "todo" | "doing" | "review" | "done"
 export type WorkSource = "scan" | "analysis" | "search_console" | "site_changes" | "manual"
 export type WorkKind = "ctr" | "techniek" | "content" | "links" | "update" | "rapport"
 export type WorkSeverity = "hoog" | "middel" | "laag"
+/** Moeite van een kaart; de backend zet een standaard per bron, zelf gekozen blijft staan. */
+export type WorkEffort = "klein" | "middel" | "groot"
 
 export type WorkCard = {
   id: string
@@ -22,7 +24,11 @@ export type WorkCard = {
   item_count: number
   unit: string | null
   severity: WorkSeverity
+  effort: WorkEffort
+  /** Impact × gemak: 1, 2, 3, 4, 6 of 9 (zie `scoreOf`). */
+  score: number
   status: WorkStatus
+  /** Plek in de kolom; zonder betekenis in Kans (die staat op score). */
   position: number
   assignee_id: string | null
   assignee_name: string | null
@@ -40,6 +46,8 @@ export type WorkColumn = {
 }
 
 export type WorkTotals = {
+  kans: number
+  voorstel: number
   todo: number
   doing: number
   review: number
@@ -52,7 +60,7 @@ export type WorkBoardUser = { id: string; name: string; email: string; open_coun
 
 export type WorkBoard = {
   week_start: string
-  /** Altijd in de volgorde todo, doing, review, done. */
+  /** Altijd in de volgorde kans, voorstel, todo, doing, review, done. Kans staat op score. */
   columns: WorkColumn[]
   totals: WorkTotals
   /** Ongefilterd: alle klanten, ook als er op klant gefilterd is. */
@@ -86,7 +94,8 @@ export type WorkCardDetail = WorkCard & {
 
 /**
  * Wijziging van een kaart. `after_id` = de kaart direct erboven, `before_id` = de kaart direct
- * eronder (de backend plaatst relatief). `assignee_id: null` haalt de toewijzing weg.
+ * eronder (de backend plaatst relatief; in Kans negeert hij ze). `assignee_id: null` haalt de
+ * toewijzing weg. `effort` mag op elke kaart, `severity` alleen op een eigen taak (anders 422).
  */
 export type WorkCardPatch = {
   status?: WorkStatus
@@ -96,13 +105,18 @@ export type WorkCardPatch = {
   note?: string | null
   title?: string
   kind?: WorkKind
+  effort?: WorkEffort
+  severity?: WorkSeverity
 }
 
+/** Nieuwe eigen taak; zonder `status` komt hij in Te doen, zonder impact/moeite op middel. */
 export type WorkCardCreate = {
   title: string
   customer_id: string
   kind: WorkKind
   status?: WorkStatus
+  severity?: WorkSeverity
+  effort?: WorkEffort
   assignee_id?: string | null
   note?: string | null
 }
@@ -135,13 +149,71 @@ export const BOARD_PARAMS = {
 /** Waarde van `medewerker` (en `assignee_id` in de backend) voor "niet toegewezen". */
 export const UNASSIGNED = "none"
 
-export const STATUS_ORDER: readonly WorkStatus[] = ["todo", "doing", "review", "done"]
+export const STATUS_ORDER: readonly WorkStatus[] = ["kans", "voorstel", "todo", "doing", "review", "done"]
+
+/** Kolommen met kansen (nog niet gekozen werk); de rest zijn taken. */
+export const OPPORTUNITY_STATUSES: readonly WorkStatus[] = ["kans", "voorstel"]
+
+export function isOpportunityStatus(status: WorkStatus): boolean {
+  return OPPORTUNITY_STATUSES.includes(status)
+}
 
 export const STATUS_LABELS: Record<WorkStatus, string> = {
+  kans: "Kans",
+  voorstel: "In voorstel",
   todo: "Te doen",
   doing: "Bezig",
   review: "Review",
   done: "Klaar deze week",
+}
+
+export const EFFORTS: readonly WorkEffort[] = ["klein", "middel", "groot"]
+
+export const EFFORT_LABELS: Record<WorkEffort, string> = {
+  klein: "Klein",
+  middel: "Middel",
+  groot: "Groot",
+}
+
+export const SEVERITIES: readonly WorkSeverity[] = ["hoog", "middel", "laag"]
+
+export const SEVERITY_LABELS: Record<WorkSeverity, string> = {
+  hoog: "Hoog",
+  middel: "Middel",
+  laag: "Laag",
+}
+
+const IMPACT_POINTS: Record<WorkSeverity, number> = { hoog: 3, middel: 2, laag: 1 }
+const EASE_POINTS: Record<WorkEffort, number> = { klein: 3, middel: 2, groot: 1 }
+
+/** Score van een kaart: impact (hoog 3, middel 2, laag 1) × gemak (klein 3, middel 2, groot 1). */
+export function scoreOf(severity: WorkSeverity, effort: WorkEffort): number {
+  return (IMPACT_POINTS[severity] ?? 2) * (EASE_POINTS[effort] ?? 2)
+}
+
+/** Volgorde van de kolom Kans: score aflopend, dan oudste eerst, dan id. Geeft een nieuwe lijst. */
+export function sortOpportunities<T extends Pick<WorkCard, "id" | "score" | "created_at">>(cards: readonly T[]): T[] {
+  return [...cards].sort((a, b) => {
+    if (a.score !== b.score) return b.score - a.score
+    const at = Date.parse(a.created_at)
+    const bt = Date.parse(b.created_at)
+    if (!Number.isNaN(at) && !Number.isNaN(bt) && at !== bt) return at - bt
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
+
+/** Kolommen met de kolom Kans op score gesorteerd; stond alles al goed, dan dezelfde lijst terug. */
+export function sortOpportunityColumn(columns: WorkColumn[]): WorkColumn[] {
+  const at = columns.findIndex((column) => column.status === "kans")
+  if (at === -1) return columns
+  const column = columns[at]
+  const cards = sortOpportunities(column.cards)
+  if (cards.every((card, index) => card === column.cards[index])) return columns
+  return columns.map((item, index) => (index === at ? { ...column, cards } : item))
+}
+
+export function isWorkEffort(value: unknown): value is WorkEffort {
+  return EFFORTS.includes(value as WorkEffort)
 }
 
 export const SOURCE_LABELS: Record<WorkSource, string> = {

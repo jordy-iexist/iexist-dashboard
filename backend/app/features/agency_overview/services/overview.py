@@ -1,6 +1,7 @@
 """Het bureau-overzicht: KPI's, signalen ("Vraagt aandacht") en de tabel met klanten.
 
-`build_overview` leest de klanten, de positie-momentopnames, de open kaarten van de werkvoorraad,
+`build_overview` leest de klanten, de positie-momentopnames, de open taken van de werkvoorraad
+(Te doen, Bezig en Review; kansen en voorstellen tellen niet mee),
 de nieuwste scan per (klant, fase), de sitemap-monitor en de maandrapporten van de vorige maand.
 Search Console wordt één keer opgevraagd (`cached_sites`, tien minuten bewaard) en daarna per
 klant opgezocht met `resolve_property`. De signalen zelf staan in `signals.py`.
@@ -41,7 +42,7 @@ from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.monthly_report.services.periods import month_of, previous_month
 from app.features.work_queue.services.board import sync_board
 from app.features.work_queue.services.types import (
-    ACTIVE_STATUSES,
+    EXECUTION_STATUSES,
     SEVERITY_HIGH,
     STATUS_REVIEW,
     STATUS_TODO,
@@ -169,7 +170,12 @@ def _scan_problems(db: Session, customer_ids: set[str]) -> dict[str, list[sig.Pr
 # --- werkvoorraad -------------------------------------------------------------------------
 
 def _work(db: Session, now: datetime) -> tuple[Counter, Counter, Counter, Counter]:
-    """(open kaarten per klant, waarvan ernst hoog, vastgelopen in Review, vastgelopen in Te doen)."""
+    """(open taken per klant, waarvan ernst hoog, vastgelopen in Review, vastgelopen in Te doen).
+
+    Alleen ingepland werk telt (Te doen, Bezig, Review): een kans of voorstel is nog geen taak.
+    Beide vastloop-regels rekenen vanaf de laatste wijziging (`updated_at`), zodat een oude kans
+    die net is ingepland niet meteen als vastgelopen geldt.
+    """
     open_tasks: Counter = Counter()
     open_high: Counter = Counter()
     review_stale: Counter = Counter()
@@ -177,19 +183,18 @@ def _work(db: Session, now: datetime) -> tuple[Counter, Counter, Counter, Counte
     review_limit = now - timedelta(days=sig.REVIEW_STALE_DAYS)
     todo_limit = now - timedelta(days=sig.TODO_HIGH_STALE_DAYS)
     rows = (
-        db.query(WorkItem.customer_website_id, WorkItem.status, WorkItem.severity,
-                 WorkItem.created_at, WorkItem.updated_at)
-        .filter(WorkItem.status.in_(ACTIVE_STATUSES))
+        db.query(WorkItem.customer_website_id, WorkItem.status, WorkItem.severity, WorkItem.updated_at)
+        .filter(WorkItem.status.in_(EXECUTION_STATUSES))
         .all()
     )
-    for customer_id, status, severity, created_at, updated_at in rows:
+    for customer_id, status, severity, updated_at in rows:
         open_tasks[customer_id] += 1
         if severity == SEVERITY_HIGH:
             open_high[customer_id] += 1
         if status == STATUS_REVIEW and updated_at is not None and as_utc(updated_at) < review_limit:
             review_stale[customer_id] += 1
-        elif (status == STATUS_TODO and severity == SEVERITY_HIGH and created_at is not None
-              and as_utc(created_at) < todo_limit):
+        elif (status == STATUS_TODO and severity == SEVERITY_HIGH and updated_at is not None
+              and as_utc(updated_at) < todo_limit):
             todo_stale[customer_id] += 1
     return open_tasks, open_high, review_stale, todo_stale
 

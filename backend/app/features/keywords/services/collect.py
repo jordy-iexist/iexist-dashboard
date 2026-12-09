@@ -2,7 +2,9 @@
 
 Drie functies, in de volgorde van de worker:
 - `collect_candidates`: stap 0 (PRT), A (organische concurrenten), A2 (handmatige domeinen
-  buiten A) en zo nodig B (aanvulling via de SERP's van gevolgde zoekwoorden);
+  buiten A) en zo nodig B (aanvulling via de SERP's van gevolgde zoekwoorden). Met een
+  bruikbare controle uit Monitoring (`usable_monitor`) komt de steekproef uit die top 10 en
+  vervallen A, A2 en B;
 - `collect_metrics`: stap D (cijfers per domein), E (verkeersgeschiedenis van de klant) en
   F (top 10-zoekwoorden per domein);
 - `collect_keyword_checks`: nacontrole van afgekapte top 10-lijsten.
@@ -17,14 +19,17 @@ Geen databasecode: de worker bewaart het resultaat.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
 
 from app.core.config import settings
+from app.features.competitor_monitor.schemas import KeywordSerp
 from app.features.customers import rankings
 from app.features.customers.quick_wins import best_prt, convert_prt
 from app.features.keywords.schemas import (
     CANDIDATE_LIMIT,
     MIN_SHARED_KEYWORDS,
+    MONITOR_RUN_MAX_AGE_DAYS,
     TOP_COMPETITORS,
     TRACKED_SAMPLE_MAX,
     TRACKED_SAMPLE_MIN,
@@ -209,6 +214,74 @@ def _collect_serps(raw: Raw, *, customer: str, country: str, budget: UnitBudget)
     return serps
 
 
+# --- steekproef uit Monitoring ----------------------------------------------------------------
+
+
+@dataclass
+class MonitorSample:
+    """De laatste geslaagde controle in Monitoring: de top 10 per zoekwoord.
+
+    `run_at` is het einde van de controle (anders de start); `serps` is `run.keywords` zoals
+    `competitor_monitor.services.history.stored_serps` die leest.
+    """
+
+    run_id: str
+    run_at: datetime
+    serps: list[KeywordSerp] = field(default_factory=list)
+
+
+def monitor_serps(serps: list[KeywordSerp], customer: str) -> dict[str, list[SerpHit]]:
+    """Per zoekwoord de organische top 10 als `SerpHit`, zonder het klantdomein en zijn
+    subdomeinen, op positie oplopend. Elk zoekwoord één keer (de eerste telt, op `keyword_key`)."""
+    out: dict[str, list[SerpHit]] = {}
+    seen: set[str] = set()
+    for serp in serps:
+        keyword = str(serp.keyword or "").strip()
+        key = rankings.keyword_key(keyword)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        hits: list[SerpHit] = []
+        for entry in sorted(serp.results, key=lambda e: e.position):
+            domain = rankings.host_of(entry.domain or entry.url)
+            if not domain or _is_own(domain, customer) or not 1 <= entry.position <= SERP_TOP_POSITIONS:
+                continue
+            hits.append(SerpHit(domain=domain, position=entry.position, title=(entry.title or "").strip() or None))
+        out[keyword] = hits
+    return out
+
+
+def usable_monitor(sample: MonitorSample | None, *, customer: str, now: datetime | None = None) -> bool:
+    """Telt de controle als steekproef? Hooguit `MONITOR_RUN_MAX_AGE_DAYS` oud en minstens
+    `TRACKED_SAMPLE_MIN` zoekwoorden met een resultaat buiten het klantdomein. De status
+    (`done`) bewaakt de lezer (`runs.latest_done_run`)."""
+    if sample is None or sample.run_at is None:
+        return False
+    run_at = sample.run_at if sample.run_at.tzinfo is not None else sample.run_at.replace(tzinfo=timezone.utc)
+    if (now or _now()) - run_at > timedelta(days=MONITOR_RUN_MAX_AGE_DAYS):
+        return False
+    return sum(1 for hits in monitor_serps(sample.serps, customer).values() if hits) >= TRACKED_SAMPLE_MIN
+
+
+def _apply_monitor(raw: Raw, sample: MonitorSample, customer: str) -> None:
+    """Zet de steekproef en de bronvelden uit de controle (overschrijft een vorige steekproef)."""
+    serps = monitor_serps(sample.serps, customer)
+    positions = {rankings.keyword_key(s.keyword): s.customer_position for s in sample.serps}
+    raw.serps = serps
+    raw.serps_source = "monitor"
+    raw.serps_run_id = sample.run_id
+    raw.serps_run_at = sample.run_at
+    raw.serps_customer = {keyword: positions.get(rankings.keyword_key(keyword)) for keyword in serps}
+
+
+def _clear_sample(raw: Raw) -> None:
+    raw.serps = None
+    raw.serps_source = None
+    raw.serps_run_id = None
+    raw.serps_run_at = None
+    raw.serps_customer = None
+
+
 def collect_candidates(
     *,
     base_url: str,
@@ -216,12 +289,17 @@ def collect_candidates(
     manual_domains: list[str],
     previous: Raw | None,
     budget: UnitBudget,
+    monitor: MonitorSample | None = None,
 ) -> Raw:
     """Stap 0 (PRT), A, A2 en zo nodig B.
 
     `previous` (alleen bij mode "reuse"): alles wat erin staat wordt overgenomen, inclusief
     `fetched_at`; alleen ontbrekende onderdelen worden opgehaald. Gooit `AhrefsServiceError`
     als stap A mislukt; PRT-fouten staan in `raw.prt.state`.
+
+    `monitor`: de laatste geslaagde controle in Monitoring. Is die bruikbaar (`usable_monitor`),
+    dan komt de steekproef daaruit (ook bij "reuse") en vervallen A, A2 en B: de concurrenten,
+    Gedeeld en Overlap komen dan uit die top 10. Stap 0 blijft voor de heatmap en de KPI's.
     """
     customer = rankings.host_of(base_url)
     raw = previous.model_copy(deep=True) if previous is not None else Raw(fetched_at=_now())
@@ -229,6 +307,14 @@ def collect_candidates(
     # Stap 0: gevolgde zoekwoorden (kost geen Ahrefs-units).
     if raw.prt is None:
         raw.prt = _collect_prt(base_url)
+
+    # Steekproef uit Monitoring: geen Ahrefs-aanroepen voor de kandidaten.
+    if monitor is not None and usable_monitor(monitor, customer=customer):
+        _apply_monitor(raw, monitor, customer)
+        return raw
+    if raw.serps_source == "monitor":
+        # De vorige steekproef kwam uit een controle die niet meer bruikbaar is: het gewone pad.
+        _clear_sample(raw)
 
     # Stap A: organische concurrenten van het klantdomein.
     if raw.competitors is None:
@@ -262,6 +348,7 @@ def collect_candidates(
     # Stap B: te weinig bruikbare concurrenten, dan de SERP's van gevolgde zoekwoorden.
     if raw.serps is None and _needs_sample(raw):
         raw.serps = _collect_serps(raw, customer=customer, country=country, budget=budget)
+        raw.serps_source = "tracked"
 
     return raw
 

@@ -124,6 +124,87 @@ class CandidateTests(unittest.TestCase):
         self.assertNotIn("d19.nl", [i.domain for i in items])
 
 
+RUN_AT = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+
+
+def monitor_raw(**extra):
+    """Steekproef uit een controle in Monitoring (zoals `collect._apply_monitor` die zet)."""
+    serps = {
+        "dakdekker utrecht": [SerpHit(domain="a.nl", position=4, title="A"), SerpHit(domain="b.nl", position=1),
+                              SerpHit(domain="a.nl", position=7)],
+        "daklekkage": [SerpHit(domain="b.nl", position=2), SerpHit(domain="c.nl", position=5)],
+        "Dakgoot": [SerpHit(domain="a.nl", position=2), SerpHit(domain="b.nl", position=2)],
+        "geen top 10": [],
+    }
+    values = dict(
+        serps=serps, serps_source="monitor", serps_run_id="run-1", serps_run_at=RUN_AT,
+        serps_customer={"dakdekker utrecht": 3, "daklekkage": None, "Dakgoot": 8, "geen top 10": None},
+        competitors=[RawCompetitor(domain="ahrefs.nl", domain_rating=60.0, keywords_common=80, share=12.0),
+                     RawCompetitor(domain="a.nl", domain_rating=50.0, keywords_common=40, share=9.0)],
+        prt=RawPrt(state="ok", rows=[TrackedKeyword(keyword="daklekkage", rank=2)]),
+    )
+    values.update(extra)
+    return Raw(**values)
+
+
+class MonitorBasisTests(unittest.TestCase):
+    def test_basis_and_origin(self):
+        raw = monitor_raw()
+        self.assertEqual(compute.overlap_basis(raw), "monitor")
+        # Zonder resultaten valt ook een controle terug op Ahrefs.
+        self.assertEqual(compute.overlap_basis(monitor_raw(serps={"x": []})), "ahrefs")
+        items = compute.candidates(raw, customer_domain="klant.nl", manual_domains=["hand.nl", "c.nl"])
+        by_domain = {i.domain: i for i in items}
+        # De Ahrefs-rijen tellen niet: ahrefs.nl valt af, a.nl komt als gevonden domein.
+        self.assertEqual(list(by_domain), ["hand.nl", "c.nl", "b.nl", "a.nl"])
+        self.assertEqual({d: i.origin for d, i in by_domain.items()},
+                         {"hand.nl": "manual", "c.nl": "manual", "b.nl": "monitor", "a.nl": "monitor"})
+        self.assertIsNone(by_domain["a.nl"].domain_rating)  # komt uit stap D
+        # Gedeeld en Overlap uit de steekproef (3 zoekwoorden met resultaten).
+        self.assertEqual((by_domain["b.nl"].shared, by_domain["b.nl"].overlap_pct), (3, 100.0))
+        self.assertEqual((by_domain["a.nl"].shared, by_domain["a.nl"].overlap_pct), (2, 66.7))
+        self.assertEqual((by_domain["c.nl"].shared, by_domain["c.nl"].overlap_pct), (1, 33.3))
+        self.assertEqual((by_domain["hand.nl"].shared, by_domain["hand.nl"].keywords), (0, []))
+        # Beste positie per zoekwoord; op positie, dan zoekwoord.
+        self.assertEqual([(k.keyword, k.position) for k in by_domain["a.nl"].keywords],
+                         [("Dakgoot", 2), ("dakdekker utrecht", 4)])
+        self.assertEqual([(k.keyword, k.position) for k in by_domain["b.nl"].keywords],
+                         [("dakdekker utrecht", 1), ("Dakgoot", 2), ("daklekkage", 2)])
+
+    def test_snapshot_fields(self):
+        raw = monitor_raw()
+        items = compute.candidates(raw, customer_domain="klant.nl", manual_domains=[])
+        snap = snapshot(raw, items, ["b.nl", "a.nl"])
+        self.assertEqual((snap.overlap_basis, snap.tracked_sample), ("monitor", 3))
+        self.assertEqual((snap.monitor_run_id, snap.monitor_run_at), ("run-1", RUN_AT))
+        # De positie van de klant komt uit de controle (niet uit ProRankTracker).
+        self.assertEqual([(k.keyword, k.customer_position) for k in snap.sample_keywords],
+                         [("dakdekker utrecht", 3), ("daklekkage", None), ("Dakgoot", 8)])
+        rows = {c.domain: c for c in snap.competitors}
+        self.assertEqual([(k.keyword, k.position) for k in rows["a.nl"].keywords],
+                         [("Dakgoot", 2), ("dakdekker utrecht", 4)])
+        self.assertEqual(rows["b.nl"].origin, "monitor")
+        self.assertEqual(snap.kpis.top5_overlap.shared_avg, 2)  # (3 + 2) / 2, half naar even
+
+    def test_ahrefs_basis_has_empty_lists(self):
+        raw = Raw(competitors=[RawCompetitor(domain="a.nl", keywords_common=30, share=8.0)])
+        items = compute.candidates(raw, customer_domain="klant.nl", manual_domains=[])
+        snap = snapshot(raw, items, ["a.nl"])
+        self.assertEqual((snap.sample_keywords, snap.competitors[0].keywords), ([], []))
+        self.assertEqual((snap.monitor_run_id, snap.monitor_run_at, snap.tracked_sample), (None, None, 0))
+
+    def test_old_rows_without_new_fields_still_parse(self):
+        raw = Raw.model_validate({"serps": {"kw": [{"domain": "a.nl", "position": 1}]}})
+        self.assertEqual((raw.serps_source, compute.overlap_basis(raw)), (None, "tracked"))
+        old = {"overlap_basis": "tracked", "tracked_sample": 4,
+               "sources": {k: {"state": "ok"} for k in ("ahrefs", "prt", "claude", "profile")},
+               "competitors": [{"domain": "a.nl", "origin": "tracked", "shared": 2}],
+               "heatmap": {"state": "ok"}, "summary": {"state": "skipped"}}
+        from app.features.keywords.schemas import Snapshot
+        snap = Snapshot.model_validate(old)
+        self.assertEqual((snap.sample_keywords, snap.monitor_run_id, snap.competitors[0].keywords), ([], None, []))
+
+
 class SelectionTests(unittest.TestCase):
     def setUp(self):
         self.items = [
@@ -331,6 +412,20 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(snap.kpis.organic_keywords.value)
         # De enige SERP is leeg en telt niet als steekproef: de basis blijft Ahrefs.
         self.assertEqual((snap.overlap_basis, snap.tracked_sample), ("ahrefs", 0))
+
+    def test_tracked_sample_keywords_use_prt_rank(self):
+        raw = Raw(
+            serps={"kw1": [SerpHit(domain="a.nl", position=3)], "leeg": [],
+                   "KW2": [SerpHit(domain="a.nl", position=1)]},
+            prt=RawPrt(state="ok", rows=[TrackedKeyword(keyword="kw1", rank=14), TrackedKeyword(keyword="kw2")]),
+        )
+        items = compute.candidates(raw, customer_domain="klant.nl", manual_domains=[])
+        snap = snapshot(raw, items, ["a.nl"])
+        self.assertEqual((snap.overlap_basis, snap.tracked_sample, snap.monitor_run_id, snap.monitor_run_at),
+                         ("tracked", 2, None, None))
+        self.assertEqual([(k.keyword, k.customer_position) for k in snap.sample_keywords],
+                         [("kw1", 14), ("KW2", None)])
+        self.assertEqual([(k.keyword, k.position) for k in snap.competitors[0].keywords], [("KW2", 1), ("kw1", 3)])
 
     def test_unit_estimate(self):
         self.assertEqual(compute.unit_estimate(with_heatmap=False), 300)

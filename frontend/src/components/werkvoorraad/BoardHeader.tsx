@@ -21,10 +21,14 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`
 }
 
-/** Kop van het bord: titel, telling, filters, verversen en "+ Taak". */
+/**
+ * Kop van het bord: titel, telling, filters, verversen en "+ Taak". Een kaart in Kans of In voorstel
+ * telt als kans, een open kaart in Te doen, Bezig of Review als taak.
+ */
 export function BoardHeader({
   filters,
-  openCount,
+  opportunityCount,
+  taskCount,
   customerCount,
   customers,
   users,
@@ -35,7 +39,8 @@ export function BoardHeader({
   onNewTask,
 }: {
   filters: BoardFilters
-  openCount: number | null
+  opportunityCount: number | null
+  taskCount: number | null
   customerCount: number | null
   customers: WorkBoardCustomer[]
   users: WorkBoardUser[]
@@ -59,13 +64,15 @@ export function BoardHeader({
         <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Bureau</p>
         <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Werkvoorraad</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
-          {openCount !== null && customerCount !== null && (
+          {opportunityCount !== null && taskCount !== null && customerCount !== null && (
             <>
-              {plural(openCount, "taak", "taken")} over {plural(customerCount, "klant", "klanten")}
+              {plural(opportunityCount, "kans", "kansen")} en {plural(taskCount, "taak", "taken")} over{" "}
+              {plural(customerCount, "klant", "klanten")}
               {" · "}
             </>
           )}
-          taken komen automatisch uit de SEO/GEO-scan, concurrentieanalyses, Search Console en Aanpassingen
+          nieuwe kaarten komen automatisch als kans binnen uit de SEO/GEO-scan, concurrentieanalyses, Search
+          Console en Aanpassingen
         </p>
       </div>
 

@@ -254,17 +254,28 @@ class WorkSignalTest(_Base):
         self.assertEqual(s["link"]["customer_id"], self.a)
 
     def test_high_todo_older_than_14_days(self):
-        self.add_card(self.a, "todo", severity="hoog", created=15, today=DAY20)
-        self.add_card(self.a, "todo", severity="middel", created=40, today=DAY20)
-        self.add_card(self.a, "todo", severity="hoog", created=13, today=DAY20)
-        self.add_card(self.a, "doing", severity="hoog", created=40, today=DAY20)
+        # Gerekend vanaf de laatste wijziging, niet vanaf het aanmaken.
+        self.add_card(self.a, "todo", severity="hoog", updated=15, created=40, today=DAY20)
+        self.add_card(self.a, "todo", severity="middel", updated=40, created=40, today=DAY20)
+        self.add_card(self.a, "todo", severity="hoog", updated=13, created=40, today=DAY20)
+        self.add_card(self.a, "doing", severity="hoog", updated=40, created=40, today=DAY20)
         found = self.signals(kind="werk")
         self.assertEqual([s["text"] for s in found],
                          ["1 kaart staat met hoge prioriteit langer dan 14 dagen in Te doen"])
 
+    def test_old_kans_just_planned_gives_no_signal(self):
+        # Een kans van een maand oud die gisteren naar Te doen ging: nog niet vastgelopen.
+        self.add_card(self.a, "todo", severity="hoog", created=30, updated=1, today=DAY20)
+        self.assertEqual(self.signals(kind="werk"), [])
+
+    def test_kans_and_voorstel_give_no_work_signal(self):
+        self.add_card(self.a, "kans", severity="hoog", created=40, updated=40, today=DAY20)
+        self.add_card(self.a, "voorstel", severity="hoog", created=40, updated=40, today=DAY20)
+        self.assertEqual(self.signals(kind="werk"), [])
+
     def test_both_rules_one_signal(self):
         self.add_card(self.a, "review", updated=10, today=DAY20)
-        self.add_card(self.a, "todo", severity="hoog", created=20, today=DAY20)
+        self.add_card(self.a, "todo", severity="hoog", updated=20, today=DAY20)
         found = self.signals(kind="werk")
         self.assertEqual([s["text"] for s in found], ["1 kaart staat langer dan 7 dagen in Review (en 1 andere)"])
 
@@ -273,6 +284,9 @@ class WorkSignalTest(_Base):
         self.add_card(self.a, "doing")
         self.add_card(self.b, "review", severity="hoog")
         self.add_card(self.b, "done", severity="hoog")
+        # Een kans of voorstel is nog geen taak.
+        self.add_card(self.a, "kans", severity="hoog")
+        self.add_card(self.b, "voorstel", severity="hoog")
         data = self.overview(DAY3)
         self.assertEqual(data["kpis"]["open_tasks"], 3)
         self.assertEqual(data["kpis"]["open_tasks_high"], 2)

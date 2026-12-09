@@ -291,8 +291,10 @@ class AdviceTasksTest(_Base):
         self.assertEqual(self.row().tasks, {i["key"]: i["task_id"] for i in items})
         for item, (text, kind) in zip(items, ADVICE_TEXTS):
             card = cards[item["task_id"]]
+            # Komt binnen als kans (nog niet ingepland), met standaard ernst en moeite.
             self.assertEqual((card.customer_website_id, card.source, card.kind, card.status, card.created_by),
-                             (self.customer_id, "manual", kind, "todo", USER))
+                             (self.customer_id, "manual", kind, "kans", USER))
+            self.assertEqual((card.severity, card.effort), ("middel", "middel"))
             self.assertTrue(card.note.startswith(text.strip()))
             self.assertIn("Uit AI-zichtbaarheid (advies van 03-12-2026).", card.note)
         self.assertEqual(cards[items[0]["task_id"]].title, ADVICE_TEXTS[0][0])
@@ -307,6 +309,12 @@ class AdviceTasksTest(_Base):
         first = self.post().json()["data"]["advice"]["items"]
         second = self.post().json()["data"]["advice"]["items"]
         self.assertEqual(first, second)
+        self.assertEqual(len(self.cards()), 3)
+        # Ook na inplannen (kans → Te doen) telt de kaart als "op het bord".
+        with self.Session() as db:
+            db.get(WorkItem, first[0]["task_id"]).status = "todo"
+            db.commit()
+        self.assertEqual(self.post().json()["data"]["advice"]["items"], first)
         self.assertEqual(len(self.cards()), 3)
 
     def test_removed_card_recreated(self):

@@ -82,7 +82,8 @@ function WeekTiles({ weeks }: { weeks: ClusterIssueWeek[] }) {
 
 /**
  * Kaart voor één open probleem (kannibalisatie of verkeerde pagina) met de weektegels, het advies
- * van Claude en de knoppen "Maak taak" en "Markeer als opgelost". Beide knoppen geven het nieuwe
+ * van Claude en de knoppen "Maak taak" (komt als kans in de kolom Kans van de werkvoorraad) en
+ * "Markeer als opgelost". Beide knoppen geven het nieuwe
  * overzicht door aan `onOverview`; na "opgelost" valt de kaart daardoor weg.
  */
 export function IssueCard({
@@ -169,7 +170,12 @@ export function IssueCard({
             </Link>
           </Button>
         ) : (
-          <Button onClick={() => void run("task")} disabled={busy !== null} className="font-semibold">
+          <Button
+            onClick={() => void run("task")}
+            disabled={busy !== null}
+            className="font-semibold"
+            title="Zet dit probleem als kans in de kolom Kans van de werkvoorraad"
+          >
             {busy === "task" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ListPlus aria-hidden="true" />}
             Maak taak
           </Button>

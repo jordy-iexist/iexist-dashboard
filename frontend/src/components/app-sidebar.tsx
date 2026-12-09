@@ -58,6 +58,7 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -120,6 +121,8 @@ const BLOG_UPLOAD_URL = "/dashboard/blogs/upload";
 const CONTENT_BRIEFS_INACTIVE_URL = "#content-briefs";
 // Past op geen enkel pad: het menu-item "Maandrapport" is dan niet actief.
 const MONTHLY_REPORT_INACTIVE_URL = "#maandrapport";
+// Past op geen enkel pad: de kop "Zoekwoorden" is dan niet actief vanwege het overzicht.
+const KEYWORD_OVERVIEW_INACTIVE_URL = "#zoekwoorden";
 // Past op geen enkel pad: het menu-item "Concurrenten" (Zoekwoorden) is dan niet actief.
 const KEYWORD_COMPETITORS_INACTIVE_URL = "#zoekwoorden-concurrenten";
 // Past op geen enkel pad: het menu-item "Themakaart" (Zoekwoorden) is dan niet actief.
@@ -178,6 +181,13 @@ type NavGroupConfig = {
   title: string;
   icon: LucideIcon;
   items: NavGroupItem[];
+  /**
+   * Optioneel: de kop is zelf een pagina. Dan is de kop een link (die ook de groep openklapt)
+   * en wordt het pijltje een eigen knop om in en uit te klappen zonder te navigeren.
+   */
+  href?: string;
+  /** Adres waarop de kop actief is (prefix), naast de adressen van de items. */
+  url?: string;
 };
 
 // Het item met het langste passende adres is actief, zodat een subpagina
@@ -211,7 +221,9 @@ function NavGroup({
     ? group.items.flatMap((item) => item.children ?? [item])
     : group.items;
   const activeUrl = activeItemUrl(items, pathname);
-  const onGroup = activeUrl !== null;
+  const onGroup =
+    activeUrl !== null ||
+    (group.url !== undefined && pathname.startsWith(group.url));
 
   const [groupOpen, setGroupOpen] = React.useState(onGroup);
   const [wasOnGroup, setWasOnGroup] = React.useState(onGroup);
@@ -229,6 +241,13 @@ function NavGroup({
     setGroupOpen(true);
   };
 
+  // Kop met een eigen pagina: de link navigeert altijd en klapt de groep open; ingeklapt tot
+  // iconen gaat ook de sidebar open, zodat de items zichtbaar worden.
+  const openFromLink = () => {
+    if (state === "collapsed" && !isMobile) setOpen(true);
+    setGroupOpen(true);
+  };
+
   return (
     <Collapsible
       asChild
@@ -237,17 +256,47 @@ function NavGroup({
       className="group/collapsible"
     >
       <SidebarMenuItem>
-        <CollapsibleTrigger asChild onClick={openFromIcon}>
-          <SidebarMenuButton
-            isActive={onGroup}
-            tooltip={group.title}
-            className={itemClass}
-          >
-            <group.icon />
-            <span>{group.title}</span>
-            <ChevronDown className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-180" />
-          </SidebarMenuButton>
-        </CollapsibleTrigger>
+        {group.href ? (
+          <>
+            <SidebarMenuButton
+              asChild
+              isActive={onGroup}
+              tooltip={group.title}
+              className={cn(itemClass, "pr-8")}
+            >
+              <Link href={group.href} onClick={openFromLink}>
+                <group.icon />
+                <span>{group.title}</span>
+              </Link>
+            </SidebarMenuButton>
+            {/* Ingeklapt tot iconen verbergt SidebarMenuAction zich; dan opent de link alles. */}
+            <CollapsibleTrigger asChild>
+              <SidebarMenuAction
+                aria-label={
+                  groupOpen
+                    ? `${group.title} inklappen`
+                    : `${group.title} uitklappen`
+                }
+                title={groupOpen ? "Inklappen" : "Uitklappen"}
+                className="rounded-md text-white/70 hover:bg-white/10 hover:text-white peer-hover/menu-button:text-white"
+              >
+                <ChevronDown className="transition-transform duration-200 group-data-[state=open]/collapsible:rotate-180" />
+              </SidebarMenuAction>
+            </CollapsibleTrigger>
+          </>
+        ) : (
+          <CollapsibleTrigger asChild onClick={openFromIcon}>
+            <SidebarMenuButton
+              isActive={onGroup}
+              tooltip={group.title}
+              className={itemClass}
+            >
+              <group.icon />
+              <span>{group.title}</span>
+              <ChevronDown className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-180" />
+            </SidebarMenuButton>
+          </CollapsibleTrigger>
+        )}
         <CollapsibleContent>
           <SidebarMenuSub className={subMenuClass}>
             {items.map((item) =>
@@ -475,6 +524,9 @@ export function AppSidebar({
   const onContentBriefs = pathSection === "contentBriefs";
   // Het maandrapport staat onder de klantpagina, maar hoort in het menu bij Rapportage.
   const onMonthlyReport = pathSection === "maandrapport";
+  // Het overzicht van Zoekwoorden (de stappen) staat onder de klantpagina; de kop van de groep
+  // "Zoekwoorden" linkt ernaartoe en is daar actief.
+  const onKeywordOverview = pathSection === "zoekwoorden";
   // Zoekwoorden › Concurrenten staat onder de klantpagina, maar heeft een eigen groep in het menu.
   const onKeywordCompetitors = pathSection === "zoekwoordConcurrenten";
   // Zoekwoorden › Themakaart: idem, met een eigen item in die groep.
@@ -503,6 +555,7 @@ export function AppSidebar({
           !onAiVisibility &&
           !onContentBriefs &&
           !onMonthlyReport &&
+          !onKeywordOverview &&
           !onKeywordCompetitors &&
           !onKeywordThemeMap &&
           !onKeywordContentGap &&
@@ -523,7 +576,19 @@ export function AppSidebar({
     {
       title: "Zoekwoorden",
       icon: TextSearch,
+      // De kop opent het overzicht met de stappen; zonder klant de klantenlijst (zoals de items).
+      href: hrefFor("zoekwoorden", CUSTOMERS_URL),
+      // Het adres bevat de klant, dus op het overzicht zelf telt het huidige pad als het adres.
+      url: onKeywordOverview ? pathname : KEYWORD_OVERVIEW_INACTIVE_URL,
+      // Zelfde volgorde als de kaarten op het overzicht; Monitoring heeft een eigen menu-item.
       items: [
+        {
+          title: "Zoekwoordonderzoek",
+          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
+          url: onKeywordResearch ? pathname : KEYWORD_RESEARCH_INACTIVE_URL,
+          href: hrefFor("zoekwoordOnderzoek", CUSTOMERS_URL),
+          icon: Telescope,
+        },
         {
           title: "Concurrenten",
           // Het adres bevat de klant, dus op het scherm zelf telt het huidige pad als het adres.
@@ -532,18 +597,18 @@ export function AppSidebar({
           icon: Users,
         },
         {
-          title: "Themakaart",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordThemeMap ? pathname : KEYWORD_THEME_MAP_INACTIVE_URL,
-          href: hrefFor("zoekwoordThemakaart", CUSTOMERS_URL),
-          icon: MapIcon,
-        },
-        {
           title: "Content gap",
           // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
           url: onKeywordContentGap ? pathname : KEYWORD_CONTENT_GAP_INACTIVE_URL,
           href: hrefFor("zoekwoordContentGap", CUSTOMERS_URL),
           icon: Puzzle,
+        },
+        {
+          title: "Themakaart",
+          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
+          url: onKeywordThemeMap ? pathname : KEYWORD_THEME_MAP_INACTIVE_URL,
+          href: hrefFor("zoekwoordThemakaart", CUSTOMERS_URL),
+          icon: MapIcon,
         },
         {
           title: "Zoekwoordkansen",
@@ -558,13 +623,6 @@ export function AppSidebar({
           url: onKeywordDetail ? pathname : KEYWORD_DETAIL_INACTIVE_URL,
           href: hrefFor("zoekwoordDetail", CUSTOMERS_URL),
           icon: FileSearch,
-        },
-        {
-          title: "Zoekwoordonderzoek",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordResearch ? pathname : KEYWORD_RESEARCH_INACTIVE_URL,
-          href: hrefFor("zoekwoordOnderzoek", CUSTOMERS_URL),
-          icon: Telescope,
         },
       ],
     },

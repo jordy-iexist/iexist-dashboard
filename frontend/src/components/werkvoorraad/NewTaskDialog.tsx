@@ -1,6 +1,7 @@
 "use client"
 
-// Dialoog "Nieuwe taak": een eigen taak op de werkvoorraad (titel en klant verplicht).
+// Dialoog "Nieuwe taak": een eigen taak op de werkvoorraad (titel en klant verplicht). De kolom
+// staat standaard op de kolom waaronder op "+ toevoegen" is geklikt ("+ Taak" bovenaan: Te doen).
 
 import { useState } from "react"
 
@@ -17,7 +18,10 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
+  isWorkStatus,
   KINDS,
+  STATUS_LABELS,
+  STATUS_ORDER,
   type WorkBoardCustomer,
   type WorkBoardUser,
   type WorkCardCreate,
@@ -51,6 +55,7 @@ export function NewTaskDialog({
   const [customerId, setCustomerId] = useState(defaults.customerId ?? "")
   const [kind, setKind] = useState<WorkKind>(DEFAULT_KIND)
   const [assigneeId, setAssigneeId] = useState(defaults.assigneeId ?? "")
+  const [status, setStatus] = useState<WorkStatus>(defaults.status)
   const [note, setNote] = useState("")
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -59,6 +64,8 @@ export function NewTaskDialog({
   const [prevOpen, setPrevOpen] = useState(open)
   if (open !== prevOpen) {
     setPrevOpen(open)
+    // De kolom volgt altijd de knop waarmee de dialoog geopend is.
+    if (open) setStatus(defaults.status)
     if (open && !title && !note) {
       setCustomerId(defaults.customerId ?? "")
       setAssigneeId(defaults.assigneeId ?? "")
@@ -81,7 +88,7 @@ export function NewTaskDialog({
       title: title.trim(),
       customer_id: customerId,
       kind,
-      status: defaults.status,
+      status,
       assignee_id: assigneeValue || null,
       note: note.trim() || null,
     })
@@ -144,6 +151,26 @@ export function NewTaskDialog({
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label htmlFor="new-task-status" className={labelClass}>
+                Kolom
+              </label>
+              <select
+                id="new-task-status"
+                className={selectClass}
+                value={status}
+                onChange={(event) => {
+                  const value = event.target.value
+                  if (isWorkStatus(value)) setStatus(value)
+                }}
+              >
+                {STATUS_ORDER.map((option) => (
+                  <option key={option} value={option}>
+                    {STATUS_LABELS[option]}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="space-y-1.5">
               <label htmlFor="new-task-kind" className={labelClass}>
                 Soort

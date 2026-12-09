@@ -33,6 +33,7 @@ from app.features.work_queue.router import router
 from app.features.work_queue.services import board as board_module
 from app.features.work_queue.services.actions import GROUP_ALREADY_OPEN, NOTHING_OPEN, RESOLVED_BY_SOURCE
 from app.features.work_queue.services.sources_site_changes import REOPEN_MESSAGE
+from app.features.work_queue.services.types import ACTIVE_STATUSES
 
 USER = "user-1"
 OTHER_USER = "user-2"
@@ -149,10 +150,11 @@ class _Base(unittest.TestCase):
         card_id = str(uuid.uuid4())
         self.add(WorkItem(
             id=card_id, customer_website_id=customer or self.customer, source=source, group_key=group_key,
-            active_key=group_key if status in ("todo", "doing", "review") else None, status=status,
-            kind=fields.pop("kind", "content"), title=fields.pop("title", "Kaart"), severity="middel",
-            item_count=len(items or []), items=items or [], position=position, resolved_by_source=resolved,
-            done_at=done_at, created_at=NOW, updated_at=NOW, **fields,
+            active_key=group_key if status in ACTIVE_STATUSES else None, status=status,
+            kind=fields.pop("kind", "content"), title=fields.pop("title", "Kaart"),
+            severity=fields.pop("severity", "middel"), item_count=len(items or []), items=items or [],
+            position=position, resolved_by_source=resolved, done_at=done_at,
+            created_at=fields.pop("created_at", NOW), updated_at=NOW, **fields,
         ))
         return card_id
 
@@ -207,24 +209,27 @@ class BoardTests(_Base):
         board = self.board()
 
         self.assertEqual([(c["status"], c["label"]) for c in board["columns"]],
-                         [("todo", "Te doen"), ("doing", "Bezig"), ("review", "Review"), ("done", "Klaar deze week")])
-        todo = self.column(board, "todo")
-        self.assertEqual(todo["count"], 3)
-        self.assertEqual(board["totals"], {"todo": 3, "doing": 0, "review": 0, "done": 0, "unassigned": 3})
+                         [("kans", "Kans"), ("voorstel", "In voorstel"), ("todo", "Te doen"), ("doing", "Bezig"),
+                          ("review", "Review"), ("done", "Klaar deze week")])
+        # Automatische kaarten komen binnen als kans.
+        kans = self.column(board, "kans")
+        self.assertEqual(kans["count"], 3)
+        self.assertEqual(board["totals"], {"kans": 3, "voorstel": 0, "todo": 0, "doing": 0, "review": 0, "done": 0,
+                                           "unassigned": 3})
         scan_card = self.card_by_source(board, "scan")
         self.assertEqual((scan_card["title"], scan_card["item_count"], scan_card["unit"], scan_card["severity"]),
                          ("Title te lang", 2, "bevindingen", "hoog"))
         self.assertEqual((scan_card["customer_name"], scan_card["kind"]), ("Klant A", "content"))
         self.assertEqual(self.card_by_source(board, "analysis")["unit"], "punt")
         self.assertEqual(self.card_by_source(board, "site_changes")["unit"], "voorstel")
-        # Hoogste ernst bovenaan.
-        self.assertEqual(todo["cards"][0]["id"], scan_card["id"])
-        positions = [card["position"] for card in todo["cards"]]
-        self.assertEqual(positions, sorted(positions))
+        # Standaardmoeite per bron en de score: scan on-page klein (hoog × klein = 9), Aanpassingen
+        # klein (middel × klein = 6), analyse zonder moeite bij de punten middel (middel × middel = 4).
+        scored = [(card["source"], card["effort"], card["score"]) for card in kans["cards"]]
+        self.assertEqual(scored, [("scan", "klein", 9), ("site_changes", "klein", 6), ("analysis", "middel", 4)])
         self.assertIn("week_start", board)
 
         # Nogmaals ophalen maakt geen nieuwe kaarten.
-        self.assertEqual(self.column(self.board(), "todo")["count"], 3)
+        self.assertEqual(self.column(self.board(), "kans")["count"], 3)
 
     def test_unit_singular_and_plural(self):
         scan = self.add_scan(1)
@@ -246,7 +251,8 @@ class BoardTests(_Base):
         self.create(title="B klaar", customer_id=self.other, assignee_id=USER, status="done")
 
         board = self.board()
-        self.assertEqual(board["totals"], {"todo": 2, "doing": 1, "review": 0, "done": 1, "unassigned": 1})
+        self.assertEqual(board["totals"], {"kans": 0, "voorstel": 0, "todo": 2, "doing": 1, "review": 0, "done": 1,
+                                           "unassigned": 1})
         # Klanten op naam, met open kaarten.
         self.assertEqual(board["customers"], [
             {"id": self.other, "name": "Bakkerij B", "open_count": 1},
@@ -260,7 +266,8 @@ class BoardTests(_Base):
         filtered = self.board(customer_id=self.customer)
         self.assertEqual(sorted(self.ids(filtered, "todo")), sorted([a1, a2]))
         self.assertEqual(self.ids(filtered, "doing"), [])
-        self.assertEqual(filtered["totals"], {"todo": 2, "doing": 0, "review": 0, "done": 0, "unassigned": 1})
+        self.assertEqual(filtered["totals"], {"kans": 0, "voorstel": 0, "todo": 2, "doing": 0, "review": 0, "done": 0,
+                                              "unassigned": 1})
         self.assertEqual(len(filtered["customers"]), 2)
         self.assertEqual(len(filtered["users"]), 2)
 
@@ -271,7 +278,8 @@ class BoardTests(_Base):
 
         nobody = self.board(assignee_id="none")
         self.assertEqual(self.ids(nobody, "todo"), [a2])
-        self.assertEqual(nobody["totals"], {"todo": 1, "doing": 0, "review": 0, "done": 0, "unassigned": 1})
+        self.assertEqual(nobody["totals"], {"kans": 0, "voorstel": 0, "todo": 1, "doing": 0, "review": 0, "done": 0,
+                                            "unassigned": 1})
 
         both = self.board(customer_id=self.other, assignee_id=OTHER_USER)
         self.assertEqual(self.ids(both, "doing"), [b1])
@@ -402,6 +410,43 @@ class ManualTaskTests(_Base):
             self.assertEqual(db.query(WorkItem).count(), 1)
 
 
+    def test_create_defaults_and_chosen_status_severity_effort(self):
+        card = self.create(title="Standaard").json()
+        self.assertEqual((card["status"], card["severity"], card["effort"], card["score"]), ("todo", "middel", "middel", 4))
+
+        response = self.create(title="Kans", status="kans", severity="hoog", effort="klein")
+        self.assertEqual(response.status_code, 201, response.text)
+        card = response.json()
+        self.assertEqual((card["status"], card["severity"], card["effort"], card["score"]), ("kans", "hoog", "klein", 9))
+        self.assertEqual(self.ids(self.board(), "kans"), [card["id"]])
+
+        voorstel = self.create(title="Voorstel", status="voorstel", effort="groot").json()
+        self.assertEqual((voorstel["status"], voorstel["severity"], voorstel["score"]), ("voorstel", "middel", 2))
+
+        for body in ({"title": "x", "severity": "kritiek"}, {"title": "x", "effort": "enorm"}):
+            with self.subTest(body=body):
+                response = self.create(**body)
+                self.assertEqual(response.status_code, 422)
+                self.assertIsInstance(response.json()["detail"], str)
+
+    def test_own_task_severity_and_effort_can_change(self):
+        card = self.create(title="Eigen", status="kans").json()["id"]
+        updated = self.patch(card, severity="hoog", effort="klein").json()
+        self.assertEqual((updated["severity"], updated["effort"], updated["score"]), ("hoog", "klein", 9))
+        # null = ongemoeid.
+        updated = self.patch(card, severity=None, effort=None).json()
+        self.assertEqual((updated["severity"], updated["effort"]), ("hoog", "klein"))
+        for body in ({"severity": "kritiek"}, {"effort": "enorm"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.patch(card, **body).status_code, 422)
+
+    def test_done_back_to_kans(self):
+        card = self.create(title="Eigen", status="done").json()["id"]
+        back = self.patch(card, status="kans").json()
+        self.assertEqual((back["status"], back["done_at"], back["done_by_name"]), ("kans", None, None))
+        self.assertEqual(self.ids(self.board(), "kans"), [card])
+
+
 # --- verplaatsen ---------------------------------------------------------------------------
 
 
@@ -442,6 +487,62 @@ class MoveTests(_Base):
         self.assertEqual(response.status_code, 422)
         self.assertIsInstance(response.json()["detail"], str)
         self.assertEqual(self.card_row(self.c1).status, "todo")
+
+
+# --- kansen ------------------------------------------------------------------------------
+
+
+class OpportunityTests(_Base):
+    def test_kans_column_by_score_then_oldest(self):
+        low = self.add_card(status="kans", severity="laag", effort="groot", position=1.0)        # 1
+        top = self.add_card(status="kans", severity="hoog", effort="klein", position=5000.0)     # 9
+        old = self.add_card(status="kans", severity="middel", effort="middel", position=4000.0,  # 4
+                            created_at=NOW - timedelta(days=2))
+        newer = self.add_card(status="kans", severity="middel", effort="middel", position=100.0,  # 4
+                              created_at=NOW - timedelta(days=1))
+        empty = self.add_card(status="kans", severity="middel", position=50.0)  # geen moeite = middel: 4
+        # In voorstel telt de positie, niet de score.
+        v1 = self.add_card(status="voorstel", severity="laag", effort="groot", position=1000.0)
+        v2 = self.add_card(status="voorstel", severity="hoog", effort="klein", position=2000.0)
+
+        board = self.board()
+
+        kans = self.column(board, "kans")["cards"]
+        self.assertEqual([card["id"] for card in kans], [top, old, newer, empty, low])
+        self.assertEqual([card["score"] for card in kans], [9, 4, 4, 4, 1])
+        self.assertEqual(kans[3]["effort"], "middel")
+        self.assertEqual(self.ids(board, "voorstel"), [v1, v2])
+        self.assertEqual((board["totals"]["kans"], board["totals"]["voorstel"], board["totals"]["unassigned"]),
+                         (5, 2, 7))
+
+    def test_effort_change_reorders_kans(self):
+        first = self.create(title="Eerst", status="kans", effort="klein").json()["id"]   # middel × klein = 6
+        second = self.create(title="Daarna", status="kans").json()["id"]                 # middel × middel = 4
+        self.assertEqual(self.ids(self.board(), "kans"), [first, second])
+
+        response = self.patch(first, effort="groot")
+        self.assertEqual((response.status_code, response.json()["score"]), (200, 2))
+        self.assertEqual(self.ids(self.board(), "kans"), [second, first])
+
+    def test_neighbours_ignored_in_kans(self):
+        high = self.create(title="Hoog", status="kans", severity="hoog").json()["id"]
+        low = self.create(title="Laag", status="kans", severity="laag").json()["id"]
+        doing = self.create(title="Bezig", status="doing").json()["id"]
+        todo = self.create(title="Te doen").json()["id"]
+
+        # Binnen Kans: bovenaan slepen verandert niets aan de volgorde.
+        response = self.patch(low, before_id=high)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.ids(self.board(), "kans"), [high, low])
+
+        # Naar Kans met een buur uit een andere kolom (of een onbekende): geen 422, buren tellen niet.
+        response = self.patch(todo, status="kans", after_id=doing, before_id="bestaat-niet")
+        self.assertEqual((response.status_code, response.json()["status"]), (200, "kans"))
+        self.assertEqual(self.ids(self.board(), "kans"), [high, todo, low])
+
+        # Naar een andere kolom tellen de buren wel.
+        response = self.patch(high, status="review", after_id=doing)
+        self.assertEqual(response.status_code, 422)
 
 
 # --- bronnen terugschrijven ---------------------------------------------------------------
@@ -486,7 +587,7 @@ class ScanFlowTests(_Base):
         self.patch(self.card, status="done")
         monitor = self.add_scan(6, days=1)
         self.add_issue(monitor, "title_too_long", "https://klant.nl/c", days=1)
-        new_card = self.ids(self.board(), "todo")
+        new_card = self.ids(self.board(), "kans")
         self.assertEqual(len(new_card), 1)
         self.assertNotEqual(new_card[0], self.card)
 
@@ -518,6 +619,43 @@ class ScanFlowTests(_Base):
                 self.assertEqual(response.status_code, 422)
                 self.assertIsInstance(response.json()["detail"], str)
         self.assertEqual(self.card_row(self.card).title, "Title te lang")
+
+
+    def test_kans_to_voorstel_to_todo(self):
+        self.assertEqual(self.card_row(self.card).status, "kans")
+        response = self.patch(self.card, status="voorstel")
+        self.assertEqual((response.status_code, response.json()["status"]), (200, "voorstel"))
+        self.assertEqual(self.ids(self.board(), "voorstel"), [self.card])
+
+        response = self.patch(self.card, status="todo")
+        self.assertEqual((response.status_code, response.json()["status"]), (200, "todo"))
+        row = self.card_row(self.card)
+        self.assertEqual((row.status, row.active_key, row.done_at), ("todo", "title_too_long", None))
+        self.assertEqual(self.ids(self.board(), "todo"), [self.card])
+        # Open → open schrijft niets naar de bron.
+        self.assertEqual([self.issue_status(self.a), self.issue_status(self.b)], ["open", "open"])
+        self.assertEqual(self.scan_cards(), 1)
+
+    def test_done_back_to_kans_restores_issues(self):
+        self.patch(self.card, status="done")
+        response = self.patch(self.card, status="kans")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((response.json()["status"], response.json()["item_count"]), ("kans", 2))
+        self.assertEqual([self.issue_status(self.a), self.issue_status(self.b)], ["open", "open"])
+        self.assertEqual(self.ids(self.board(), "kans"), [self.card])
+
+    def test_auto_card_effort_can_change_but_severity_cannot(self):
+        response = self.patch(self.card, effort="groot")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((response.json()["effort"], response.json()["score"]), ("groot", 2))
+
+        response = self.patch(self.card, severity="laag")
+        self.assertEqual(response.status_code, 422)
+        self.assertIsInstance(response.json()["detail"], str)
+        self.assertEqual(self.card_row(self.card).severity, "middel")
+
+        # Een gekozen moeite blijft staan na een nieuwe synchronisatie.
+        self.assertEqual(self.card_by_source(self.board(), "scan")["effort"], "groot")
 
 
 class AnalysisFlowTests(_Base):
@@ -557,8 +695,8 @@ class SiteChangesFlowTests(_Base):
         self.assertEqual(response.status_code, 409)
         self.assertIn("nog 1 voorstel open in Aanpassingen", response.json()["detail"])
         row = self.card_row(self.card)
-        self.assertEqual((row.status, row.done_at), ("todo", None))
-        self.assertEqual(self.ids(self.board(), "todo"), [self.card])
+        self.assertEqual((row.status, row.done_at), ("kans", None))
+        self.assertEqual(self.ids(self.board(), "kans"), [self.card])
 
     def test_reopen_is_409(self):
         with self.Session() as db:
@@ -583,7 +721,7 @@ class AssignAndNoteTests(_Base):
     def test_assign_and_clear(self):
         card = self.patch(self.card, assignee_id=OTHER_USER).json()
         self.assertEqual((card["assignee_id"], card["assignee_name"]), (OTHER_USER, "anna"))
-        self.assertEqual(self.board(assignee_id=OTHER_USER)["totals"]["todo"], 1)
+        self.assertEqual(self.board(assignee_id=OTHER_USER)["totals"]["kans"], 1)
         # Notitie wijzigen laat de toewijzing staan.
         card = self.patch(self.card, note="Eerst de homepage").json()
         self.assertEqual((card["assignee_id"], card["note"], card["has_note"]), (OTHER_USER, "Eerst de homepage", True))

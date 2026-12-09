@@ -66,13 +66,14 @@ function ConfirmBody({
           {mode === "pages" ? (
             <>
               Per pagina komt er een kaart &quot;Optimaliseren&quot; (bij een nieuwe pagina &quot;Nieuwe
-              pagina&quot;, soort Content) bij deze klant. De zoekwoorden, de geschatte waarde, de uren, de € per uur
+              pagina&quot;, soort Content) als kans in de kolom Kans bij deze klant. De zoekwoorden, de geschatte waarde, de uren, de € per uur
               en de extra {labels(businessModel).leads} staan in de notitie. Een pagina met al een open kaart wordt
               overgeslagen.
             </>
           ) : (
             <>
-              Per zoekwoord komt er een kaart &quot;Optimaliseren&quot; (soort Content) bij deze klant. De geschatte
+              Per zoekwoord komt er een kaart &quot;Optimaliseren&quot; (soort Content) als kans in de kolom Kans
+              bij deze klant. De geschatte
               waarde, de uren, de € per uur en de extra {labels(businessModel).leads} staan in de notitie. Een
               zoekwoord met al een open kaart wordt overgeslagen.
             </>

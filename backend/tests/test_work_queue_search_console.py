@@ -61,6 +61,8 @@ class GroupFromTests(unittest.TestCase):
         self.assertIsNotNone(group)
         self.assertEqual((group.customer_id, group.source, group.group_key), ("klant-1", "search_console", "ctr"))
         self.assertEqual((group.title, group.kind, group.severity), ("Title & meta herschrijven", "ctr", "middel"))
+        # Title en meta herschrijven is klein werk.
+        self.assertEqual(group.effort, "klein")
         self.assertEqual([item.key for item in group.items],
                          ["www.klant.nl/diensten|beste seo bureau", "www.klant.nl/over-ons|over ons"])
         first = group.items[0]
@@ -71,6 +73,12 @@ class GroupFromTests(unittest.TestCase):
         self.assertEqual(first.ref, {"query": "  Beste  SEO Bureau ", "missed_clicks": 12, "position": 4.2,
                                      "impressions": 900, "clicks": 8, "advice_code": "improve_snippet"})
         self.assertEqual(group.items[1].ref["advice_code"], "improve_snippet_top")
+
+    def test_effort_one_step_heavier_above_ten_opportunities(self):
+        ten = group_from("klant-1", [_row(PAGE_A, f"zoekterm {index}") for index in range(10)])
+        eleven = group_from("klant-1", [_row(PAGE_A, f"zoekterm {index}") for index in range(11)])
+        self.assertEqual((len(ten.items), ten.effort), (10, "klein"))
+        self.assertEqual((len(eleven.items), eleven.effort), (11, "middel"))
 
     def test_nothing_left_gives_none(self):
         self.assertIsNone(group_from("klant-1", []))
@@ -138,8 +146,9 @@ class SyncCustomerTests(_Base):
         self.assertEqual(result, {"state": "ok", "changed": True, "created": 1, "updated": 0, "resolved": 0,
                                   "items": 1})
         [card] = self.cards()
-        self.assertEqual((card.source, card.group_key, card.status, card.kind, card.severity),
-                         ("search_console", "ctr", "todo", "ctr", "middel"))
+        # Komt binnen als kans, met de standaardmoeite van Search Console.
+        self.assertEqual((card.source, card.group_key, card.status, card.kind, card.severity, card.effort),
+                         ("search_console", "ctr", "kans", "ctr", "middel", "klein"))
         self.assertEqual(card.title, "Title & meta herschrijven")
         self.assertEqual(card.item_count, 1)
         self.assertEqual(card.items[0]["suppress_key"], "www.klant.nl/diensten")
@@ -165,12 +174,12 @@ class SyncCustomerTests(_Base):
         result = self.sync(_insights([_row(PAGE_A, "seo bureau"), _row(PAGE_A, "diensten seo")]),
                            now=NOW + timedelta(days=55))
         self.assertEqual((result["state"], result["changed"], result["created"]), ("ok", False, 0))
-        self.assertEqual(self.cards(status="todo"), [])
+        self.assertEqual(self.cards(status="kans"), [])
 
         # Dag 57: pagina A komt terug.
         result = self.sync(_insights([_row(PAGE_A, "seo bureau")]), now=NOW + timedelta(days=57))
         self.assertEqual(result["created"], 1)
-        [new] = self.cards(status="todo")
+        [new] = self.cards(status="kans")
         self.assertEqual([item["key"] for item in new.items], ["www.klant.nl/diensten|seo bureau"])
 
     def test_other_page_comes_back_directly(self):
@@ -182,7 +191,7 @@ class SyncCustomerTests(_Base):
                            now=NOW + timedelta(days=1))
 
         self.assertEqual(result["created"], 1)
-        [new] = self.cards(status="todo")
+        [new] = self.cards(status="kans")
         self.assertNotEqual(new.id, card.id)
         self.assertEqual([item["key"] for item in new.items], ["www.klant.nl/over-ons|over ons"])
 
@@ -196,12 +205,12 @@ class SyncCustomerTests(_Base):
         result = self.sync(_insights([_row(PAGE_A, "seo bureau"), _row(PAGE_A, "diensten")]),
                            now=NOW + timedelta(days=400))
         self.assertEqual(result["created"], 0)
-        self.assertEqual(self.cards(status="todo"), [])
+        self.assertEqual(self.cards(status="kans"), [])
 
         result = self.sync(_insights([_row(PAGE_A, "seo bureau"), _row(PAGE_B, "over ons")]),
                            now=NOW + timedelta(days=401))
         self.assertEqual(result["created"], 1)
-        [new] = self.cards(status="todo")
+        [new] = self.cards(status="kans")
         self.assertEqual([item["key"] for item in new.items], ["www.klant.nl/over-ons|over ons"])
 
     def test_states_other_than_ok_change_nothing(self):
@@ -218,7 +227,7 @@ class SyncCustomerTests(_Base):
                 self.assertEqual((result["state"], result["changed"]), (state, False))
                 self.assertNotIn("resolved", result)
                 [card] = self.cards()
-                self.assertEqual((card.status, card.item_count), ("todo", 1))
+                self.assertEqual((card.status, card.item_count), ("kans", 1))
                 self.assertIsNone(card.done_at)
 
     def test_week_without_opportunities_resolves_without_rest(self):
@@ -236,7 +245,7 @@ class SyncCustomerTests(_Base):
         # Een week later is de kans terug: direct een nieuwe kaart, geen rust.
         result = self.sync(_insights([_row(PAGE_A, "seo bureau")]), now=NOW + timedelta(days=14))
         self.assertEqual(result["created"], 1)
-        [new] = self.cards(status="todo")
+        [new] = self.cards(status="kans")
         self.assertNotEqual(new.id, card.id)
 
     def test_given_insights_are_not_fetched_again(self):

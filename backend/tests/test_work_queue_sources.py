@@ -32,7 +32,7 @@ from app.features.work_queue.services.sources_analysis import analysis_adapter
 from app.features.work_queue.services.sources_scan import SITE_KEY, scan_adapter
 from app.features.work_queue.services.sources_site_changes import site_changes_adapter
 from app.features.work_queue.services.sync import apply_groups, mark_removed
-from app.features.work_queue.services.types import Adapter, WorkQueueConflict
+from app.features.work_queue.services.types import Adapter, WorkQueueConflict, effort_for_count, score
 
 USER = "user-1"
 NOW = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)
@@ -137,6 +137,28 @@ class AdapterShapeTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertIsInstance(adapter, Adapter)
                 self.assertEqual(adapter.source, source)
+
+
+class EffortAndScoreTests(unittest.TestCase):
+    def test_score_is_impact_times_ease(self):
+        cases = {
+            ("hoog", "klein"): 9, ("hoog", "middel"): 6, ("hoog", "groot"): 3,
+            ("middel", "klein"): 6, ("middel", "middel"): 4, ("middel", "groot"): 2,
+            ("laag", "klein"): 3, ("laag", "middel"): 2, ("laag", "groot"): 1,
+        }
+        for (severity, effort), expected in cases.items():
+            with self.subTest(severity=severity, effort=effort):
+                self.assertEqual(score(severity, effort), expected)
+        # Leeg of onbekend telt als middel.
+        self.assertEqual(score(None, None), 4)
+        self.assertEqual(score("onbekend", ""), 4)
+
+    def test_one_step_heavier_above_ten_items(self):
+        self.assertEqual(effort_for_count("klein", 10), "klein")
+        self.assertEqual(effort_for_count("klein", 11), "middel")
+        self.assertEqual(effort_for_count("middel", 11), "groot")
+        self.assertEqual(effort_for_count("groot", 11), "groot")
+        self.assertEqual(effort_for_count("onbekend", 1), "middel")
 
 
 # --- scan --------------------------------------------------------------------------------
@@ -245,6 +267,42 @@ class ScanCollectTests(_Base):
                 self.assertEqual(groups[issue_type].kind, kind)
         self.assertEqual(groups["onbekend_type"].title, "Eigen titel")
         self.assertEqual(groups["slow_response"].title, "Trage serverrespons")
+
+    def test_effort_per_category(self):
+        scan = self.add_scan(1)
+        cases = {
+            "meta_missing": ("on-page", "klein"),
+            "slow_response": ("performance", "groot"),
+            "thin_content": ("content", "middel"),
+            "ai_llms_txt": ("ai", "middel"),
+            "lang_missing": ("techniek", "middel"),
+            "onbekend_type": ("iets", "middel"),
+        }
+        for issue_type, (category, _effort) in cases.items():
+            self.add_issue(scan, issue_type, "https://klant.nl/a", category=category)
+        groups = {g.group_key: g for g in self.collect(scan_adapter)}
+        for issue_type, (_category, effort) in cases.items():
+            with self.subTest(issue_type=issue_type):
+                self.assertEqual(groups[issue_type].effort, effort)
+
+    def test_effort_one_step_heavier_above_ten_findings(self):
+        scan = self.add_scan(1)
+        for index in range(10):
+            self.add_issue(scan, "meta_missing", f"https://klant.nl/p{index}", category="on-page")
+            self.add_issue(scan, "lang_missing", f"https://klant.nl/p{index}")
+            self.add_issue(scan, "slow_response", f"https://klant.nl/p{index}", category="performance")
+        groups = {g.group_key: g for g in self.collect(scan_adapter)}
+        self.assertEqual({key: (len(g.items), g.effort) for key, g in groups.items()},
+                         {"meta_missing": (10, "klein"), "lang_missing": (10, "middel"),
+                          "slow_response": (10, "groot")})
+
+        self.add_issue(scan, "meta_missing", "https://klant.nl/p10", category="on-page")
+        self.add_issue(scan, "lang_missing", "https://klant.nl/p10")
+        self.add_issue(scan, "slow_response", "https://klant.nl/p10", category="performance")
+        groups = {g.group_key: g for g in self.collect(scan_adapter)}
+        self.assertEqual({key: (len(g.items), g.effort) for key, g in groups.items()},
+                         {"meta_missing": (11, "middel"), "lang_missing": (11, "groot"),
+                          "slow_response": (11, "groot")})
 
     def test_checklist_push_hides_site_wide_issue(self):
         geo = self.add_scan(2)
@@ -376,11 +434,11 @@ class AnalysisTests(_Base):
             status=status, ai_state=ai_state, created_at=_at(days), updated_at=_at(days)))
         return keyword_id
 
-    def add_action(self, analysis_id, keyword_id, title, *, impact="middel", done=False, order=0):
+    def add_action(self, analysis_id, keyword_id, title, *, impact="middel", done=False, order=0, effort=None):
         action_id = str(uuid.uuid4())
         self.add(CompetitorAnalysisAction(
             id=action_id, keyword_id=keyword_id, analysis_id=analysis_id, sort_order=order, title=title,
-            impact=impact, done=done, created_at=NOW, updated_at=NOW))
+            impact=impact, effort=effort, done=done, created_at=NOW, updated_at=NOW))
         return action_id
 
     def action(self, action_id):
@@ -457,6 +515,36 @@ class AnalysisTests(_Base):
             self.assertEqual((row.done, row.done_by, row.done_at), (False, None, None))
         self.assertEqual(len(self.collect(analysis_adapter)[0].items), 3)
 
+    def test_effort_is_heaviest_of_open_actions(self):
+        cases = (
+            ("alleen laag", ["laag", "laag"], "klein"),
+            ("laag en leeg", ["laag", None], "middel"),
+            ("laag en hoog", ["laag", "hoog"], "groot"),
+            ("onbekend", ["enorm"], "middel"),
+        )
+        for keyword, efforts, _expected in cases:
+            analysis = self.add_analysis()
+            kw = self.add_keyword(analysis, keyword)
+            for order, effort in enumerate(efforts):
+                self.add_action(analysis, kw, f"Punt {order}", order=order, effort=effort)
+            # Een afgevinkt zwaar punt telt niet mee.
+            self.add_action(analysis, kw, "Al gedaan", order=9, effort="hoog", done=True)
+        groups = {g.group_key: g for g in self.collect(analysis_adapter)}
+        for keyword, _efforts, expected in cases:
+            with self.subTest(keyword=keyword):
+                self.assertEqual(groups[keyword].effort, expected)
+
+    def test_effort_one_step_heavier_above_ten_actions(self):
+        analysis = self.add_analysis()
+        kw = self.add_keyword(analysis, "seo bureau")
+        for order in range(10):
+            self.add_action(analysis, kw, f"Punt {order}", order=order, effort="laag")
+        [group] = self.collect(analysis_adapter)
+        self.assertEqual((len(group.items), group.effort), (10, "klein"))
+        self.add_action(analysis, kw, "Punt 10", order=10, effort="laag")
+        [group] = self.collect(analysis_adapter)
+        self.assertEqual((len(group.items), group.effort), (11, "middel"))
+
     def test_dismiss_writes_nothing(self):
         analysis = self.add_analysis()
         kw = self.add_keyword(analysis, "seo bureau")
@@ -530,6 +618,8 @@ class SiteChangesTests(_Base):
         self.assertEqual(sorted(groups), sorted([(self.customer, url_key(PAGE_A)), (self.customer, url_key(PAGE_B))]))
         group = groups[(self.customer, url_key(PAGE_A))]
         self.assertEqual((group.source, group.kind, group.severity), ("site_changes", "content", "middel"))
+        # Een klaarstaand tekstvoorstel doorvoeren is klein werk.
+        self.assertEqual(group.effort, "klein")
         self.assertEqual(group.title, "Teksten aanpassen /diensten/seo/")
         self.assertEqual(len(group.items), 2)
         self.assertIn("Meta title herschrijven", [item.title for item in group.items])
@@ -605,8 +695,9 @@ class SyncIntegrationTests(_Base):
         result = self.sync(scan_adapter)
         self.assertEqual(result.created, 2)
         card = self.card(self.card_id(group_key="h1_missing"))
-        self.assertEqual((card.status, card.source, card.kind, card.severity, card.item_count),
-                         ("todo", "scan", "content", "hoog", 1))
+        # Automatische kaarten komen binnen als kans, met de standaardmoeite van de bron.
+        self.assertEqual((card.status, card.source, card.kind, card.severity, card.item_count, card.effort),
+                         ("kans", "scan", "content", "hoog", 1, "klein"))
         self.assertEqual(card.items[0]["ref"]["issue_ids"], [a])
 
         with self.Session() as db:  # opgelost in de bron (bijv. in de Actiepunten-tab)

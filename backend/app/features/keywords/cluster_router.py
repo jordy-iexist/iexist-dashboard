@@ -11,8 +11,9 @@ team-globaal: geen eigenaarscontrole.
   `data`, `resolved` en `tasks` blijven staan; `data` wordt pas vervangen als de nieuwe run slaagt.
 - `POST /customers/{cid}/clusters/issues/{key}/resolve`: markeert een probleem uit de laatste run
   als opgelost (idempotent); 404 als de sleutel er niet in staat.
-- `POST /customers/{cid}/clusters/issues/{key}/task`: maakt een eigen taak op de Werkvoorraad
-  (soort content) en bewaart het kaart-id bij het probleem. Staat de kaart er al, dan niets nieuws.
+- `POST /customers/{cid}/clusters/issues/{key}/task`: maakt een eigen kaart in de kolom Kans van
+  de Werkvoorraad (soort content) en bewaart het kaart-id bij het probleem. Staat de kaart er al,
+  dan niets nieuws.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from app.features.keywords.cluster_schemas import ACTIVE_CLUSTER_STATUSES, Clust
 from app.features.launch_checklist.services.scan_recovery import is_older_than
 from app.features.work_queue.services import actions
 from app.features.work_queue.services.actions import ActionError
-from app.features.work_queue.services.types import KIND_CONTENT, STATUS_REMOVED
+from app.features.work_queue.services.types import KIND_CONTENT, STATUS_KANS, STATUS_REMOVED
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +234,8 @@ def create_issue_task(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    """Maak een eigen taak op de Werkvoorraad voor een probleem; bestaat die kaart al, dan niets nieuws."""
+    """Maak een eigen kaart in de kolom Kans van de Werkvoorraad voor een probleem; bestaat die
+    kaart al (in welke kolom ook), dan niets nieuws."""
     _require_customer(db, customer_id)
     row = _find(db, customer_id, lock=True)
     issue = _issue(row, issue_key)
@@ -244,7 +246,7 @@ def create_issue_task(
     try:
         card = actions.create_task(
             db, user_id=user_id, now=_now(), title=task_title(issue), customer_id=customer_id,
-            kind=KIND_CONTENT, note=task_note(issue),
+            kind=KIND_CONTENT, note=task_note(issue), status=STATUS_KANS,
         )
         row.tasks = {**tasks, issue_key: card.id}  # nieuwe dict: SQLAlchemy ziet een mutatie van JSON niet
         db.commit()

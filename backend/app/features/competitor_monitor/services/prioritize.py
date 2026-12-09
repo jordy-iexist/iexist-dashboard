@@ -1,9 +1,12 @@
 """"Prioriteit verhogen": een wijziging als taak op de werkvoorraad zetten.
 
 - Staat er al een open kaart van de klant met de pagina van de klant in `items[].url`, dan gaat
-  die naar ernst hoog en bovenaan zijn kolom.
-- Anders een nieuwe eigen taak (`actions.create_task`, soort content, titel "Reageren op
-  {domein}: …", notitie = advies + samenvatting + link), daarna ernst hoog en bovenaan.
+  die naar ernst hoog en bovenaan zijn kolom. Staat die kaart nog in Kans of In voorstel, dan
+  eerst naar Te doen (de kolom Kans staat op score: bovenaan zetten doet daar niets). Een kaart
+  in Te doen, Bezig of Review gaat vóór een kans of voorstel.
+- Anders een nieuwe eigen taak in Te doen (`actions.create_task`, soort content, titel
+  "Reageren op {domein}: …", notitie = advies + samenvatting + link), daarna ernst hoog en
+  bovenaan.
 
 In beide gevallen krijgt de wijziging `work_item_id` en status `prioritized`. Commit niet; de
 router commit (of draait terug bij een `ActionError`).
@@ -20,7 +23,14 @@ from app.features.competitor_monitor.schemas import KeywordSerp
 from app.features.customers.rankings import keyword_key
 from app.features.work_queue.services import actions
 from app.features.work_queue.services.cards import position_top
-from app.features.work_queue.services.types import ACTIVE_STATUSES, KIND_CONTENT, SEVERITY_HIGH
+from app.features.work_queue.services.sync import mark_active
+from app.features.work_queue.services.types import (
+    ACTIVE_STATUSES,
+    BACKLOG_STATUSES,
+    KIND_CONTENT,
+    SEVERITY_HIGH,
+    STATUS_TODO,
+)
 from app.services.site_matching import normalize_host
 
 TITLE_TEXT_MAX = 140
@@ -56,7 +66,8 @@ def customer_urls(run: CompetitorMonitorRun | None, change: CompetitorMonitorCha
 
 
 def find_open_card(db: Session, customer_id: str, urls: list[str]) -> WorkItem | None:
-    """Open kaart van de klant met een van deze pagina's in `items[].url` (bovenste eerst)."""
+    """Open kaart van de klant met een van deze pagina's in `items[].url`. Ingepland werk (Te doen,
+    Bezig, Review) gaat vóór een kans of voorstel; daarbinnen de bovenste eerst."""
     keys = {page_key(url) for url in urls} - {""}
     if not keys:
         return None
@@ -66,6 +77,7 @@ def find_open_card(db: Session, customer_id: str, urls: list[str]) -> WorkItem |
         .order_by(WorkItem.position, WorkItem.id)
         .all()
     )
+    cards.sort(key=lambda card: card.status in BACKLOG_STATUSES)  # stabiel: positie blijft binnen de groep
     for card in cards:
         for item in card.items or []:
             if isinstance(item, dict) and page_key(item.get("url")) in keys:
@@ -93,6 +105,8 @@ def task_note(change: CompetitorMonitorChange) -> str:
 
 
 def _raise(card: WorkItem, db: Session, now: datetime) -> None:
+    if card.status in BACKLOG_STATUSES:
+        mark_active(card, STATUS_TODO, now=now)
     card.severity = SEVERITY_HIGH
     card.position = position_top(db, card.status)
     card.updated_at = now

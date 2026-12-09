@@ -163,6 +163,7 @@ def _snapshot_row(competitor: SnapshotCompetitor, overrides: Overrides) -> Compe
         traffic=competitor.traffic,
         shared=competitor.shared,
         overlap_pct=competitor.overlap_pct,
+        keywords=list(competitor.keywords),
         **_apply_choice(overrides.domains.get(competitor.domain), ai_type=competitor.ai_type,
                         ai_is_aggregator=competitor.ai_is_aggregator),
     )
@@ -246,6 +247,9 @@ def to_overview(row: CustomerCompetitorOverview | None, customer: CustomerWebsit
         warnings=list(snapshot.warnings),
         overlap_basis=snapshot.overlap_basis,
         tracked_sample=snapshot.tracked_sample,
+        monitor_run_at=as_utc(snapshot.monitor_run_at),
+        monitor_run_id=snapshot.monitor_run_id,
+        sample_keywords=list(snapshot.sample_keywords),
         sources=snapshot.sources,
         kpis=snapshot.kpis,
         competitors=CompetitorsSection(state=snapshot.competitors_state, message=snapshot.competitors_message,

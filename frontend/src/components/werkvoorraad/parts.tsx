@@ -108,9 +108,15 @@ export function BoardNotice({
   )
 }
 
-const SKELETON_CARDS = [3, 2, 2, 1]
+/**
+ * Breedte van een kolom (bord en skelet): groeit mee van 224 tot 280 px. Zes kolommen passen naast
+ * elkaar op een breed scherm; is er minder ruimte, dan blijven ze 224 px en scrolt het bord zijwaarts.
+ */
+export const COLUMN_WIDTH_CLASS = "shrink-0 grow basis-[224px] max-w-[280px]"
 
-/** Eerste lading van het bord: kop en vier kolommen met grijze kaarten. */
+const SKELETON_CARDS = [3, 2, 3, 2, 2, 1]
+
+/** Eerste lading van het bord: kop en zes kolommen met grijze kaarten. */
 export function BoardSkeleton() {
   return (
     <div aria-busy="true" aria-label="Werkvoorraad laden" className="space-y-6">
@@ -128,7 +134,7 @@ export function BoardSkeleton() {
       </div>
       <div className="flex gap-3 overflow-hidden">
         {STATUS_ORDER.map((status, column) => (
-          <div key={status} className="w-[268px] shrink-0 space-y-2 rounded-xl bg-muted/60 p-2">
+          <div key={status} className={cn("space-y-2 rounded-xl bg-muted/60 p-2", COLUMN_WIDTH_CLASS)}>
             <div className="flex items-center justify-between px-1 py-1">
               <Skeleton className="h-4 w-20" />
               <Skeleton className="h-5 w-7 rounded-full" />

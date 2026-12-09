@@ -171,6 +171,23 @@ class ListTests(_DbBase):
         self.assertEqual(self.listing().runs, [])
 
 
+class LatestDoneRunTests(_DbBase):
+    def test_latest_done_run_skips_failed_active_and_other_customers(self):
+        from app.features.competitor_monitor.services import runs
+
+        with self.Session() as db:
+            self.assertIsNone(runs.latest_done_run(db, CID))
+        self.add_run("oud", days_ago=14)
+        self.add_run("nieuwste-geslaagd", days_ago=7)
+        self.add_run("mislukt", days_ago=3, status="failed")
+        self.add_run("bezig", days_ago=0, status="serps")
+        self.add_run("andere-klant", days_ago=1, customer=OTHER)
+        with self.Session() as db:
+            self.assertEqual(runs.latest_done_run(db, CID).id, "nieuwste-geslaagd")
+            self.assertEqual(runs.last_run(db, CID).id, "bezig")
+            self.assertEqual(runs.latest_done_run(db, OTHER).id, "andere-klant")
+
+
 class DetailTests(_DbBase):
     def setUp(self):
         super().setUp()

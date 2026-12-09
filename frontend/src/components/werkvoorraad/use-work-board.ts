@@ -2,6 +2,7 @@
 
 // Toestand van het bord: ophalen (met afbreken van verouderde verzoeken), optimistisch verplaatsen
 // via een wachtrij, terugspringen bij een fout, en meldingen (incl. "Ongedaan maken" na Klaar).
+// De kolom Kans staat altijd op score: na inlezen en na elke wijziging wordt hij opnieuw gesorteerd.
 
 import { useCallback, useEffect, useReducer, useRef } from "react"
 
@@ -11,6 +12,8 @@ import {
   fetchBoard,
   moveCard,
   neighbourIds,
+  scoreOf,
+  sortOpportunityColumn,
   SOURCE_LABELS,
   updateCard,
   WorkQueueError,
@@ -20,6 +23,8 @@ import {
   type WorkCardDetail,
   type WorkCardPatch,
   type WorkColumn,
+  type WorkEffort,
+  type WorkSeverity,
   type WorkStatus,
 } from "@/lib/work-queue"
 
@@ -29,6 +34,9 @@ const STALE_AFTER_MS = 60_000
 const UNDO_NOTICE_MS = 8_000
 
 type Placement = { status: WorkStatus; index: number }
+
+/** Velden die de score raken; optimistisch bij te werken. */
+type ScoreFields = { severity: WorkSeverity; effort: WorkEffort }
 
 export type BoardNoticeState = {
   id: number
@@ -55,6 +63,7 @@ type Action =
   | { type: "fetch-end" }
   | { type: "move"; cardId: string; toStatus: WorkStatus; toIndex: number; now: Date }
   | { type: "replace"; card: WorkCard; keepPlacement: boolean }
+  | { type: "score"; cardId: string; fields: ScoreFields }
   | { type: "remove"; cardId: string }
   | { type: "notice"; notice: BoardNoticeState | null }
 
@@ -72,6 +81,8 @@ function toCard(detail: WorkCardDetail): WorkCard {
     item_count: detail.item_count,
     unit: detail.unit,
     severity: detail.severity,
+    effort: detail.effort,
+    score: detail.score,
     status: detail.status,
     position: detail.position,
     assignee_id: detail.assignee_id,
@@ -112,9 +123,16 @@ export function visibleToFullIndex(
   return at === -1 ? 0 : at
 }
 
+/** Het bord met de kolom Kans op score gesorteerd. */
+function withSortedOpportunities(board: WorkBoard): WorkBoard {
+  const columns = sortOpportunityColumn(board.columns)
+  return columns === board.columns ? board : { ...board, columns }
+}
+
+/** Past `map` toe en sorteert daarna de kolom Kans opnieuw (score of kolom kan veranderd zijn). */
 function mapBoard(state: State, map: (columns: WorkColumn[]) => WorkColumn[]): State {
   if (!state.board) return state
-  const columns = map(state.board.columns)
+  const columns = sortOpportunityColumn(map(state.board.columns))
   return columns === state.board.columns ? state : { ...state, board: { ...state.board, columns } }
 }
 
@@ -159,6 +177,27 @@ function reducer(state: State, action: Action): State {
             : column
         )
       })
+    case "score":
+      return mapBoard(state, (columns) =>
+        columns.some((column) => column.cards.some((card) => card.id === action.cardId))
+          ? columns.map((column) =>
+              column.cards.some((card) => card.id === action.cardId)
+                ? {
+                    ...column,
+                    cards: column.cards.map((card) =>
+                      card.id === action.cardId
+                        ? {
+                            ...card,
+                            ...action.fields,
+                            score: scoreOf(action.fields.severity, action.fields.effort),
+                          }
+                        : card
+                    ),
+                  }
+                : column
+            )
+          : columns
+      )
     case "remove":
       return mapBoard(state, (columns) =>
         columns.some((column) => column.cards.some((card) => card.id === action.cardId))
@@ -256,7 +295,9 @@ export function useWorkBoard({
       if (pendingRef.current > 0) refreshAfterQueueRef.current = true
       if (!background) dispatch({ type: "fetch-start" })
       try {
-        const board = await fetchBoard({ customerId: customer, assigneeId: assignee }, controller.signal)
+        const board = withSortedOpportunities(
+          await fetchBoard({ customerId: customer, assigneeId: assignee }, controller.signal)
+        )
         if (seq !== requestSeq.current) return
         boardRef.current = board
         dispatch({ type: "fetch-success", board, key })
@@ -349,7 +390,8 @@ export function useWorkBoard({
 
   /**
    * Verplaatst een kaart naar `toStatus` op `toIndex` in de VOLLEDIGE kolomlijst (zonder index:
-   * onderaan, en in Klaar bovenaan). Optimistisch; bij een fout springt de kaart terug.
+   * onderaan, en in Klaar bovenaan). In Kans telt de index niet: de kaart komt op zijn score-plek
+   * en de backend krijgt geen buren. Optimistisch; bij een fout springt de kaart terug.
    */
   const move = useCallback(
     (cardId: string, toStatus: WorkStatus, toIndex?: number, { withUndo = true } = {}): Promise<boolean> => {
@@ -360,6 +402,8 @@ export function useWorkBoard({
       const target = board.columns.find((column) => column.status === toStatus)
       if (!target) return Promise.resolve(false)
       const sameColumn = origin.status === toStatus
+      // Binnen Kans wordt niet geordend.
+      if (sameColumn && toStatus === "kans") return Promise.resolve(true)
       const length = target.cards.length - (sameColumn ? 1 : 0)
       const index = toIndex ?? (toStatus === "done" ? 0 : length)
       if (sameColumn && index === origin.index) return Promise.resolve(true)
@@ -381,8 +425,9 @@ export function useWorkBoard({
         const at = current ? findPlacement(current.columns, cardId) : null
         if (!current || !at || at.status !== toStatus) return false // inmiddels teruggesprongen of weg
         const cards = current.columns.find((column) => column.status === toStatus)!.cards
+        const neighbours = toStatus === "kans" ? {} : neighbourIds(cards, at.index)
         try {
-          const detail = await updateCard(cardId, { status: toStatus, ...neighbourIds(cards, at.index) })
+          const detail = await updateCard(cardId, { status: toStatus, ...neighbours })
           apply({ type: "replace", card: toCard(detail), keepPlacement: true })
           return true
         } catch (error) {
@@ -404,19 +449,39 @@ export function useWorkBoard({
     if (target) void move(target.cardId, target.status, target.index, { withUndo: false })
   }, [state.notice, dismissNotice, move])
 
-  /** Wijzigt een kaart (toewijzen, notitie, titel); geeft de volledige kaart of null bij een fout. */
+  /**
+   * Wijzigt een kaart (toewijzen, notitie, titel, moeite, impact); geeft de volledige kaart of null
+   * bij een fout. Moeite en impact worden meteen op het bord gezet (met de score en, in Kans, de
+   * nieuwe plek) en springen terug bij een fout.
+   */
   const patch = useCallback(
-    (cardId: string, body: WorkCardPatch): Promise<WorkCardDetail | null> =>
-      enqueue(async () => {
+    (cardId: string, body: WorkCardPatch): Promise<WorkCardDetail | null> => {
+      let previous: ScoreFields | null = null
+      if (body.effort !== undefined || body.severity !== undefined) {
+        const board = boardRef.current
+        const at = board ? findPlacement(board.columns, cardId) : null
+        if (board && at) {
+          const card = board.columns.find((column) => column.status === at.status)!.cards[at.index]
+          previous = { severity: card.severity, effort: card.effort }
+          apply({
+            type: "score",
+            cardId,
+            fields: { severity: body.severity ?? card.severity, effort: body.effort ?? card.effort },
+          })
+        }
+      }
+      return enqueue(async () => {
         try {
           const detail = await updateCard(cardId, body)
           apply({ type: "replace", card: toCard(detail), keepPlacement: false })
           return detail
         } catch (error) {
+          if (previous) apply({ type: "score", cardId, fields: previous })
           showNotice({ tone: "error", message: errorMessage(error) })
           return null
         }
-      }),
+      })
+    },
     [apply, enqueue, showNotice]
   )
 

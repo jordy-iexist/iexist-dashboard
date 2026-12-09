@@ -8,11 +8,15 @@ Fouten:
 - `ActionError` → de status in de fout (404 of 422), met een platte Nederlandse zin.
 
 Statusovergangen van een automatische kaart:
-- open → open: alleen de kolom en positie;
+- open → open (ook kans en voorstel): alleen de kolom en positie;
 - open → Klaar: eerst de bron (`Adapter.complete`, kan weigeren), dan `mark_done`;
 - Klaar → open (terugzetten): geweigerd als de bron de kaart zelf afrondde of als er al een open
   kaart voor de groep staat; dan de bron terug (`Adapter.reopen`), en bij scan en analyse de groep
   opnieuw uit de bron halen: heeft de bron niets meer open, dan 409.
+
+De kolom Kans staat op score (zie `board.py`): bij een kaart naar of binnen Kans tellen de buren
+(`after_id`, `before_id`) niet. De moeite mag op elke kaart wijzigen; de ernst (impact) alleen op
+een eigen taak, want bij een automatische kaart komt die uit de bron.
 """
 from __future__ import annotations
 
@@ -35,12 +39,16 @@ from app.features.work_queue.services.sync import mark_active, mark_done, mark_r
 from app.features.work_queue.services.types import (
     ACTIVE_STATUSES,
     BOARD_STATUSES,
+    EFFORT_MEDIUM,
+    EFFORTS,
     KINDS,
+    SEVERITIES,
     SEVERITY_MEDIUM,
     SOURCE_ANALYSIS,
     SOURCE_MANUAL,
     SOURCE_SCAN,
     STATUS_DONE,
+    STATUS_KANS,
     STATUS_REMOVED,
     STATUS_TODO,
     WorkQueueConflict,
@@ -93,6 +101,18 @@ def _check_kind(value: Any) -> str:
     return value
 
 
+def _check_severity(value: Any) -> str:
+    if value not in SEVERITIES:
+        raise ActionError(422, "Kies een geldige impact.")
+    return value
+
+
+def _check_effort(value: Any) -> str:
+    if value not in EFFORTS:
+        raise ActionError(422, "Kies een geldige moeite.")
+    return value
+
+
 def _check_status(value: Any) -> str:
     if value not in BOARD_STATUSES:
         raise ActionError(422, "Kies een geldige kolom.")
@@ -127,9 +147,12 @@ def create_task(
     status: Any = None,
     assignee_id: Any = None,
     note: Any = None,
+    severity: Any = None,
+    effort: Any = None,
 ) -> WorkItem:
-    """Eigen taak (`source = manual`), ernst middel. Status Klaar mag (bovenaan, afgerond door
-    de gebruiker); anders op ernst in de kolom."""
+    """Eigen taak (`source = manual`). Ernst en moeite zijn standaard middel; status standaard
+    Te doen, elke kolom van het bord mag. Status Klaar mag (bovenaan, afgerond door de
+    gebruiker); anders op ernst in de kolom."""
     clean_title = _clean_title(title)
     if not customer_id or not str(customer_id).strip():
         raise ActionError(422, "Kies een klant.")
@@ -137,6 +160,8 @@ def create_task(
         raise ActionError(404, NOT_FOUND_CUSTOMER)
     clean_kind = _check_kind(kind)
     clean_status = _check_status(status or STATUS_TODO)
+    clean_severity = _check_severity(severity or SEVERITY_MEDIUM)
+    clean_effort = _check_effort(effort or EFFORT_MEDIUM)
     assignee = _check_assignee(db, assignee_id)
 
     card = WorkItem(
@@ -148,7 +173,8 @@ def create_task(
         status=STATUS_TODO,
         kind=clean_kind,
         title=clean_title,
-        severity=SEVERITY_MEDIUM,
+        severity=clean_severity,
+        effort=clean_effort,
         item_count=0,
         items=[],
         fingerprint=None,
@@ -163,7 +189,7 @@ def create_task(
         card.position = position_top(db, STATUS_DONE)
         mark_done(card, user_id, now)
     else:
-        card.position = position_for_new(db, clean_status, SEVERITY_MEDIUM)
+        card.position = position_for_new(db, clean_status, clean_severity)
         mark_active(card, clean_status, now=now)
     db.add(card)
     db.flush()
@@ -185,6 +211,8 @@ class CardChanges:
     note: Any = None
     title: Any = None
     kind: Any = None
+    severity: Any = None
+    effort: Any = None
 
 
 def _complete(db: Session, card: WorkItem, user_id: str, now: datetime) -> None:
@@ -248,13 +276,22 @@ def update_card(db: Session, card: WorkItem, changes: CardChanges, *, user_id: s
         if not manual:
             raise ActionError(422, "De soort van een automatische kaart kan niet worden gewijzigd.")
         new_kind = _check_kind(changes.kind)
+    new_severity = new_effort = None
+    if "severity" in fields and changes.severity is not None:
+        if not manual:
+            raise ActionError(422, "De impact van een automatische kaart kan niet worden gewijzigd.")
+        new_severity = _check_severity(changes.severity)
+    if "effort" in fields and changes.effort is not None:
+        new_effort = _check_effort(changes.effort)
     assignee = _check_assignee(db, changes.assignee_id) if "assignee_id" in fields else None
 
     target = card.status
     if "status" in fields and changes.status is not None:
         target = _check_status(changes.status)
-    after_id = changes.after_id or None
-    before_id = changes.before_id or None
+    # De kolom Kans staat op score: de buren tellen daar niet.
+    ranked = target == STATUS_KANS
+    after_id = None if ranked else changes.after_id or None
+    before_id = None if ranked else changes.before_id or None
     status_changes = target != card.status
 
     # 2. Nieuwe positie (controleert ook de buren; een buur uit een andere kolom → 422).
@@ -276,6 +313,10 @@ def update_card(db: Session, card: WorkItem, changes: CardChanges, *, user_id: s
         card.title = new_title
     if new_kind is not None:
         card.kind = new_kind
+    if new_severity is not None:
+        card.severity = new_severity
+    if new_effort is not None:
+        card.effort = new_effort
     if "assignee_id" in fields:
         card.assignee_id = assignee
     if "note" in fields:

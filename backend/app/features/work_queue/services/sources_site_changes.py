@@ -22,12 +22,14 @@ from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.site_changes.services.changes import APPROVED, KIND_SUGGESTION, OPEN, Entry
 from app.features.site_changes.services.sources import PageInfo, path_of, suggestion_entries
 from app.features.work_queue.services.types import (
+    EFFORT_SMALL,
     KIND_CONTENT,
     SEVERITY_MEDIUM,
     SOURCE_SITE_CHANGES,
     Group,
     Item,
     WorkQueueConflict,
+    effort_for_count,
 )
 
 OPEN_STATUSES = frozenset({OPEN, APPROVED})
@@ -107,6 +109,8 @@ def _groups_for(db: Session, customer_id: str) -> list[Group]:
             kind=KIND_CONTENT,
             severity=SEVERITY_MEDIUM,
             items=items,
+            # Een klaarstaand tekstvoorstel doorvoeren is klein werk.
+            effort=effort_for_count(EFFORT_SMALL, len(items)),
         ))
     return groups
 

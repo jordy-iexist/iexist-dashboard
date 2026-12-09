@@ -4,21 +4,24 @@ import { Droppable } from "@hello-pangea/dnd"
 import { Plus } from "lucide-react"
 import { memo } from "react"
 
+import { COLUMN_WIDTH_CLASS } from "@/components/werkvoorraad/parts"
 import { WorkCard } from "@/components/werkvoorraad/WorkCard"
-import { type WorkCard as WorkCardData, type WorkStatus } from "@/lib/work-queue"
+import { isOpportunityStatus, type WorkCard as WorkCardData, type WorkStatus } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
 export const PAGE_SIZE = 50
 
 /**
  * Eén kolom: kop met teller, een los scrollende kaartlijst (eerst `limit` kaarten) en onderaan
- * "+ Taak toevoegen". `cards` is de lijst na de browserfilters; de teller toont die lengte.
+ * "+ Taak toevoegen" (in Kans en In voorstel "+ Kans toevoegen"). `cards` is de lijst na de
+ * browserfilters; de teller toont die lengte. `dropDisabled`: de kolom is tijdelijk geen doel.
  */
 export const BoardColumn = memo(function BoardColumn({
   status,
   label,
   cards,
   limit,
+  dropDisabled = false,
   onShowMore,
   onOpen,
   onAddTask,
@@ -27,6 +30,7 @@ export const BoardColumn = memo(function BoardColumn({
   label: string
   cards: WorkCardData[]
   limit: number
+  dropDisabled?: boolean
   onShowMore: (status: WorkStatus) => void
   onOpen: (cardId: string) => void
   onAddTask: (status: WorkStatus) => void
@@ -34,11 +38,13 @@ export const BoardColumn = memo(function BoardColumn({
   const visible = cards.length > limit ? cards.slice(0, limit) : cards
   const hidden = cards.length - visible.length
   const headingId = `werkvoorraad-kolom-${status}`
+  const opportunity = isOpportunityStatus(status)
+  const [one, many] = opportunity ? ["kans", "kansen"] : ["taak", "taken"]
 
   return (
     <section
       aria-labelledby={headingId}
-      className="flex max-h-full w-[268px] shrink-0 flex-col rounded-xl bg-muted/60 dark:bg-muted/40"
+      className={cn("flex max-h-full flex-col rounded-xl bg-muted/60 dark:bg-muted/40", COLUMN_WIDTH_CLASS)}
     >
       <header className="flex items-center justify-between gap-2 px-3 pt-3 pb-2">
         <h2 id={headingId} className="truncate text-sm font-semibold">
@@ -46,13 +52,13 @@ export const BoardColumn = memo(function BoardColumn({
         </h2>
         <span
           className="inline-flex min-w-6 items-center justify-center rounded-full bg-card px-1.5 py-0.5 text-xs font-medium text-muted-foreground tabular-nums"
-          aria-label={`${cards.length} ${cards.length === 1 ? "taak" : "taken"}`}
+          aria-label={`${cards.length} ${cards.length === 1 ? one : many}`}
         >
           {cards.length}
         </span>
       </header>
 
-      <Droppable droppableId={status}>
+      <Droppable droppableId={status} isDropDisabled={dropDisabled}>
         {(provided, snapshot) => (
           <div
             ref={provided.innerRef}
@@ -91,7 +97,7 @@ export const BoardColumn = memo(function BoardColumn({
           className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground outline-none hover:bg-card hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <Plus className="size-4" aria-hidden />
-          Taak toevoegen
+          {opportunity ? "Kans toevoegen" : "Taak toevoegen"}
         </button>
       </div>
     </section>

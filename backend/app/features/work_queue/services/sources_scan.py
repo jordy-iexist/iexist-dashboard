@@ -39,6 +39,9 @@ from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.site_changes.services.sources import absolute_url, path_of
 from app.features.work_queue.services.cards import fingerprint_of
 from app.features.work_queue.services.types import (
+    EFFORT_LARGE,
+    EFFORT_MEDIUM,
+    EFFORT_SMALL,
     KIND_CONTENT,
     KIND_TECHNIEK,
     SEVERITIES,
@@ -46,6 +49,7 @@ from app.features.work_queue.services.types import (
     SOURCE_SCAN,
     Group,
     Item,
+    effort_for_count,
     severity_rank,
 )
 
@@ -57,6 +61,8 @@ SITE_KEY = "*"
 SITE_TITLE = "Hele site"
 # Categorie van het actiepunt → soort op het bord; onbekend = techniek.
 CONTENT_CATEGORIES = frozenset({"on-page", "content"})
+# Categorie van het actiepunt → standaardmoeite; anders middel.
+EFFORT_BY_CATEGORY: dict[str, str] = {"on-page": EFFORT_SMALL, "performance": EFFORT_LARGE}
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -105,6 +111,12 @@ def _severity(value: str | None) -> str | None:
 def kind_for(category: str | None) -> str:
     """Soort op het bord voor een categorie van een actiepunt."""
     return KIND_CONTENT if (category or "") in CONTENT_CATEGORIES else KIND_TECHNIEK
+
+
+def effort_for(category: str | None, count: int) -> str:
+    """Standaardmoeite voor een categorie van een actiepunt (on-page klein, performance groot,
+    anders middel), één stap zwaarder bij meer dan 10 bevindingen."""
+    return effort_for_count(EFFORT_BY_CATEGORY.get(category or "", EFFORT_MEDIUM), count)
 
 
 def checklist_state_key(issue_type: str, phase: int, period: str) -> tuple[str, str] | None:
@@ -254,14 +266,16 @@ def _open_groups(
         newest_row = max((finding.newest for finding in members),
                          key=lambda pair: (_ts(pair[0].created_at), _ts(pair[1].created_at)))[0]
         info = ISSUE_TYPES.get(type_key, {})
+        category = info.get("category") or newest_row.category
         groups.append(Group(
             customer_id=customer_id,
             source=SOURCE_SCAN,
             group_key=type_key,
             title=info.get("label") or newest_row.title or type_key,
-            kind=kind_for(info.get("category") or newest_row.category),
+            kind=kind_for(category),
             severity=_highest([item.severity for item in items]),
             items=items,
+            effort=effort_for(category, len(items)),
         ))
     return groups, findings
 

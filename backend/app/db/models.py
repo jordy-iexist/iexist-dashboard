@@ -2376,12 +2376,15 @@ class WorkItem(Base):
 
     `source`: scan | analysis | search_console | site_changes | manual. `group_key` is de vaste
     sleutel van de groep binnen (klant, bron); leeg bij een eigen taak. `active_key` is gelijk
-    aan `group_key` zolang de kaart in todo/doing/review staat en anders NULL, zodat er per
-    groep hooguit één open kaart is en afgeronde of verwijderde kaarten blijven bestaan.
-    `status`: todo | doing | review | done | removed. `kind`: ctr | techniek | content | links |
-    update | rapport. `severity`: hoog | middel | laag. `items` is een momentopname: lijst van
-    `{key, title, url, severity, ref, suppress_key}` (zie `features/work_queue/services/types.py`).
-    `resolved_by_source`: vanzelf afgerond omdat de bron niets open meer heeft.
+    aan `group_key` zolang de kaart open is (kans/voorstel/todo/doing/review) en anders NULL,
+    zodat er per groep hooguit één open kaart is en afgeronde of verwijderde kaarten blijven
+    bestaan. `status`: kans | voorstel | todo | doing | review | done | removed; automatische
+    kaarten komen binnen als kans. `kind`: ctr | techniek | content | links | update | rapport.
+    `severity`: hoog | middel | laag. `effort`: klein | middel | groot; NULL = nog niet bepaald
+    (de sync vult hem met de standaard van de bron, het bord toont dan middel). `items` is een
+    momentopname: lijst van `{key, title, url, severity, ref, suppress_key}` (zie
+    `features/work_queue/services/types.py`). `resolved_by_source`: vanzelf afgerond omdat de
+    bron niets open meer heeft.
     """
 
     __tablename__ = "work_items"
@@ -2408,6 +2411,8 @@ class WorkItem(Base):
     severity: Mapped[str] = mapped_column(
         Text, nullable=False, default="middel", server_default=text("'middel'")
     )
+    # Een gekozen moeite wordt door de sync nooit overschreven.
+    effort: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     item_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

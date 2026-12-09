@@ -165,6 +165,43 @@ class GetTest(_Base):
         self.assertEqual(body.sources.ahrefs.state, "ok")
         self.delay.assert_not_called()
 
+    def test_monitor_basis_fields(self):
+        run_at = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+        data = snapshot(competitor("a.nl", 66.7, origin="monitor"), competitor("hand.nl", 0.0, origin="manual"))
+        data.update(overlap_basis="monitor", tracked_sample=3, monitor_run_at=run_at.isoformat(),
+                    monitor_run_id="run-1",
+                    sample_keywords=[{"keyword": "dakdekker utrecht", "customer_position": 3},
+                                     {"keyword": "daklekkage", "customer_position": None}])
+        data["competitors"][0]["keywords"] = [{"keyword": "Dakgoot", "position": 2},
+                                              {"keyword": "dakdekker utrecht", "position": 4}]
+        self.add_row(data=data, overrides=overrides(manual=["hand.nl"]))
+        response = self.client.get(self.url())
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual((body["overlap_basis"], body["tracked_sample"], body["monitor_run_id"]),
+                         ("monitor", 3, "run-1"))
+        self.assertEqual(datetime.fromisoformat(body["monitor_run_at"].replace("Z", "+00:00")), run_at)
+        self.assertEqual(body["sample_keywords"], [{"keyword": "dakdekker utrecht", "customer_position": 3},
+                                                   {"keyword": "daklekkage", "customer_position": None}])
+        rows = {r["domain"]: r for r in body["competitors"]["rows"]}
+        self.assertEqual(rows["a.nl"]["origin"], "monitor")
+        self.assertEqual(rows["a.nl"]["keywords"], [{"keyword": "Dakgoot", "position": 2},
+                                                    {"keyword": "dakdekker utrecht", "position": 4}])
+        self.assertEqual(rows["hand.nl"]["keywords"], [])
+
+    def test_ahrefs_basis_and_old_snapshot_have_empty_new_fields(self):
+        self.add_row(data=snapshot(competitor("a.nl")))
+        body = self.client.get(self.url()).json()
+        self.assertEqual((body["overlap_basis"], body["monitor_run_at"], body["monitor_run_id"],
+                          body["sample_keywords"]), ("ahrefs", None, None, []))
+        self.assertEqual(body["competitors"]["rows"][0]["keywords"], [])
+        # Zonder momentopname ook aanwezig (lege waarden).
+        with self.Session() as db:
+            db.query(Row).delete()
+            db.commit()
+        body = self.client.get(self.url()).json()
+        self.assertEqual((body["monitor_run_id"], body["sample_keywords"]), (None, []))
+
     def test_recovers_stale_run(self):
         self.add_row("collecting", updated_at=_now() - timedelta(minutes=16), data=snapshot(competitor("a.nl")))
         body = self.get()

@@ -24,7 +24,7 @@ from app.features.work_queue.services.cards import (
     week_start_utc,
 )
 from app.features.work_queue.services.sync import apply_groups, mark_active, mark_done, mark_removed
-from app.features.work_queue.services.types import Group, Item
+from app.features.work_queue.services.types import ACTIVE_STATUSES, Group, Item
 
 USER = "user-1"
 NOW = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)
@@ -36,9 +36,10 @@ def _item(key, *, suppress_key=None, severity="middel"):
 
 
 def _group(customer_id, key, item_keys=("a", "b"), *, source="scan", severity="middel", kind="techniek",
-           title=None, items=None):
+           title=None, items=None, effort="middel"):
     return Group(customer_id=customer_id, source=source, group_key=key, title=title or f"Groep {key}",
-                 kind=kind, severity=severity, items=items if items is not None else [_item(k) for k in item_keys])
+                 kind=kind, severity=severity, items=items if items is not None else [_item(k) for k in item_keys],
+                 effort=effort)
 
 
 class _Base(unittest.TestCase):
@@ -61,13 +62,13 @@ class _Base(unittest.TestCase):
         return customer_id
 
     def add_card(self, *, status="todo", position=1000.0, severity="middel", source="scan", group_key=None,
-                 customer_id=None, items=None, done_at=None, resolved_by_source=False):
+                 customer_id=None, items=None, done_at=None, resolved_by_source=False, effort=None):
         card_id = str(uuid.uuid4())
         with self.Session() as db:
             db.add(WorkItem(
                 id=card_id, customer_website_id=customer_id or self.customer, source=source,
-                group_key=group_key, active_key=group_key if status in ("todo", "doing", "review") else None,
-                status=status, kind="techniek", title="Kaart", severity=severity,
+                group_key=group_key, active_key=group_key if status in ACTIVE_STATUSES else None,
+                status=status, kind="techniek", title="Kaart", severity=severity, effort=effort,
                 item_count=len(items or []), items=items, position=position, resolved_by_source=resolved_by_source,
                 done_at=done_at, created_at=NOW, updated_at=NOW,
             ))
@@ -94,11 +95,13 @@ class _Base(unittest.TestCase):
 
 class SyncTests(_Base):
     def test_creates_card_for_new_group(self):
-        result = self.sync([_group(self.customer, "missing_alt", ("a", "b", "c"), severity="hoog")])
+        result = self.sync([_group(self.customer, "missing_alt", ("a", "b", "c"), severity="hoog", effort="klein")])
 
         self.assertEqual((result.created, result.updated, result.resolved), (1, 0, 0))
         [card] = self.cards()
-        self.assertEqual(card.status, "todo")
+        # Een automatische kaart komt binnen als kans, met de moeite uit de groep.
+        self.assertEqual(card.status, "kans")
+        self.assertEqual(card.effort, "klein")
         self.assertEqual(card.group_key, "missing_alt")
         self.assertEqual(card.active_key, "missing_alt")
         self.assertEqual(card.item_count, 3)
@@ -170,8 +173,8 @@ class SyncTests(_Base):
 
         self.assertEqual(result.created, 1)
         rows = self.cards(group_key="g")
-        self.assertEqual(sorted(row.status for row in rows), ["done", "todo"])
-        open_card = next(row for row in rows if row.status == "todo")
+        self.assertEqual(sorted(row.status for row in rows), ["done", "kans"])
+        open_card = next(row for row in rows if row.status == "kans")
         self.assertEqual(open_card.active_key, "g")
         self.assertEqual(open_card.item_count, 1)
 
@@ -183,9 +186,9 @@ class SyncTests(_Base):
 
         self.assertEqual(result.resolved, 1)
         mine = {row.source: row.status for row in self.cards(customer_website_id=self.customer)}
-        self.assertEqual(mine, {"scan": "done", "search_console": "todo"})
+        self.assertEqual(mine, {"scan": "done", "search_console": "kans"})
         [theirs] = self.cards(customer_website_id=self.other)
-        self.assertEqual(theirs.status, "todo")
+        self.assertEqual(theirs.status, "kans")
 
     def test_groups_outside_scope_are_ignored(self):
         result = self.sync(
@@ -208,7 +211,7 @@ class SyncTests(_Base):
         # Een nieuw item komt wel terug, zonder de verwijderde.
         result = self.sync([_group(self.customer, "g", ("a", "b", "c"))])
         self.assertEqual(result.created, 1)
-        [new] = self.cards(status="todo")
+        [new] = self.cards(status="kans")
         self.assertEqual([item["key"] for item in new.items], ["c"])
         self.assertEqual(new.item_count, 1)
         # Andere groep met dezelfde itemsleutel wordt niet onderdrukt.
@@ -226,7 +229,7 @@ class SyncTests(_Base):
         result = self.sync([_group(self.customer, "seo bureau", ("y", "z"), source="analysis", kind="content")],
                            sources=("analysis",))
         self.assertEqual(result.created, 0)
-        self.assertEqual(self.cards(status="todo"), [])
+        self.assertEqual(self.cards(status="kans"), [])
 
     def _sc_group(self, *keys):
         items = [_item(f"{page}|{query}", suppress_key=page) for page, query in keys]
@@ -240,18 +243,18 @@ class SyncTests(_Base):
 
         # Dag 55: pagina /a rust, /b niet.
         self.sync([group], sources=("search_console",))
-        [card] = self.cards(status="todo")
+        [card] = self.cards(status="kans")
         self.assertEqual([item["key"] for item in card.items], ["/b|q"])
 
         # Alleen /a open op dag 55: geen kaart (de open kaart gaat vanzelf naar Klaar).
         self.sync([self._sc_group(("/a", "nieuw"))], sources=("search_console",))
-        self.assertEqual(self.cards(status="todo"), [])
+        self.assertEqual(self.cards(status="kans"), [])
 
         # Dag 57: /a telt weer mee.
         result = self.sync([self._sc_group(("/a", "nieuw"))], sources=("search_console",),
                            now=NOW + timedelta(days=2))
         self.assertEqual(result.created, 1)
-        [card] = self.cards(status="todo")
+        [card] = self.cards(status="kans")
         self.assertEqual([item["key"] for item in card.items], ["/a|nieuw"])
 
     def test_resolved_by_source_gives_no_rest(self):
@@ -268,7 +271,55 @@ class SyncTests(_Base):
             _group(self.customer, "c", severity="middel"),
             _group(self.customer, "d", severity="hoog"),
         ])
-        self.assertEqual([row.group_key for row in self.cards(status="todo")], ["b", "d", "c", "a"])
+        # De positie telt in Kans niet mee (die kolom staat op score), maar blijft op ernst gevuld.
+        self.assertEqual([row.group_key for row in self.cards(status="kans")], ["b", "d", "c", "a"])
+
+    def test_empty_effort_is_filled_and_chosen_effort_stays(self):
+        # Kaart van vóór de moeite (bijv. van vóór de migratie): de sync vult hem in.
+        empty = self.add_card(status="todo", group_key="g", items=[_item("a").as_dict(), _item("b").as_dict()])
+        chosen = self.add_card(status="kans", group_key="h", effort="groot", position=2000.0)
+
+        self.sync([_group(self.customer, "g", effort="klein"), _group(self.customer, "h", effort="klein")])
+
+        by_id = {row.id: row for row in self.cards()}
+        self.assertEqual((by_id[empty].status, by_id[empty].effort), ("todo", "klein"))
+        self.assertEqual((by_id[chosen].status, by_id[chosen].effort), ("kans", "groot"))
+
+        # Ook als de groep verandert, blijft de moeite op de kaart staan.
+        self.sync([_group(self.customer, "g", ("a", "b", "c"), effort="groot"),
+                   _group(self.customer, "h", ("x",), effort="middel")], now=NOW + timedelta(hours=1))
+        by_id = {row.id: row for row in self.cards()}
+        self.assertEqual((by_id[empty].effort, by_id[empty].item_count), ("klein", 3))
+        self.assertEqual((by_id[chosen].effort, by_id[chosen].item_count), ("groot", 1))
+
+    def test_kans_and_voorstel_without_group_are_resolved_by_source(self):
+        self.sync([_group(self.customer, "g"), _group(self.customer, "h")])
+        [card_g] = self.cards(group_key="g")
+        [card_h] = self.cards(group_key="h")
+        self.assertEqual((card_g.status, card_h.status), ("kans", "kans"))
+        with self.Session() as db:
+            mark_active(db.get(WorkItem, card_h.id), "voorstel", now=NOW)
+            db.commit()
+
+        later = NOW + timedelta(days=1)
+        result = self.sync([], now=later)
+
+        self.assertEqual(result.resolved, 2)
+        for row in self.cards():
+            self.assertEqual((row.status, row.active_key, row.done_by), ("done", None, None))
+            self.assertTrue(row.resolved_by_source)
+            self.assertEqual(as_utc(row.done_at), later)
+
+    def test_open_card_in_any_open_column_blocks_a_second_card(self):
+        # Eén open kaart per groep, ook als die een kans of voorstel is.
+        for status in ("kans", "voorstel"):
+            with self.subTest(status=status):
+                key = f"g-{status}"
+                existing = self.add_card(status=status, group_key=key, items=[_item("a").as_dict()])
+                result = self.sync([_group(self.customer, key, ("a", "b"))])
+                self.assertEqual(result.created, 0)
+                [row] = self.cards(group_key=key)
+                self.assertEqual((row.id, row.status, row.item_count), (existing, status, 2))
 
     def test_concurrent_create_keeps_one_card(self):
         # Een collega maakte de kaart net aan; deze sync zag hem niet bij het opzoeken.
@@ -300,6 +351,20 @@ class TransitionTests(_Base):
                 mark_active(card, "done")
             mark_removed(card, NOW)
             self.assertEqual((card.status, card.active_key), ("removed", None))
+            db.commit()
+
+    def test_backlog_statuses_are_open(self):
+        card_id = self.add_card(status="kans", group_key="g")
+        with self.Session() as db:
+            card = db.get(WorkItem, card_id)
+            self.assertEqual(card.active_key, "g")
+            mark_active(card, "voorstel", now=NOW)
+            self.assertEqual((card.status, card.active_key), ("voorstel", "g"))
+            mark_active(card, "todo", now=NOW)
+            self.assertEqual((card.status, card.active_key), ("todo", "g"))
+            mark_done(card, USER, NOW)
+            mark_active(card, "kans", now=NOW)
+            self.assertEqual((card.status, card.active_key, card.done_at, card.done_by), ("kans", "g", None, None))
             db.commit()
 
 

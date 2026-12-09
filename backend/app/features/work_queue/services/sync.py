@@ -1,9 +1,11 @@
 """Synchroniseren van bronnen naar kaarten, en de statusovergangen van een kaart.
 
 `apply_groups` krijgt de open groepen van één of meer bronnen en:
-- maakt een kaart in 'todo' voor een groep zonder open kaart;
+- maakt een kaart in 'kans' voor een groep zonder open kaart, met de moeite uit de groep;
 - werkt een open kaart bij als de groep veranderd is (andere items of ernst); positie, status,
-  toewijzing en notitie blijven staan;
+  toewijzing, notitie en moeite blijven staan;
+- vult bij een open kaart zonder moeite de moeite uit de groep in (een gekozen moeite wordt
+  nooit overschreven);
 - rondt een open kaart zonder groep vanzelf af (`resolved_by_source`), maar alleen voor de
   klanten en bronnen die in deze ronde beoordeeld zijn.
 Verwijderde kaarten en de rust na handmatig afronden onderdrukken items (zie `types.py`).
@@ -30,8 +32,8 @@ from app.features.work_queue.services.types import (
     ACTIVE_STATUSES,
     REST_DAYS,
     STATUS_DONE,
+    STATUS_KANS,
     STATUS_REMOVED,
-    STATUS_TODO,
     SUPPRESS_WHOLE_GROUP,
     Group,
 )
@@ -168,6 +170,8 @@ def _load_suppression(
 
 
 def _apply_group(card: WorkItem, group: Group, fingerprint: str, now: datetime) -> None:
+    """Neemt de groep over op de kaart. Raakt de moeite niet: die zet `_create_card`, of
+    `apply_groups` op een kaart zonder moeite."""
     card.item_count = len(group.items)
     card.severity = group.severity
     card.title = group.title
@@ -188,15 +192,17 @@ def _load_active(db: Session, sources: set[str], customer_ids: set[str] | None) 
 
 
 def _create_card(db: Session, group: Group, fingerprint: str, now: datetime) -> WorkItem | None:
-    """Nieuwe kaart in 'todo'; None als een collega hem net aanmaakte (unieke sleutel)."""
+    """Nieuwe kaart in 'kans'; None als een collega hem net aanmaakte (unieke sleutel).
+    De positie telt in de kolom Kans niet mee (die staat op score), maar blijft gevuld."""
     card = WorkItem(
         id=str(uuid.uuid4()),
         customer_website_id=group.customer_id,
         source=group.source,
         group_key=group.group_key,
         active_key=group.group_key,
-        status=STATUS_TODO,
-        position=position_for_new(db, STATUS_TODO, group.severity),
+        status=STATUS_KANS,
+        position=position_for_new(db, STATUS_KANS, group.severity),
+        effort=group.effort,
         resolved_by_source=False,
         created_by=None,
         created_at=now,
@@ -262,9 +268,13 @@ def apply_groups(
                 continue
             active[group_id] = card
             result.created += 1
-        elif card.fingerprint != fingerprint:
-            _apply_group(card, group, fingerprint, now)
-            result.updated += 1
+        else:
+            if card.fingerprint != fingerprint:
+                _apply_group(card, group, fingerprint, now)
+                result.updated += 1
+            # Alleen een lege moeite invullen; een gekozen moeite blijft staan.
+            if not card.effort:
+                card.effort = group.effort
 
     # 6. Open kaarten zonder groep: vanzelf klaar, bovenaan de Klaar-kolom.
     for group_id in sorted(active):

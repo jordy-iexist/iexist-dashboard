@@ -43,6 +43,8 @@ from app.features.keywords.schemas import (
     Overrides,
     Raw,
     RawMetrics,
+    SampleKeyword,
+    SharedKeyword,
     Snapshot,
     SnapshotCompetitor,
     Sources,
@@ -90,20 +92,24 @@ def sample_size(raw: Raw) -> int:
 
 
 def overlap_basis(raw: Raw) -> OverlapBasis:
-    """"tracked" zodra de aanvulling via gevolgde zoekwoorden minstens één SERP opleverde."""
-    return "tracked" if sample_size(raw) else "ahrefs"
+    """Zodra de steekproef minstens één SERP met resultaten heeft: "monitor" als die uit een
+    controle in Monitoring komt, anders "tracked" (de aanvulling via gevolgde zoekwoorden)."""
+    if not sample_size(raw):
+        return "ahrefs"
+    return "monitor" if raw.serps_source == "monitor" else "tracked"
 
 
 def _serp_stats(raw: Raw, customer: str) -> dict[str, dict]:
-    """Per domein: in hoeveel SERP's het staat, de beste positie per SERP en paginatitels."""
+    """Per domein: in hoeveel SERP's het staat, de beste positie per SERP (`positions` en per
+    zoekwoord in `keywords`) en paginatitels."""
     stats: dict[str, dict] = {}
-    for hits in (raw.serps or {}).values():
+    for keyword, hits in (raw.serps or {}).items():
         best: dict[str, int] = {}
         for hit in hits:
             domain = host_of(hit.domain)
             if _is_own(domain, customer):
                 continue
-            entry = stats.setdefault(domain, {"serps": 0, "positions": [], "titles": []})
+            entry = stats.setdefault(domain, {"serps": 0, "positions": [], "titles": [], "keywords": {}})
             if hit.title and hit.title not in entry["titles"] and len(entry["titles"]) < MAX_TITLES:
                 entry["titles"].append(hit.title)
             if domain not in best or hit.position < best[domain]:
@@ -111,20 +117,48 @@ def _serp_stats(raw: Raw, customer: str) -> dict[str, dict]:
         for domain, position in best.items():
             stats[domain]["serps"] += 1
             stats[domain]["positions"].append(position)
+            stats[domain]["keywords"][keyword] = position
     return stats
+
+
+def _shared_keywords(positions: dict[str, int]) -> list[SharedKeyword]:
+    """Op positie oplopend, dan zoekwoord."""
+    items = sorted(positions.items(), key=lambda pair: (pair[1], keyword_key(pair[0]), pair[0]))
+    return [SharedKeyword(keyword=keyword, position=position) for keyword, position in items]
+
+
+def sample_keywords(raw: Raw) -> list[SampleKeyword]:
+    """De zoekwoorden van de steekproef (met resultaten) in volgorde, met de positie van de
+    klant: bij "monitor" uit de controle, bij "tracked" uit ProRankTracker; leeg bij "ahrefs"."""
+    basis = overlap_basis(raw)
+    if basis == "ahrefs":
+        return []
+    customer = raw.serps_customer or {}
+    ranks = {keyword_key(r.keyword): r.rank for r in _tracked_rows(raw)}
+
+    def position(keyword: str) -> int | None:
+        return customer.get(keyword) if basis == "monitor" else ranks.get(keyword_key(keyword))
+
+    return [
+        SampleKeyword(keyword=keyword, customer_position=position(keyword))
+        for keyword, hits in (raw.serps or {}).items() if hits
+    ]
 
 
 def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> list[Candidate]:
     """Kandidaat-concurrenten met Gedeeld en Overlap volgens `overlap_basis(raw)`.
 
     Volgorde: Ahrefs-rijen (in de volgorde van Ahrefs), handmatige domeinen zonder rij en bij
-    basis "tracked" daarna de via SERP's gevonden domeinen. Nooit het klantdomein of een
-    subdomein ervan.
+    basis "tracked" daarna de via SERP's gevonden domeinen. Bij basis "monitor" tellen de
+    Ahrefs-rijen niet (een controle in Monitoring bepaalt dan de concurrenten): eerst de
+    handmatige domeinen, daarna de domeinen uit de top 10 van de controle. Nooit het
+    klantdomein of een subdomein ervan.
     """
     customer = host_of(customer_domain)
     manual = _domains(manual_domains, customer)
+    basis = overlap_basis(raw)
     rows = {}
-    for row in raw.competitors or []:
+    for row in (raw.competitors or []) if basis != "monitor" else []:
         domain = host_of(row.domain)
         if not _is_own(domain, customer) and domain not in rows:
             rows[domain] = row
@@ -132,12 +166,14 @@ def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> 
     def origin(domain: str) -> str:
         if domain in manual:
             return "manual"
-        return "ahrefs" if domain in rows else "tracked"
+        if domain in rows:
+            return "ahrefs"
+        return "monitor" if basis == "monitor" else "tracked"
 
     def rating(domain: str) -> float | None:
         return rows[domain].domain_rating if domain in rows else None
 
-    if overlap_basis(raw) == "ahrefs":
+    if basis == "ahrefs":
         out = [
             Candidate(
                 domain=domain, origin=origin(domain), domain_rating=row.domain_rating,
@@ -157,14 +193,14 @@ def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> 
 
     out = []
     for domain in domains:
-        entry = stats.get(domain, {"serps": 0, "titles": []})
+        entry = stats.get(domain, {"serps": 0, "titles": [], "keywords": {}})
         shared = entry["serps"]
         if shared == 0 and domain not in manual:
             continue
         out.append(Candidate(
             domain=domain, origin=origin(domain), domain_rating=rating(domain), shared=shared,
             overlap_pct=round(100 * shared / total, 1) if total else 0.0,
-            titles=list(entry["titles"]),
+            titles=list(entry["titles"]), keywords=_shared_keywords(entry["keywords"]),
         ))
     return out
 
@@ -325,6 +361,7 @@ def _snapshot_competitor(
         traffic=metrics.org_traffic if metrics else None,
         shared=item.shared,
         overlap_pct=item.overlap_pct,
+        keywords=list(item.keywords),
     )
 
 
@@ -449,7 +486,10 @@ def build_snapshot(
     basis = overlap_basis(raw)
     return Snapshot(
         overlap_basis=basis,
-        tracked_sample=sample_size(raw) if basis == "tracked" else 0,
+        tracked_sample=sample_size(raw) if basis != "ahrefs" else 0,
+        monitor_run_at=raw.serps_run_at if basis == "monitor" else None,
+        monitor_run_id=raw.serps_run_id if basis == "monitor" else None,
+        sample_keywords=sample_keywords(raw),
         warnings=list(warnings),
         sources=sources,
         kpis=_kpis(raw, customer, top),

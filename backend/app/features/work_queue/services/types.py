@@ -10,6 +10,10 @@ Onderdrukken (zie `sync.py`):
   groepssleutel.
 - Een handmatig afgeronde kaart van een bron in `REST_DAYS` onderdrukt zijn items zo veel dagen
   na `done_at` (rust). Een vanzelf afgeronde kaart (`resolved_by_source`) geeft geen rust.
+
+Statussen: kans → voorstel → todo → doing → review → done; `removed` staat niet op het bord.
+Kans en voorstel zijn nog niet gekozen werk, maar tellen wel als open kaart. Elke kaart heeft
+een moeite (klein, middel, groot) en een score = impact (ernst) × gemak (zie `score`).
 """
 from __future__ import annotations
 
@@ -64,14 +68,22 @@ REST_DAYS: dict[str, int] = {SOURCE_SEARCH_CONSOLE: 56}
 
 # --- statussen ----------------------------------------------------------------------
 
+STATUS_KANS = "kans"
+STATUS_VOORSTEL = "voorstel"
 STATUS_TODO = "todo"
 STATUS_DOING = "doing"
 STATUS_REVIEW = "review"
 STATUS_DONE = "done"
 STATUS_REMOVED = "removed"
 
-# Open kaarten: `active_key` = `group_key`.
-ACTIVE_STATUSES: tuple[str, ...] = (STATUS_TODO, STATUS_DOING, STATUS_REVIEW)
+# Nog niet gekozen werk: een kans, of voorgesteld aan de klant. Automatische kaarten komen
+# binnen als kans.
+BACKLOG_STATUSES: tuple[str, ...] = (STATUS_KANS, STATUS_VOORSTEL)
+# Ingepland werk.
+EXECUTION_STATUSES: tuple[str, ...] = (STATUS_TODO, STATUS_DOING, STATUS_REVIEW)
+# Open kaarten (kansen tellen mee): `active_key` = `group_key`, zodat er per groep hooguit één
+# open kaart is, ook als die nog een kans is.
+ACTIVE_STATUSES: tuple[str, ...] = (*BACKLOG_STATUSES, *EXECUTION_STATUSES)
 # Kolommen op het bord, in volgorde.
 BOARD_STATUSES: tuple[str, ...] = (*ACTIVE_STATUSES, STATUS_DONE)
 STATUSES: tuple[str, ...] = (*BOARD_STATUSES, STATUS_REMOVED)
@@ -101,6 +113,42 @@ SEVERITY_RANK: dict[str, int] = {SEVERITY_HIGH: 3, SEVERITY_MEDIUM: 2, SEVERITY_
 def severity_rank(value: str | None) -> int:
     """Rang van een ernst; een onbekende of lege waarde telt als 'middel' (de standaard)."""
     return SEVERITY_RANK.get(value or "", SEVERITY_RANK[SEVERITY_MEDIUM])
+
+
+# --- moeite en score ----------------------------------------------------------------
+
+EFFORT_SMALL = "klein"
+EFFORT_MEDIUM = "middel"
+EFFORT_LARGE = "groot"
+
+EFFORTS: tuple[str, ...] = (EFFORT_SMALL, EFFORT_MEDIUM, EFFORT_LARGE)
+# Gemak: weinig moeite scoort hoog.
+EFFORT_POINTS: dict[str, int] = {EFFORT_SMALL: 3, EFFORT_MEDIUM: 2, EFFORT_LARGE: 1}
+# Meer items op één kaart dan dit → de standaardmoeite van de bron één stap zwaarder.
+EFFORT_BUMP_ITEMS = 10
+
+
+def effort_points(value: str | None) -> int:
+    """Punten voor een moeite; een onbekende of lege waarde telt als 'middel' (de standaard)."""
+    return EFFORT_POINTS.get(value or "", EFFORT_POINTS[EFFORT_MEDIUM])
+
+
+def score(severity: str | None, effort: str | None) -> int:
+    """Score van een kaart: impact (ernst hoog 3, middel 2, laag 1) × gemak (moeite klein 3,
+    middel 2, groot 1). Mogelijke uitkomsten: 1, 2, 3, 4, 6, 9."""
+    return severity_rank(severity) * effort_points(effort)
+
+
+def effort_for_count(effort: str, count: int) -> str:
+    """Standaardmoeite van een bron, één stap zwaarder bij meer dan `EFFORT_BUMP_ITEMS` items
+    (klein → middel, middel → groot; groot blijft groot). Onbekend telt als 'middel'."""
+    if effort not in EFFORTS:
+        effort = EFFORT_MEDIUM
+    if count <= EFFORT_BUMP_ITEMS:
+        return effort
+    if effort == EFFORT_SMALL:
+        return EFFORT_MEDIUM
+    return EFFORT_LARGE
 
 
 # --- groepen en items ---------------------------------------------------------------
@@ -143,6 +191,8 @@ class Group:
     """Groep punten uit één bron voor één klant; wordt één kaart.
 
     `title` zonder aantal. `severity` bepaalt de bron (bijv. de hoogste ernst van de items).
+    `effort` is de standaardmoeite van de bron; de sync zet hem alleen op een kaart zonder
+    moeite (een gekozen moeite wordt nooit overschreven).
     """
 
     customer_id: str
@@ -152,6 +202,7 @@ class Group:
     kind: str
     severity: str
     items: list[Item] = field(default_factory=list)
+    effort: str = EFFORT_MEDIUM
 
 
 class WorkQueueConflict(Exception):

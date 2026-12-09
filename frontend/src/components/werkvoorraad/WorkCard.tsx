@@ -5,7 +5,7 @@ import { memo } from "react"
 
 import { SeverityBadge } from "@/components/livegang/shared"
 import { AssigneeAvatar, KindBadge } from "@/components/werkvoorraad/parts"
-import { cardMeta, type WorkCard as WorkCardData } from "@/lib/work-queue"
+import { cardMeta, isOpportunityStatus, type WorkCard as WorkCardData } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
 /** Titel met het aantal erachter: "Meta description ontbreekt – 14 pagina's". */
@@ -14,8 +14,20 @@ export function cardTitle(card: Pick<WorkCardData, "title" | "item_count" | "uni
   return card.unit ? `${card.title} – ${card.item_count} ${card.unit}` : `${card.title} – ${card.item_count}`
 }
 
+/** "Score 6 · moeite klein" op een kaart in Kans of In voorstel. */
+export function ScoreLine({ card, className }: { card: Pick<WorkCardData, "score" | "effort">; className?: string }) {
+  return (
+    <p
+      className={cn("truncate text-xs text-muted-foreground", className)}
+      title={`Score ${card.score} van 9 (impact × gemak) · moeite ${card.effort}`}
+    >
+      Score <span className="font-semibold text-foreground tabular-nums">{card.score}</span> · moeite {card.effort}
+    </p>
+  )
+}
+
 /**
- * Eén kaart op het bord, sleepbaar. Klik of Enter opent het paneel; na een sleepactie blokkeert
+ * Eén kaart op het bord, sleepbaar. In Kans en In voorstel staat er een regel met score en moeite bij. Klik of Enter opent het paneel; na een sleepactie blokkeert
  * de sleepbibliotheek de klik zelf. Spatie start slepen met het toetsenbord.
  */
 export const WorkCard = memo(function WorkCard({
@@ -29,6 +41,7 @@ export const WorkCard = memo(function WorkCard({
 }) {
   const title = cardTitle(card)
   const done = card.status === "done"
+  const opportunity = isOpportunityStatus(card.status)
   return (
     <Draggable draggableId={card.id} index={index}>
       {(provided, snapshot) => (
@@ -60,7 +73,8 @@ export const WorkCard = memo(function WorkCard({
           <p className="mt-0.5 truncate text-xs text-muted-foreground" title={card.customer_name}>
             {card.customer_name}
           </p>
-          <div className="mt-2 flex items-center justify-between gap-2">
+          {opportunity && <ScoreLine card={card} className="mt-2" />}
+          <div className={cn("flex items-center justify-between gap-2", opportunity ? "mt-1" : "mt-2")}>
             <span
               className={cn(
                 "min-w-0 truncate text-xs",

@@ -3,10 +3,11 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, Field
 
-WorkStatus = Literal["todo", "doing", "review", "done"]
+WorkStatus = Literal["kans", "voorstel", "todo", "doing", "review", "done"]
 WorkSource = Literal["scan", "analysis", "search_console", "site_changes", "manual"]
 WorkKind = Literal["ctr", "techniek", "content", "links", "update", "rapport"]
 WorkSeverity = Literal["hoog", "middel", "laag"]
+WorkEffort = Literal["klein", "middel", "groot"]
 
 
 class Card(BaseModel):
@@ -21,6 +22,10 @@ class Card(BaseModel):
     # Enkelvoud of meervoud bij `item_count`; null bij een eigen taak.
     unit: str | None = None
     severity: WorkSeverity
+    # Leeg op de kaart = middel.
+    effort: WorkEffort
+    # Impact (ernst) × gemak (moeite): 1, 2, 3, 4, 6 of 9. De kolom Kans staat hierop.
+    score: int
     status: WorkStatus
     position: float
     assignee_id: str | None = None
@@ -87,11 +92,13 @@ class BoardColumn(BaseModel):
 
 
 class BoardTotals(BaseModel):
+    kans: int
+    voorstel: int
     todo: int
     doing: int
     review: int
     done: int
-    # Open kaarten zonder medewerker (binnen de filters).
+    # Open kaarten zonder medewerker (binnen de filters), kansen en voorstellen inbegrepen.
     unassigned: int
 
 
@@ -123,8 +130,8 @@ class UserOption(BaseModel):
 
 
 # --- verzoeken ----------------------------------------------------------------------
-# Bewust ruime types: de router controleert soort, status en titel zelf, zodat een fout een
-# platte Nederlandse zin geeft in plaats van de standaard validatielijst.
+# Bewust ruime types: de router controleert soort, status, ernst, moeite en titel zelf, zodat
+# een fout een platte Nederlandse zin geeft in plaats van de standaard validatielijst.
 
 
 class CardCreate(BaseModel):
@@ -134,11 +141,15 @@ class CardCreate(BaseModel):
     status: Any = None
     assignee_id: Any = None
     note: Any = None
+    severity: Any = None
+    effort: Any = None
 
 
 class CardUpdate(BaseModel):
     """Alleen meegestuurde velden tellen (`model_fields_set`): `assignee_id: null` en
-    `note: null` wissen de waarde, weggelaten velden blijven ongemoeid."""
+    `note: null` wissen de waarde, weggelaten velden blijven ongemoeid. Bij de overige velden
+    is null hetzelfde als weglaten. `severity` mag alleen op een eigen taak, `effort` op elke
+    kaart. Bij `status: "kans"` tellen `after_id` en `before_id` niet (die kolom staat op score)."""
 
     status: Any = None
     after_id: str | None = None
@@ -147,6 +158,8 @@ class CardUpdate(BaseModel):
     note: str | None = None
     title: Any = None
     kind: Any = None
+    severity: Any = None
+    effort: Any = None
 
 
 class OkResponse(BaseModel):

@@ -5,15 +5,21 @@ aanpassingen) voor alle klanten gesynchroniseerd. Search Console hoort daar niet
 roept Google aan en loopt via de wekelijkse taak. Een fout in de synchronisatie breekt het bord
 niet: dan volgen een rollback en een logregel, en toont het bord de opgeslagen kaarten.
 
-Op het bord staan de open kaarten (todo, doing, review) en de kaarten die deze week naar Klaar
-gingen (`done_at` vanaf maandag 00:00 Amsterdam). Verwijderde kaarten staan er nooit op.
+Op het bord staan de open kaarten (kans, voorstel, todo, doing, review) en de kaarten die deze
+week naar Klaar gingen (`done_at` vanaf maandag 00:00 Amsterdam). Verwijderde kaarten staan er
+nooit op. De kolom Kans staat op score (hoogste eerst, dan de oudste kaart); `position` telt daar
+niet. De andere kolommen staan op `position`.
+
+Tellingen: "open" omvat ook kansen en voorstellen, zoals de filters ze tonen. Het aantal open
+kaarten per klant en per medewerker en `unassigned` tellen dus alle open kolommen; wie alleen het
+ingeplande werk wil, trekt de kolommen Kans en In voorstel ervan af.
 """
 from __future__ import annotations
 
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -30,8 +36,10 @@ from app.features.work_queue.services.types import (
     ACTIVE_STATUSES,
     BOARD_STATUSES,
     STATUS_DONE,
+    STATUS_KANS,
     Adapter,
     Group,
+    score,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,13 +86,20 @@ class BoardData:
     """Alles wat de mapper nodig heeft voor het antwoord van `GET /board`."""
 
     week_start: datetime
-    # Per status (todo, doing, review, done) de kaarten, op positie.
+    # Per status (kans, voorstel, todo, doing, review, done) de kaarten; Kans op score, de
+    # rest op positie.
     columns: dict[str, list[WorkItem]]
     unassigned: int
     customers: list[tuple[str, str, int]]  # (id, naam, open kaarten)
     users: list[tuple[str, str, int]]  # (id, e-mail, open kaarten)
     customer_names: dict[str, str] = field(default_factory=dict)
     user_emails: dict[str, str] = field(default_factory=dict)
+
+
+def opportunity_order(card: WorkItem) -> tuple[int, datetime, str]:
+    """Volgorde in de kolom Kans: hoogste score eerst, dan de oudste kaart, dan id."""
+    created = as_utc(card.created_at) if card.created_at is not None else datetime.min.replace(tzinfo=timezone.utc)
+    return -score(card.severity, card.effort), created, card.id
 
 
 def _open_counts(db: Session, column) -> Counter:
@@ -127,6 +142,7 @@ def build_board(
         if card.status == STATUS_DONE and (card.done_at is None or as_utc(card.done_at) < week_start):
             continue
         columns[card.status].append(card)
+    columns[STATUS_KANS].sort(key=opportunity_order)
     unassigned = sum(
         1 for status in ACTIVE_STATUSES for card in columns[status] if not card.assignee_id
     )

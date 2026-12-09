@@ -23,12 +23,17 @@ from app.db.models import CompetitorAnalysis, CompetitorAnalysisAction, Competit
 from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.work_queue.services.cards import fingerprint_of
 from app.features.work_queue.services.types import (
+    EFFORT_LARGE,
+    EFFORT_MEDIUM,
+    EFFORT_SMALL,
+    EFFORTS,
     KIND_CONTENT,
     SEVERITIES,
     SEVERITY_MEDIUM,
     SOURCE_ANALYSIS,
     Group,
     Item,
+    effort_for_count,
     severity_rank,
 )
 
@@ -37,6 +42,10 @@ AI_OK = "ok"
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
+# Moeite van een verbeterpunt (hoog | middel | laag) → moeite op het bord; leeg of onbekend =
+# middel.
+EFFORT_BY_ACTION: dict[str, str] = {"laag": EFFORT_SMALL, "middel": EFFORT_MEDIUM, "hoog": EFFORT_LARGE}
+
 
 def _ts(value: datetime | None) -> datetime:
     return as_utc(value) if value is not None else _EPOCH
@@ -44,6 +53,12 @@ def _ts(value: datetime | None) -> datetime:
 
 def _severity(value: str | None) -> str | None:
     return value if value in SEVERITIES else None
+
+
+def _effort(values: list[str | None], count: int) -> str:
+    """De zwaarste moeite van de open verbeterpunten, één stap zwaarder bij veel punten."""
+    efforts = [EFFORT_BY_ACTION.get(value or "", EFFORT_MEDIUM) for value in values] or [EFFORT_MEDIUM]
+    return effort_for_count(max(efforts, key=EFFORTS.index), count)
 
 
 def group_title(keyword: str) -> str:
@@ -88,7 +103,8 @@ def _open_groups(db: Session, customer_ids: set[str] | None, keyword_key: str | 
     for action in (
         db.query(
             CompetitorAnalysisAction.id, CompetitorAnalysisAction.keyword_id, CompetitorAnalysisAction.analysis_id,
-            CompetitorAnalysisAction.title, CompetitorAnalysisAction.impact, CompetitorAnalysisAction.sort_order,
+            CompetitorAnalysisAction.title, CompetitorAnalysisAction.impact, CompetitorAnalysisAction.effort,
+            CompetitorAnalysisAction.sort_order,
         )
         .filter(
             CompetitorAnalysisAction.keyword_id.in_(sorted(row.id for row in newest.values())),
@@ -122,6 +138,7 @@ def _open_groups(db: Session, customer_ids: set[str] | None, keyword_key: str | 
             kind=KIND_CONTENT,
             severity=max(known, key=severity_rank) if known else SEVERITY_MEDIUM,
             items=items,
+            effort=_effort([action.effort for action in actions], len(items)),
         ))
     return groups
 

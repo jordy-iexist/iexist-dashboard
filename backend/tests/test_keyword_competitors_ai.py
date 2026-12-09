@@ -175,6 +175,20 @@ class SummarizeTest(unittest.TestCase):
             self.assertIn(text, prompt)
         self.assertNotIn("werkspot.nl", prompt)  # alleen de vijf
 
+    def test_basis_line_per_basis(self):
+        snapshot = make_snapshot()
+        expected = {
+            "monitor": "op basis van de top 10 in Google op 12 zoekwoorden uit de concurrentmonitoring",
+            "tracked": "op basis van 12 gevolgde zoekwoorden (top 10 in Google)",
+            "ahrefs": "op basis van de gedeelde zoekwoorden volgens Ahrefs",
+        }
+        for basis, text in expected.items():
+            with self.subTest(basis=basis):
+                prompt = ai.build_summary_prompt(
+                    snapshot.model_copy(update={"overlap_basis": basis, "tracked_sample": 12}), customer_name="Klant BV"
+                )
+                self.assertIn(f'<concurrenten overlap="{text}">', prompt)
+
     def test_not_exactly_three_points(self):
         for points in (["Een.", "Twee."], ["1", "2", "3", "4"], ["Een.", " ", "Twee."]):
             with self.subTest(points=points):

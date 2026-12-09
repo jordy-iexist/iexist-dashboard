@@ -14,6 +14,7 @@ import { WorkItemSheet } from "@/components/werkvoorraad/WorkItemSheet"
 import { writeUrlParams } from "@/lib/url-state"
 import {
   BOARD_PARAMS,
+  isOpportunityStatus,
   parseBoardFilters,
   type BoardFilters,
   type WorkColumn,
@@ -80,8 +81,10 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
   const counts = useMemo(() => {
     if (!columns) return null
     const open = filtered.filter((column) => column.status !== "done").flatMap((column) => column.cards)
+    const opportunities = open.filter((card) => isOpportunityStatus(card.status)).length
     return {
-      open: open.length,
+      opportunities,
+      tasks: open.length - opportunities,
       customers: new Set(open.map((card) => card.customer_id)).size,
       shown: filtered.reduce((sum, column) => sum + column.cards.length, 0),
       total: columns.reduce((sum, column) => sum + column.cards.length, 0),
@@ -109,7 +112,8 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
     <div className="flex h-[calc(100svh-5rem)] min-h-[520px] flex-col gap-5 md:h-[calc(100svh-2.75rem)] lg:h-[calc(100svh-3.75rem)]">
       <BoardHeader
         filters={filters}
-        openCount={counts?.open ?? null}
+        opportunityCount={counts?.opportunities ?? null}
+        taskCount={counts?.tasks ?? null}
         customerCount={counts?.customers ?? null}
         customers={board.board?.customers ?? []}
         users={board.board?.users ?? []}
@@ -133,15 +137,16 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
         <div aria-busy={stale || undefined} className={stale ? "opacity-60" : undefined}>
           {counts.total === 0 && !hasFilters ? (
             <EmptyState>
-              <p className="font-medium text-foreground">Nog geen taken</p>
+              <p className="font-medium text-foreground">Nog geen kansen of taken</p>
               <p className="mt-1">
-                Kaarten komen hier vanzelf binnen uit de SEO/GEO-scan, de concurrentieanalyses, Search Console en
-                Aanpassingen. Met &ldquo;+ Taak&rdquo; zet je zelf een taak op het bord.
+                Kaarten komen hier vanzelf als kans binnen uit de SEO/GEO-scan, de concurrentieanalyses, Search
+                Console en Aanpassingen; de hoogste score staat bovenaan. Met &ldquo;+ Taak&rdquo; zet je zelf een
+                taak op het bord.
               </p>
             </EmptyState>
           ) : (
             <EmptyState>
-              <p>Geen taken met deze filters.</p>
+              <p>Geen kansen of taken met deze filters.</p>
               <Button
                 type="button"
                 variant="outline"

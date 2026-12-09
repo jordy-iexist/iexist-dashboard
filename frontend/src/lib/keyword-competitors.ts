@@ -36,11 +36,18 @@ export const COMPETITOR_TYPE_LABELS: Record<CompetitorType, string> = {
   lokaal: "Lokaal",
 }
 
-/** ahrefs = organische concurrenten; tracked = via de gevolgde zoekwoorden; manual = toegevoegd. */
-export type CompetitorOrigin = "ahrefs" | "tracked" | "manual"
+/**
+ * ahrefs = organische concurrenten; tracked = via de gevolgde zoekwoorden; monitor = uit de top 10
+ * van een controle in Monitoring; manual = toegevoegd.
+ */
+export type CompetitorOrigin = "ahrefs" | "tracked" | "monitor" | "manual"
 
-/** Waar Gedeeld en Overlap op gebaseerd zijn; één basis per momentopname. */
-export type OverlapBasis = "ahrefs" | "tracked"
+/**
+ * Waar Gedeeld en Overlap op gebaseerd zijn; één basis per momentopname.
+ * ahrefs = organische concurrenten; tracked = top 10 van gevolgde zoekwoorden (ProRankTracker);
+ * monitor = top 10 uit de laatste controle in Monitoring.
+ */
+export type OverlapBasis = "ahrefs" | "tracked" | "monitor"
 
 /** full = alles opnieuw ophalen; reuse = bewaarde gegevens hergebruiken ("Bijwerken"). */
 export type RefreshMode = "full" | "reuse"
@@ -88,6 +95,18 @@ export type Sources = {
   profile: SourceInfo
 }
 
+/** Zoekwoord uit de steekproef met de positie van de klant; null = niet in de top 10 / geen positie. */
+export type SampleKeyword = {
+  keyword: string
+  customer_position: number | null
+}
+
+/** Zoekwoord uit de steekproef waarop een concurrent in de top 10 staat (beste positie). */
+export type SharedKeyword = {
+  keyword: string
+  position: number
+}
+
 export type Kpis = {
   organic_keywords: { value: number | null; top10: number | null }
   /** `change_pct` t.o.v. de vorige maand; null = onbekend. */
@@ -116,6 +135,8 @@ export type CompetitorRow = {
   traffic: number | null
   shared: number
   overlap_pct: number
+  /** Zoekwoorden uit de steekproef waarop dit domein in de top 10 staat, op positie; leeg bij basis "ahrefs". */
+  keywords: SharedKeyword[]
 }
 
 export type CompetitorsSection = {
@@ -182,8 +203,13 @@ export type CompetitorOverview = {
   blocked_message: string | null
   warnings: string[]
   overlap_basis: OverlapBasis
-  /** Aantal gevolgde zoekwoorden in de steekproef bij basis "tracked". */
+  /** Aantal zoekwoorden in de steekproef bij basis "tracked" en "monitor". */
   tracked_sample: number
+  /** De controle in Monitoring waaruit de steekproef komt (alleen bij basis "monitor"). */
+  monitor_run_at: string | null
+  monitor_run_id: string | null
+  /** De zoekwoorden van de steekproef met de positie van de klant; leeg bij basis "ahrefs". */
+  sample_keywords: SampleKeyword[]
   sources: Sources | null
   kpis: Kpis | null
   competitors: CompetitorsSection
@@ -197,6 +223,35 @@ export type CompetitorOverview = {
 
 export function isOverviewActive(status: OverviewStatus) {
   return ACTIVE_OVERVIEW_STATUSES.includes(status)
+}
+
+/** Basis waarbij de steekproef (zoekwoorden + top 10) bekend is. */
+export function hasKeywordSample(basis: OverlapBasis) {
+  return basis === "tracked" || basis === "monitor"
+}
+
+/**
+ * Een oudere backend stuurt de velden van de steekproef nog niet mee: vul ze aan met leeg/null,
+ * zodat de componenten er zonder controles op kunnen rekenen.
+ */
+function normalizeOverview(payload: CompetitorOverview): CompetitorOverview {
+  const partial = payload as Partial<CompetitorOverview>
+  const competitors = payload.competitors ?? { state: "empty", message: null, rows: [] }
+  return {
+    ...payload,
+    overlap_basis: partial.overlap_basis ?? "ahrefs",
+    tracked_sample: partial.tracked_sample ?? 0,
+    monitor_run_at: partial.monitor_run_at ?? null,
+    monitor_run_id: partial.monitor_run_id ?? null,
+    sample_keywords: Array.isArray(partial.sample_keywords) ? partial.sample_keywords : [],
+    competitors: {
+      ...competitors,
+      rows: (competitors.rows ?? []).map((row) => ({
+        ...row,
+        keywords: Array.isArray(row.keywords) ? row.keywords : [],
+      })),
+    },
+  }
 }
 
 // --- API ------------------------------------------------------------------------------------
@@ -226,7 +281,7 @@ async function overviewFetch(path: string, init?: RequestInit): Promise<Competit
   if (!payload) {
     throw new KeywordCompetitorsError("Onverwacht antwoord van de server.", response.status)
   }
-  return payload
+  return normalizeOverview(payload)
 }
 
 const overviewPath = (customerId: string) =>

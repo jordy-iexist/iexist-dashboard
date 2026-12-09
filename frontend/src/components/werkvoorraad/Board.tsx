@@ -1,6 +1,6 @@
 "use client"
 
-import { DragDropContext, type DropResult } from "@hello-pangea/dnd"
+import { DragDropContext, type BeforeCapture, type DropResult } from "@hello-pangea/dnd"
 import { useCallback, useState } from "react"
 
 import { BoardColumn, PAGE_SIZE } from "@/components/werkvoorraad/BoardColumn"
@@ -9,6 +9,8 @@ import { isWorkStatus, STATUS_LABELS, type WorkColumn, type WorkStatus } from "@
 import { cn } from "@/lib/utils"
 
 const INITIAL_LIMITS: Record<WorkStatus, number> = {
+  kans: PAGE_SIZE,
+  voorstel: PAGE_SIZE,
   todo: PAGE_SIZE,
   doing: PAGE_SIZE,
   review: PAGE_SIZE,
@@ -16,9 +18,10 @@ const INITIAL_LIMITS: Record<WorkStatus, number> = {
 }
 
 /**
- * De vier kolommen met slepen. `columns` zijn de volledige lijsten uit de backend, `filtered` dezelfde
+ * De zes kolommen met slepen. `columns` zijn de volledige lijsten uit de backend, `filtered` dezelfde
  * kolommen na de browserfilters (soort, bron). Een drop in de zichtbare lijst wordt omgezet naar een
- * plek in de volledige lijst, zodat de buren kloppen.
+ * plek in de volledige lijst, zodat de buren kloppen. Kans staat op score: binnen Kans sleep je niet
+ * (Kans is dan geen doel); vanuit een andere kolom naar Kans mag wel, de kaart komt op zijn score-plek.
  */
 export function Board({
   columns,
@@ -38,17 +41,25 @@ export function Board({
   onAddTask: (status: WorkStatus) => void
 }) {
   const [limits, setLimits] = useState(INITIAL_LIMITS)
+  // Kolom waaruit de kaart gesleept wordt; gezet vóór de bibliotheek de kolommen opmeet.
+  const [dragFrom, setDragFrom] = useState<WorkStatus | null>(null)
 
   const showMore = useCallback(
     (status: WorkStatus) => setLimits((current) => ({ ...current, [status]: current[status] + PAGE_SIZE })),
     []
   )
 
+  function handleBeforeCapture({ draggableId }: BeforeCapture) {
+    setDragFrom(columns.find((column) => column.cards.some((card) => card.id === draggableId))?.status ?? null)
+  }
+
   function handleDragEnd(result: DropResult) {
+    setDragFrom(null)
     onDraggingChange(false)
     const { destination, source, draggableId } = result
     if (!destination || !isWorkStatus(destination.droppableId)) return
     if (destination.droppableId === source.droppableId && destination.index === source.index) return
+    if (destination.droppableId === "kans" && source.droppableId === "kans") return
     const toStatus = destination.droppableId
     const full = columns.find((column) => column.status === toStatus)?.cards ?? []
     const shown = filtered.find((column) => column.status === toStatus)?.cards ?? []
@@ -62,7 +73,11 @@ export function Board({
   }
 
   return (
-    <DragDropContext onDragStart={() => onDraggingChange(true)} onDragEnd={handleDragEnd}>
+    <DragDropContext
+      onBeforeCapture={handleBeforeCapture}
+      onDragStart={() => onDraggingChange(true)}
+      onDragEnd={handleDragEnd}
+    >
       <div
         aria-busy={busy || undefined}
         className={cn(
@@ -77,6 +92,7 @@ export function Board({
             label={STATUS_LABELS[column.status] ?? column.label}
             cards={column.cards}
             limit={limits[column.status]}
+            dropDisabled={column.status === "kans" && dragFrom === "kans"}
             onShowMore={showMore}
             onOpen={onOpen}
             onAddTask={onAddTask}

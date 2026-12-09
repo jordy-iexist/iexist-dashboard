@@ -1,6 +1,6 @@
 import { formatInt } from "@/components/klanten/analyses/result-parts"
 import { KpiCard } from "@/components/klanten/dashboard/KpiCard"
-import type { Kpis, OverlapBasis } from "@/lib/keyword-competitors"
+import { hasKeywordSample, type Kpis, type OverlapBasis } from "@/lib/keyword-competitors"
 
 const DASH = "–"
 
@@ -54,7 +54,7 @@ export function CompetitorKpis({
   const overlapHint =
     overlap?.shared_avg == null
       ? null
-      : overlapBasis === "tracked"
+      : hasKeywordSample(overlapBasis)
         ? `gemiddeld in ${formatDecimal(overlap.shared_avg)} van ${formatCount(trackedSample)} zoekresultaten`
         : `gemiddeld ${formatDecimal(overlap.shared_avg)} gedeelde zoekwoorden`
 

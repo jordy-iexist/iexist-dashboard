@@ -305,16 +305,30 @@ class WorkQueueTest(_Base):
         cards = self.cards()
         self.assertEqual(len(cards), 3)
         self.assertTrue(all(card.kind == "content" and card.source == "manual" for card in cards))
+        # Komen binnen als kans op de werkvoorraad.
+        self.assertEqual({card.status for card in cards}, {"kans"})
         first = next(card for card in cards if card.title == data["titles"][0])
         self.assertIn("€ 4.568 – € 8.483", first.note)  # 70%–130% van € 6.525
         self.assertIn("Uren: 10", first.note)
         self.assertIn("€ per uur: € 653", first.note)
         self.assertIn("extra aanvragen: 4,3 per maand", first.note)
 
+        # De bestaande kansen tellen als open kaart: niets dubbel.
         again = self.post().json()
         self.assertEqual((again["created"], again["skipped"]), (0, 3))
         self.assertEqual(sorted(again["skipped_titles"]), sorted(data["titles"]))
         self.assertEqual(len(self.cards()), 3)
+
+    def test_card_in_any_open_column_blocks(self):
+        self.set_value(6000)
+        titles = self.post().json()["titles"]
+        with self.Session() as db:
+            for card, status in zip(db.query(WorkItem).order_by(WorkItem.title).all(), ("voorstel", "todo", "review")):
+                card.status = status
+            db.commit()
+        again = self.post().json()
+        self.assertEqual((again["created"], again["skipped"]), (0, 3))
+        self.assertEqual(sorted(again["skipped_titles"]), sorted(titles))
 
     def test_done_card_does_not_block(self):
         self.set_value(6000)

@@ -18,6 +18,7 @@ from app.features.keywords.opportunity_router import router as keywords_opportun
 from app.features.keywords.potential_router import router as keywords_potential_router
 from app.features.keywords.research_router import router as keywords_research_router
 from app.features.keywords.router import router as keywords_router
+from app.features.keywords.steps_router import router as keywords_steps_router
 from app.features.keywords.theme_router import router as keywords_theme_router
 from app.features.landing_pages.router import router as landing_pages_router
 from app.features.launch_checklist.analytics_router import router as launch_checklist_analytics_router
@@ -63,4 +64,5 @@ router.include_router(keywords_research_router)
 router.include_router(keywords_client_router)
 router.include_router(keywords_theme_router)
 router.include_router(keywords_cluster_router)
+router.include_router(keywords_steps_router)
 router.include_router(ai_visibility_router)

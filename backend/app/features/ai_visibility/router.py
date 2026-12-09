@@ -15,8 +15,8 @@ klant.
 - `POST /customers/{cid}/prompt-suggestions`: synchroon promptvoorstel van Claude; slaat het op in
   `suggestions` en telt het verbruik op bij `ai_usage`. 503 zonder Claude-sleutel, 429 als er al twee voorstellen lopen, 502 bij een
   Claude-fout. Werkt ook als de site niet in ProRankTracker staat.
-- `POST /customers/{cid}/advice/tasks`: een eigen taak op de Werkvoorraad voor elk adviespunt dat
-  nog geen (niet-verwijderde) kaart heeft; de kaart-ids staan in de kolom `tasks` (sleutel van het
+- `POST /customers/{cid}/advice/tasks`: een eigen kaart in de kolom Kans van de Werkvoorraad voor
+  elk adviespunt dat nog geen (niet-verwijderde) kaart heeft; de kaart-ids staan in de kolom `tasks` (sleutel van het
   punt → kaart-id). Een tweede klik maakt geen dubbele kaarten; een verwijderde kaart wordt opnieuw
   aangemaakt. 409 zonder advies.
 """
@@ -51,7 +51,7 @@ from app.features.customers.profile import parse_profile
 from app.features.customers.rankings import host_of
 from app.features.work_queue.services import actions
 from app.features.work_queue.services.actions import ActionError
-from app.features.work_queue.services.types import STATUS_REMOVED
+from app.features.work_queue.services.types import STATUS_KANS, STATUS_REMOVED
 
 logger = logging.getLogger(__name__)
 
@@ -260,8 +260,8 @@ def create_advice_tasks(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    """Maak een eigen taak op de Werkvoorraad voor elk adviespunt zonder kaart; punten die al op het
-    bord staan, slaan we over. Geeft het bijgewerkte antwoord terug (met `task_id` per punt)."""
+    """Maak een eigen kaart in de kolom Kans van de Werkvoorraad voor elk adviespunt zonder kaart;
+    punten die al op het bord staan (in welke kolom ook), slaan we over. Geeft het bijgewerkte antwoord terug (met `task_id` per punt)."""
     _require_customer(db, customer_id)
     row = _find(db, customer_id, lock=True)
     advice = _advice(row)
@@ -277,7 +277,7 @@ def create_advice_tasks(
                 continue
             card = actions.create_task(
                 db, user_id=user_id, now=now, title=task_title(item), customer_id=customer_id, kind=item.kind,
-                note=task_note(item, advice),
+                note=task_note(item, advice), status=STATUS_KANS,
             )
             updated[item.key] = card.id
         if updated != tasks:

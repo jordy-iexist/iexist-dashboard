@@ -24,11 +24,13 @@ from app.features.customers.search_console_insights import customer_insights
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.work_queue.services.sync import apply_groups
 from app.features.work_queue.services.types import (
+    EFFORT_SMALL,
     KIND_CTR,
     SEVERITY_MEDIUM,
     SOURCE_SEARCH_CONSOLE,
     Group,
     Item,
+    effort_for_count,
 )
 
 if TYPE_CHECKING:
@@ -84,6 +86,8 @@ def group_from(customer_id: str, rows: Iterable[dict[str, Any]]) -> Group | None
         kind=KIND_CTR,
         severity=SEVERITY_MEDIUM,
         items=items,
+        # Title en meta herschrijven is klein werk.
+        effort=effort_for_count(EFFORT_SMALL, len(items)),
     )
 
 

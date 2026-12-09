@@ -19,9 +19,9 @@ Klanten zijn team-globaal: geen eigenaarscontrole.
 - `PATCH /customers/{cid}/potential/keywords/{keyword_key}`: doel (1–20) en uren (0,5–200);
   `null` zet terug op de regel. Geeft het overzicht terug.
 - `POST  /customers/{cid}/potential/work-queue` met body `{mode: "keywords" | "pages"}` (optioneel,
-  standaard "keywords"): kaarten voor de huidige top 3 zoekwoorden of pagina's (soort Content);
-  met al een open kaart met dezelfde titel wordt overgeslagen. 422 zonder klantwaarde of zonder
-  potentieel.
+  standaard "keywords"): kaarten in de kolom Kans voor de huidige top 3 zoekwoorden of pagina's
+  (soort Content); met al een open kaart met dezelfde titel (ook een kans of voorstel) wordt
+  overgeslagen. 422 zonder klantwaarde of zonder potentieel.
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ from app.features.keywords.potential_schemas import (
 from app.features.keywords.services import potential_collect, potential_compute
 from app.features.work_queue.services import actions
 from app.features.work_queue.services.actions import ActionError
-from app.features.work_queue.services.types import ACTIVE_STATUSES, KIND_CONTENT
+from app.features.work_queue.services.types import ACTIVE_STATUSES, KIND_CONTENT, STATUS_KANS
 
 router = APIRouter(prefix="/api/keywords", tags=["keywords-potential"])
 
@@ -300,8 +300,8 @@ def to_work_queue(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    """Kaarten voor de huidige top 3 zoekwoorden of pagina's; met al een open kaart met dezelfde
-    titel: overslaan."""
+    """Kaarten in de kolom Kans voor de huidige top 3 zoekwoorden of pagina's; met al een open
+    kaart met dezelfde titel (in elke open kolom, kansen inbegrepen): overslaan."""
     mode = payload.mode if payload is not None else "keywords"
     customer = _require_customer(db, customer_id)
     overview = _overview(db, customer)
@@ -329,7 +329,7 @@ def to_work_queue(
                 result.skipped_titles.append(title)
                 continue
             actions.create_task(db, user_id=user_id, now=now, title=title, customer_id=customer_id,
-                                kind=KIND_CONTENT, note=note)
+                                kind=KIND_CONTENT, note=note, status=STATUS_KANS)
             result.created += 1
             result.titles.append(title)
         db.commit()

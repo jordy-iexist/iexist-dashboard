@@ -7,14 +7,20 @@ SQLite in een tijdelijke map; `SessionLocal` is vervangen. De ophaler (`collect`
 import tempfile
 import unittest
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Base, CustomerCompetitorOverview as Row, CustomerWebsite
+from app.db.models import (
+    Base,
+    CompetitorMonitorRun,
+    CompetitorMonitorSettings,
+    CustomerCompetitorOverview as Row,
+    CustomerWebsite,
+)
 from app.features.keywords.schemas import (
     DomainClass,
     Overrides,
@@ -72,7 +78,12 @@ def base_raw():
     )
 
 
-def fake_candidates(*, base_url, country, manual_domains, previous, budget):
+def fake_candidates(*, base_url, country, manual_domains, previous, budget, monitor=None):
+    if monitor is not None:
+        # Zoals de echte ophaler: de steekproef uit de controle, geen Ahrefs-concurrenten.
+        raw = previous.model_copy(deep=True) if previous is not None else Raw(fetched_at=_now(), prt=base_raw().prt)
+        collect._apply_monitor(raw, monitor, "klant.nl")
+        return raw
     budget.add(0 if previous is not None else CLAIMED_UNITS)
     return previous.model_copy(deep=True) if previous is not None else base_raw()
 
@@ -393,6 +404,98 @@ class ClaudeTest(_Base):
         self.run_task("reuse")
         self.classify.assert_not_called()
         self.assertTrue(next(c for c in self.snapshot().competitors if c.domain == "werkspot.nl").ai_is_aggregator)
+
+
+def monitor_keyword(keyword, domains, customer_position=None):
+    return {"keyword": keyword, "customer_position": customer_position, "customer_url": None,
+            "results": [{"position": i + 1, "url": f"https://{d}/", "domain": d, "title": f"Titel {d}"}
+                        for i, d in enumerate(domains)]}
+
+
+MONITOR_KEYWORDS = [
+    monitor_keyword("dakdekker utrecht", ["werkspot.nl", "dakwerk.nl", "www.klant.nl", "dakmeester.nl"], 3),
+    monitor_keyword("daklekkage", ["dakwerk.nl", "utrechtdak.nl"]),
+    monitor_keyword("dakgoot repareren", ["dakmeester.nl", "werkspot.nl", "dakwerk.nl"], 9),
+]
+
+
+class MonitorTest(_Base):
+    def add_monitor_run(self, run_id="run-1", *, days_ago=2, status="done", keywords=None):
+        finished = _now() - timedelta(days=days_ago)
+        with self.Session() as db:
+            db.add(CompetitorMonitorRun(
+                id=run_id, customer_website_id=self.customer_id, status=status, trigger="manual",
+                keywords=MONITOR_KEYWORDS if keywords is None else keywords, stats={},
+                started_at=finished - timedelta(minutes=10), finished_at=finished, updated_at=finished))
+            db.commit()
+        return finished
+
+    def add_judgments(self, judgments):
+        with self.Session() as db:
+            db.add(CompetitorMonitorSettings(customer_website_id=self.customer_id, frequency="weekly", keywords=[],
+                                             domain_judgments=judgments, created_at=_now(), updated_at=_now()))
+            db.commit()
+
+    def test_done_run_is_the_sample_and_monitor_judgment_wins(self):
+        self.add_row()
+        finished = self.add_monitor_run()
+        self.add_monitor_run("nieuwer-mislukt", days_ago=1, status="failed", keywords=[])
+        judged_at = _now().isoformat()
+        self.add_judgments({
+            "dakwerk.nl": {"is_competitor": False, "reason": "Platform voor klussen", "judged_at": judged_at},
+            "www.werkspot.nl": {"is_competitor": True, "reason": None, "judged_at": judged_at},
+        })
+        row = self.run_task()
+        self.assertEqual(row.status, "completed")
+        monitor = self.candidates.call_args.kwargs["monitor"]
+        self.assertEqual((monitor.run_id, len(monitor.serps)), ("run-1", 3))
+        self.assertEqual(monitor.run_at, finished)
+
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot.overlap_basis, snapshot.tracked_sample, snapshot.monitor_run_id),
+                         ("monitor", 3, "run-1"))
+        self.assertEqual(snapshot.monitor_run_at, finished)
+        self.assertEqual([(k.keyword, k.customer_position) for k in snapshot.sample_keywords],
+                         [("dakdekker utrecht", 3), ("daklekkage", None), ("dakgoot repareren", 9)])
+        by_domain = {c.domain: c for c in snapshot.competitors}
+        # Claude: werkspot.nl vergelijkingssite, dakwerk.nl regio; Monitoring zegt het omgekeerde.
+        dakwerk, werkspot = by_domain["dakwerk.nl"], by_domain["werkspot.nl"]
+        self.assertEqual((dakwerk.ai_is_aggregator, dakwerk.ai_reason, dakwerk.ai_type, dakwerk.in_top5),
+                         (True, "Platform voor klussen", "regio", False))
+        self.assertEqual((werkspot.ai_is_aggregator, werkspot.ai_reason, werkspot.ai_type, werkspot.in_top5),
+                         (False, None, "landelijk", True))
+        self.assertEqual((werkspot.origin, werkspot.shared), ("monitor", 2))
+        self.assertEqual([(k.keyword, k.position) for k in werkspot.keywords],
+                         [("dakdekker utrecht", 1), ("dakgoot repareren", 2)])
+        self.assertNotIn("klant.nl", by_domain)
+        # Geen Ahrefs-concurrenten opgehaald: alleen de cijfers per domein.
+        self.assertEqual(row.ahrefs_units, METRICS_UNITS + 4 * TOP10_UNITS)
+
+    def test_old_or_small_run_is_not_used(self):
+        self.add_row()
+        self.add_monitor_run(days_ago=60)
+        self.run_task()
+        self.assertIsNone(self.candidates.call_args.kwargs["monitor"])
+        self.assertEqual(self.snapshot().overlap_basis, "ahrefs")
+
+        self.set_pending()
+        with self.Session() as db:
+            db.query(CompetitorMonitorRun).delete()
+            db.commit()
+        self.add_monitor_run("klein", keywords=MONITOR_KEYWORDS[:2])
+        self.run_task()
+        self.assertIsNone(self.candidates.call_args.kwargs["monitor"])
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot.overlap_basis, snapshot.monitor_run_id, snapshot.sample_keywords),
+                         ("ahrefs", None, []))
+
+    def test_judgment_without_monitor_run_also_wins(self):
+        self.add_row()
+        self.add_judgments({"werkspot.nl": {"is_competitor": True, "reason": "Echte concurrent",
+                                            "judged_at": _now().isoformat()}})
+        self.run_task()
+        werkspot = next(c for c in self.snapshot().competitors if c.domain == "werkspot.nl")
+        self.assertEqual((werkspot.ai_is_aggregator, werkspot.ai_reason), (False, "Echte concurrent"))
 
 
 class EmptyProfileTest(_Base):

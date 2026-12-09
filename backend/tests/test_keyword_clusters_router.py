@@ -359,6 +359,8 @@ class TaskTest(_Base):
         card = cards[0]
         self.assertEqual((card.customer_website_id, card.kind, card.source, card.created_by, card.title),
                          (self.customer_id, "content", "manual", USER, self.cannibal["title"]))
+        # Komt binnen als kans op de werkvoorraad.
+        self.assertEqual(card.status, "kans")
         self.assertEqual(card.note, task_note(self.cannibal))
         issue = next(i for i in body.issues if i.key == self.cannibal["key"])
         self.assertEqual(issue.task_id, card.id)
