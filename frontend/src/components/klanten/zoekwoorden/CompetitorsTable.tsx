@@ -1,21 +1,21 @@
 "use client"
 
 import { useId, useState } from "react"
+import Link from "next/link"
 import { ChevronDown, Loader2, Trash2 } from "lucide-react"
 
 import { CardMessage } from "@/components/klanten/analyses/result-parts"
 import { selectClass } from "@/components/klanten/analyses/form-controls"
-import { customerPositionLabel } from "@/components/klanten/zoekwoorden/CompetitorBasis"
 import { formatCount, formatPct } from "@/components/klanten/zoekwoorden/CompetitorKpis"
 import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
+import { customerHref } from "@/lib/active-customer"
 import {
   COMPETITOR_TYPE_LABELS,
   type CompetitorRow,
   type CompetitorType,
   type CompetitorsSection,
   type OverlapBasis,
-  type SampleKeyword,
   hasKeywordSample,
 } from "@/lib/keyword-competitors"
 import { cn } from "@/lib/utils"
@@ -50,7 +50,13 @@ const TYPES: CompetitorType[] = ["landelijk", "regio", "lokaal"]
 const td = "px-2 py-3 align-middle"
 const num = cn(td, "text-right tabular-nums")
 
-/** Keuze in de lijst per rij → wat er opgeslagen wordt; houdt de andere handmatige keuze vast. */
+const IN_COMPARISON_LABEL = "In vergelijking"
+const IN_COMPARISON_TITLE = "Telt mee in de sterkte per onderwerp, de cijfers bovenaan en de content gap"
+
+/**
+ * Keuze in de lijst per rij → wat er opgeslagen wordt; houdt de andere handmatige keuze vast.
+ * Uitgesloten rijen staan niet in de tabel; terugzetten gebeurt in Monitoring.
+ */
 function choiceFor(row: CompetitorRow, value: string): CompetitorChoice | null {
   const manualType = row.type_source === "manual" ? row.type : null
   const manualExcluded = row.excluded_source === "manual" ? row.excluded : null
@@ -61,8 +67,6 @@ function choiceFor(row: CompetitorRow, value: string): CompetitorChoice | null {
       return { domain: row.domain, type: value, excluded: manualExcluded }
     case "exclude":
       return { domain: row.domain, type: manualType, excluded: true }
-    case "include":
-      return { domain: row.domain, type: manualType, excluded: false }
     case "ai":
       return { domain: row.domain, type: null, excluded: null }
     default:
@@ -82,16 +86,15 @@ function TypeCell({
   const manual = row.type_source === "manual" || row.excluded_source === "manual"
   const manualTitle = [
     row.type_source === "manual" ? "Type handmatig gekozen" : null,
-    row.excluded_source === "manual" ? (row.excluded ? "Handmatig uitgesloten" : "Handmatig weer meegeteld") : null,
+    // Uitgesloten rijen staan niet in de tabel: een handmatige keuze hier is "weer meegeteld".
+    row.excluded_source === "manual" ? "Handmatig weer meegeteld" : null,
   ]
     .filter(Boolean)
     .join(" · ")
 
   return (
     <div className="flex items-center gap-1.5">
-      {row.excluded ? (
-        <Pill>Uitgesloten</Pill>
-      ) : row.type ? (
+      {row.type ? (
         <Pill tone={TYPE_PILL[row.type].tone} className={TYPE_PILL[row.type].className}>
           {COMPETITOR_TYPE_LABELS[row.type]}
         </Pill>
@@ -123,10 +126,10 @@ function TypeCell({
         {TYPES.map((type) => (
           <option key={type} value={type}>
             {COMPETITOR_TYPE_LABELS[type]}
-            {!row.excluded && row.type === type ? " ✓" : ""}
+            {row.type === type ? " ✓" : ""}
           </option>
         ))}
-        {row.excluded ? <option value="include">Weer meetellen</option> : <option value="exclude">Uitsluiten</option>}
+        <option value="exclude">Uitsluiten</option>
         <option value="ai" disabled={!manual}>
           Oordeel van Claude volgen
         </option>
@@ -136,9 +139,6 @@ function TypeCell({
 }
 
 function OverlapCell({ row }: { row: CompetitorRow }) {
-  if (row.excluded) {
-    return <span className="text-xs text-muted-foreground">{row.exclude_reason ?? "uitgesloten"}</span>
-  }
   const width = Math.max(0, Math.min(100, row.overlap_pct))
   return (
     <div className="flex items-center gap-2">
@@ -150,22 +150,12 @@ function OverlapCell({ row }: { row: CompetitorRow }) {
   )
 }
 
-/** Uitgeklapte rij onder een concurrent: de gedeelde zoekwoorden met beide posities. */
-function SharedKeywordsRow({
-  id,
-  row,
-  basis,
-  customerPositions,
-}: {
-  id: string
-  row: CompetitorRow
-  basis: OverlapBasis
-  customerPositions: Map<string, number | null>
-}) {
+/** Uitgeklapte rij onder een concurrent: de gedeelde zoekwoorden met de positie van de concurrent. */
+function SharedKeywordsRow({ id, row }: { id: string; row: CompetitorRow }) {
   return (
     <tr id={id} className="border-b bg-muted/30">
       <td colSpan={COLUMNS.length} className="px-4 py-3">
-        <table className="w-full max-w-2xl text-[13px]">
+        <table className="w-full max-w-xl text-[13px]">
           <caption className="mb-1.5 text-left text-xs font-semibold text-muted-foreground">
             Zoekwoorden waarop {row.domain} in de top 10 staat
           </caption>
@@ -174,32 +164,18 @@ function SharedKeywordsRow({
               <th scope="col" className="py-1.5 pr-2 text-left font-semibold">
                 Zoekwoord
               </th>
-              <th scope="col" className="w-36 px-2 py-1.5 text-right font-semibold">
-                Positie concurrent
-              </th>
               <th scope="col" className="w-36 py-1.5 pl-2 text-right font-semibold">
-                Positie klant
+                Positie concurrent
               </th>
             </tr>
           </thead>
           <tbody>
-            {row.keywords.map((item) => {
-              const customer = customerPositions.get(item.keyword) ?? null
-              return (
-                <tr key={item.keyword} className="border-b border-dashed last:border-b-0">
-                  <td className="py-1.5 pr-2 break-words">{item.keyword}</td>
-                  <td className="px-2 py-1.5 text-right font-semibold tabular-nums">#{item.position}</td>
-                  <td
-                    className={cn(
-                      "py-1.5 pl-2 text-right",
-                      customer == null ? "text-xs text-muted-foreground" : "font-semibold tabular-nums"
-                    )}
-                  >
-                    {customerPositionLabel(customer, basis)}
-                  </td>
-                </tr>
-              )
-            })}
+            {row.keywords.map((item) => (
+              <tr key={item.keyword} className="border-b border-dashed last:border-b-0">
+                <td className="py-1.5 pr-2 break-words">{item.keyword}</td>
+                <td className="py-1.5 pl-2 text-right font-semibold tabular-nums">#{item.position}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </td>
@@ -247,7 +223,6 @@ function CompetitorTableRow({
   row,
   basis,
   trackedSample,
-  customerPositions,
   detailId,
   open,
   onToggle,
@@ -259,7 +234,6 @@ function CompetitorTableRow({
   row: CompetitorRow
   basis: OverlapBasis
   trackedSample: number
-  customerPositions: Map<string, number | null>
   /** Id van de uitklaprij (`aria-controls`). */
   detailId: string
   open: boolean
@@ -269,28 +243,26 @@ function CompetitorTableRow({
   onChoice: (choice: CompetitorChoice) => void
   onRemove: (domain: string) => void
 }) {
-  // Meetellend maar buiten de vijf: licht gedempt (niet in heatmap en KPI's).
-  const outsideTop5 = !row.excluded && !row.in_top5 && !row.pending
   const expandable = hasKeywordSample(basis) && row.keywords.length > 0
   return (
     <>
-      <tr
-        className={cn("border-b", outsideTop5 && "text-muted-foreground")}
-        title={outsideTop5 ? "Telt niet mee in de top 5" : undefined}
-        aria-busy={busy || undefined}
-      >
+      <tr className="border-b" aria-busy={busy || undefined}>
         <td className={cn(td, "min-w-0")}>
-          <a
-            href={`https://${row.domain}`}
-            target="_blank"
-            rel="noreferrer noopener"
-            className={cn(
-              "font-semibold break-all underline-offset-2 hover:underline",
-              row.excluded || outsideTop5 ? "text-muted-foreground" : "text-foreground"
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <a
+              href={`https://${row.domain}`}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="min-w-0 font-semibold break-all text-foreground underline-offset-2 hover:underline"
+            >
+              {row.domain}
+            </a>
+            {row.in_top5 && (
+              <span title={IN_COMPARISON_TITLE} className="shrink-0">
+                <Pill tone="blue">{IN_COMPARISON_LABEL}</Pill>
+              </span>
             )}
-          >
-            {row.domain}
-          </a>
+          </div>
           {row.origin === "tracked" && (
             <p className="text-[11px] text-muted-foreground">via gevolgde zoekwoorden</p>
           )}
@@ -341,7 +313,7 @@ function CompetitorTableRow({
         </td>
       </tr>
       {expandable && open && !row.pending && (
-        <SharedKeywordsRow id={detailId} row={row} basis={basis} customerPositions={customerPositions} />
+        <SharedKeywordsRow id={detailId} row={row} />
       )}
     </>
   )
@@ -353,22 +325,70 @@ const EMPTY_TEXTS = {
   unavailable: "De concurrenten konden niet worden opgehaald.",
 }
 
-/** Tabel "Wie concurreert er in Google?" met de keuzes per rij. */
+/** Lege tabel omdat elk gevonden domein is uitgesloten. */
+const ALL_EXCLUDED_TEXT = "Geen van de domeinen telt mee als concurrent. Voeg zelf een concurrent toe."
+
+/**
+ * Uitleg onder de tabel, alleen als er concurrenten buiten de vijf staan: wat "In vergelijking"
+ * betekent en waarom alleen die rijen (en handmatige) Ahrefs-cijfers hebben.
+ */
+function ComparisonNote({ count }: { count: number }) {
+  const subject =
+    count === 1
+      ? `De concurrent met '${IN_COMPARISON_LABEL}' bepaalt`
+      : `De ${formatCount(count)} concurrenten met '${IN_COMPARISON_LABEL}' bepalen`
+  return (
+    <p className="text-xs text-muted-foreground">
+      {`${subject} de sterkte per onderwerp, de cijfers bovenaan en de content gap. Ahrefs-cijfers zijn er alleen voor ${
+        count === 1 ? "die concurrent" : "die concurrenten"
+      } en voor handmatig toegevoegde.`}
+    </p>
+  )
+}
+
+/**
+ * Grijze regel onder de tabel: hoeveel domeinen niet als concurrent tellen (zonder namen), met
+ * een link naar Monitoring, waar ze in het blok "Niet als concurrent geteld" terug te zetten zijn.
+ */
+function ExcludedNote({ customerId, count }: { customerId: string; count: number }) {
+  if (count === 0) return null
+  return (
+    <p className="text-xs text-muted-foreground">
+      {count === 1
+        ? "1 domein telt niet mee als concurrent."
+        : `${formatCount(count)} domeinen tellen niet mee als concurrent.`}{" "}
+      Terugzetten kan in{" "}
+      <Link
+        href={customerHref("monitoring", customerId)}
+        className="font-medium text-foreground underline underline-offset-2 hover:no-underline"
+      >
+        Monitoring
+      </Link>
+      .
+    </p>
+  )
+}
+
+/**
+ * Tabel "Wie concurreert er in Google?" met de keuzes per rij: alle concurrenten, de vijf met het
+ * label "In vergelijking" bovenaan. Cijfers die Ahrefs niet leverde (buiten de vijf en de
+ * handmatige) zijn een streepje. Uitgesloten domeinen (geen concurrent volgens Claude of
+ * handmatig) worden niet getekend, alleen geteld onder de tabel.
+ */
 export function CompetitorsTable({
+  customerId,
   section,
   overlapBasis,
   trackedSample,
-  sampleKeywords,
   busyDomain,
   disabled,
   onChoice,
   onRemove,
 }: {
+  customerId: string
   section: CompetitorsSection
   overlapBasis: OverlapBasis
   trackedSample: number
-  /** Zoekwoorden van de steekproef met de positie van de klant (voor de uitklaprij bij "Gedeeld"). */
-  sampleKeywords: SampleKeyword[]
   /** Domein waarvoor nu een wijziging wordt opgeslagen. */
   busyDomain: string | null
   /** Alle keuzes uit (bijv. tijdens een andere wijziging). */
@@ -376,7 +396,8 @@ export function CompetitorsTable({
   onChoice: (choice: CompetitorChoice) => void
   onRemove: (domain: string) => void
 }) {
-  const { rows } = section
+  const rows = section.rows.filter((row) => !row.excluded)
+  const excludedCount = section.rows.length - rows.length
   const idBase = useId()
   // Domeinen waarvan de gedeelde zoekwoorden zijn uitgeklapt; meerdere tegelijk mag.
   const [openDomains, setOpenDomains] = useState<string[]>([])
@@ -384,6 +405,18 @@ export function CompetitorsTable({
   function toggle(domain: string) {
     setOpenDomains((current) =>
       current.includes(domain) ? current.filter((item) => item !== domain) : [...current, domain]
+    )
+  }
+
+  if (rows.length === 0 && excludedCount > 0) {
+    return (
+      <>
+        {section.message && (section.state === "error" || section.state === "not_configured") && (
+          <p className="text-[13px] text-muted-foreground">{section.message}</p>
+        )}
+        <CardMessage state="empty" texts={{ empty: ALL_EXCLUDED_TEXT }} />
+        <ExcludedNote customerId={customerId} count={excludedCount} />
+      </>
     )
   }
 
@@ -400,7 +433,8 @@ export function CompetitorsTable({
   }
 
   const hasNumbers = rows.some((row) => !row.pending)
-  const customerPositions = new Map(sampleKeywords.map((item) => [item.keyword, item.customer_position]))
+  const comparedCount = rows.filter((row) => row.in_top5).length
+  const hasOthers = rows.some((row) => !row.in_top5)
 
   return (
     <>
@@ -437,7 +471,6 @@ export function CompetitorsTable({
                 row={row}
                 basis={overlapBasis}
                 trackedSample={trackedSample}
-                customerPositions={customerPositions}
                 detailId={`${idBase}-gedeeld-${index}`}
                 open={openDomains.includes(row.domain)}
                 onToggle={() => toggle(row.domain)}
@@ -450,6 +483,7 @@ export function CompetitorsTable({
           </tbody>
         </table>
       </div>
+      {hasOthers && comparedCount > 0 && <ComparisonNote count={comparedCount} />}
       {overlapBasis === "tracked" && hasNumbers && (
         <p className="text-xs text-muted-foreground">
           Gedeeld en overlap op basis van {formatCount(trackedSample)} gevolgde zoekwoorden.
@@ -460,6 +494,7 @@ export function CompetitorsTable({
           Gedeeld en overlap op basis van {formatCount(trackedSample)} zoekwoorden uit Monitoring.
         </p>
       )}
+      <ExcludedNote customerId={customerId} count={excludedCount} />
     </>
   )
 }

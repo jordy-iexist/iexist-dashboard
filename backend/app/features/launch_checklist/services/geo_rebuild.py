@@ -8,11 +8,13 @@ from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
+from app.core.url_guard import is_safe_external_url
 from app.db.models import CustomerWebsite, LaunchPageTypeOverride, LaunchScan, LaunchScanPage
 from app.features.launch_checklist.services.bot_access import test_bot_access
 from app.features.launch_checklist.services.geo_checks import (
     check_html_sitemap,
     check_sitemap_index,
+    check_sitemap_url,
     detect_webshop,
     evaluate_checklist,
     find_home,
@@ -96,7 +98,11 @@ def apply_page_types(
                 p.page_type, p.page_type_source = label, "ai"
 
 
-def collect_extras(base_url: str, pages: list[LaunchScanPage]) -> dict[str, Any]:
+def collect_extras(
+    base_url: str, pages: list[LaunchScanPage], fallback_sitemap_url: str | None = None
+) -> dict[str, Any]:
+    """`fallback_sitemap_url` (klantprofiel) wordt alleen opgehaald als /sitemap_index.xml
+    niet als XML bereikbaar is; de evaluatie gebruikt hem als laatste stap."""
     origin = _origin(base_url)
     linked_sitemap = next(
         ((p.signals or {}).get("links", {}).get("sitemap") for p in pages if (p.signals or {}).get("links", {}).get("sitemap")),
@@ -107,8 +113,16 @@ def collect_extras(base_url: str, pages: list[LaunchScanPage]) -> dict[str, Any]
     candidates.sort(key=lambda p: (p.path.count("/"), len(p.path)))
     home_url = (home.final_url or home.url) if home is not None else origin + "/"
     bot_urls = [home_url] + [p.final_url or p.url for p in candidates][:3]
+    sitemap_index = check_sitemap_index(origin)
+    profile_sitemap = None
+    fallback = (fallback_sitemap_url or "").strip()
+    if fallback and not (sitemap_index.get("status") == 200 and sitemap_index.get("is_xml")):
+        profile_sitemap = (
+            check_sitemap_url(fallback) if is_safe_external_url(fallback) else {"url": fallback, "status": None}
+        )
     return {
-        "sitemap_index": check_sitemap_index(origin),
+        "sitemap_index": sitemap_index,
+        "profile_sitemap": profile_sitemap,
         "html_sitemap": check_html_sitemap(origin, linked_sitemap),
         "bot_access": test_bot_access(bot_urls),
         "webshop": detect_webshop(pages),

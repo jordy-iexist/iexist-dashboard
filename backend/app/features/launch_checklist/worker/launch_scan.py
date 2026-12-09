@@ -17,7 +17,12 @@ from app.db.models import CustomerWebsite, LaunchScan, LaunchScanIssue, LaunchSc
 from app.db.session import SessionLocal
 from app.features.launch_checklist.services import ahrefs_enrich, prt_enrich
 from app.features.launch_checklist.services.ai_checks import run_ai_checks
-from app.features.launch_checklist.services.discovery import discover_from_sitemaps, url_key
+from app.features.launch_checklist.services.discovery import (
+    FALLBACK_SITEMAP_WARNING,
+    crawl_warning,
+    discover_from_sitemaps,
+    url_key,
+)
 from app.features.launch_checklist.services.inventory import PageRecord, run_inventory
 from app.features.launch_checklist.services.issue_state import (
     previous_issue_state,
@@ -163,22 +168,28 @@ def run_launch_scan_task(self, scan_id: str) -> None:
         vitals_max = int(scan.vitals_max_pages or 0)
         user_id = scan.created_by
         customer_name = customer.name if customer else base_url
+        fallback_sitemap_url = customer.sitemap_url if customer else None
 
     try:
         # 1. Discovery
         _update(scan_id, status="discovering")
         discovery = discover_from_sitemaps(
-            base_url, max_urls=max_pages, on_progress=heartbeat(lambda: _update(scan_id))
+            base_url,
+            max_urls=max_pages,
+            on_progress=heartbeat(lambda: _update(scan_id)),
+            fallback_sitemap_url=fallback_sitemap_url,
         )
         if discovery.urls:
             source, seeds, follow = "sitemap", discovery.urls, False
+            if discovery.used_fallback:
+                warnings.append(FALLBACK_SITEMAP_WARNING)
             if discovery.skipped_due_to_limit:
                 warnings.append(
                     f"Sitemap bevat {discovery.skipped_due_to_limit} URL's meer dan het maximum van {max_pages}."
                 )
         else:
             source, seeds, follow = "crawl", [base_url], True
-            warnings.append("Geen sitemap gevonden: pagina's zijn gevonden door de site te crawlen.")
+            warnings.append(crawl_warning(discovery))
         _update(
             scan_id,
             status="inventory",

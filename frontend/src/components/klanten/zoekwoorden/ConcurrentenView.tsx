@@ -24,6 +24,7 @@ import {
   refreshCompetitorOverview,
   removeManualCompetitor,
   saveCompetitorChoice,
+  SAMPLE_MIN_SHARED,
   type CompetitorOverview,
   type OverviewStatus,
   type RefreshMode,
@@ -412,10 +413,10 @@ export function ConcurrentenView({ customerId, customerName, domain }: Concurren
                   description="Deze domeinen krijgen cijfers zodra de concurrenten zijn opgehaald."
                 >
                   <CompetitorsTable
+                    customerId={customerId}
                     section={overview.competitors}
                     overlapBasis={overview.overlap_basis}
                     trackedSample={overview.tracked_sample}
-                    sampleKeywords={overview.sample_keywords}
                     busyDomain={busyDomain}
                     disabled={rowsDisabled}
                     onChoice={saveChoice}
@@ -436,7 +437,7 @@ export function ConcurrentenView({ customerId, customerName, domain }: Concurren
               <ResultCard
                 id="wie-concurreert"
                 title="Wie concurreert er in Google?"
-                description="Gesorteerd op overlap. Vergelijkingssites worden herkend en uitgesloten van de gap-analyse."
+                description="Eerst de vijf in de vergelijking, daarna op aantal gedeelde zoekwoorden. Vergelijkingssites worden herkend en uitgesloten van de gap-analyse."
               >
                 <CompetitorBasis
                   customerId={customerId}
@@ -444,13 +445,18 @@ export function ConcurrentenView({ customerId, customerName, domain }: Concurren
                   trackedSample={overview.tracked_sample}
                   monitorRunAt={overview.monitor_run_at}
                   monitorRunId={overview.monitor_run_id}
-                  sampleKeywords={overview.sample_keywords}
+                  toppedUp={overview.competitors.rows.some(
+                    (row) =>
+                      !row.excluded &&
+                      (row.origin === "monitor" || row.origin === "tracked") &&
+                      row.shared < SAMPLE_MIN_SHARED
+                  )}
                 />
                 <CompetitorsTable
+                  customerId={customerId}
                   section={overview.competitors}
                   overlapBasis={overview.overlap_basis}
                   trackedSample={overview.tracked_sample}
-                  sampleKeywords={overview.sample_keywords}
                   busyDomain={busyDomain}
                   disabled={rowsDisabled}
                   onChoice={saveChoice}

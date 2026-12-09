@@ -5,6 +5,12 @@ from sqlalchemy.orm import Session
 from app.db.models import CustomerWebsite, User, WorkItem
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.scan_recovery import as_utc
+from app.features.proposals.services.state import (
+    CHOICE_VRAAG,
+    CHOICES,
+    STATUS_ANSWERED,
+    open_items_by_card,
+)
 from app.features.site_changes.services.sources import path_of
 from app.features.work_queue.schemas import (
     AnalysisLink,
@@ -20,6 +26,7 @@ from app.features.work_queue.schemas import (
     SearchConsoleLink,
     SiteChangesLink,
     UserOption,
+    WorkCardProposal,
 )
 from app.features.work_queue.services.board import BoardData
 from app.features.work_queue.services.types import (
@@ -67,7 +74,27 @@ def user_name_map(db: Session, ids: set[str | None]) -> dict[str, str]:
     }
 
 
-def to_card(card: WorkItem, customer_names: dict[str, str], user_names: dict[str, str]) -> Card:
+def to_card_proposal(proposal: Any, item: Any) -> WorkCardProposal:
+    """Het open voorstel van een kaart; `choice` alleen bij status answered."""
+    answered = proposal.status == STATUS_ANSWERED
+    choice = item.choice if answered and item.choice in CHOICES else None
+    return WorkCardProposal(
+        id=proposal.id,
+        status=proposal.status,
+        choice=choice,
+        open_question=answered and item.choice == CHOICE_VRAAG and item.resolved_at is None,
+    )
+
+
+def to_card(
+    card: WorkItem,
+    customer_names: dict[str, str],
+    user_names: dict[str, str],
+    proposals: dict[str, tuple[Any, Any]] | None = None,
+) -> Card:
+    """`proposals`: kaart-id → (voorstel, open onderdeel), uit `open_items_by_card`. Zonder, of
+    als de kaart er niet in staat, is `proposal` null."""
+    open_item = (proposals or {}).get(card.id)
     count = int(card.item_count or 0)
     severity = card.severity if card.severity in SEVERITIES else SEVERITY_MEDIUM
     effort = card.effort if card.effort in EFFORTS else EFFORT_MEDIUM
@@ -91,6 +118,7 @@ def to_card(card: WorkItem, customer_names: dict[str, str], user_names: dict[str
         resolved_by_source=bool(card.resolved_by_source),
         done_at=as_utc(card.done_at),
         created_at=as_utc(card.created_at),
+        proposal=to_card_proposal(*open_item) if open_item is not None else None,
     )
 
 
@@ -101,7 +129,7 @@ def to_board(data: BoardData) -> BoardResponse:
             status=status,
             label=COLUMN_LABELS[status],
             count=len(data.columns[status]),
-            cards=[to_card(card, data.customer_names, user_names) for card in data.columns[status]],
+            cards=[to_card(card, data.customer_names, user_names, data.proposals) for card in data.columns[status]],
         )
         for status in BOARD_STATUSES
     ]
@@ -170,7 +198,7 @@ def to_card_detail(db: Session, card: WorkItem) -> CardDetail:
     customer = db.get(CustomerWebsite, card.customer_website_id)
     customer_names = {card.customer_website_id: customer.name if customer is not None else ""}
     names = user_name_map(db, {card.assignee_id, card.done_by, card.created_by})
-    base = to_card(card, customer_names, names)
+    base = to_card(card, customer_names, names, open_items_by_card(db, [card.id]))
     return CardDetail(
         **base.model_dump(),
         note=card.note,

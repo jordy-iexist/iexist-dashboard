@@ -412,7 +412,7 @@ export function KansenView({ customerId, customerName, domain }: KansenViewProps
                   }
                 >
                   <span className="font-medium">
-                    Concurrentieanalyse gestart voor {briefStarted.count}{" "}
+                    Top 10-analyse gestart voor {briefStarted.count}{" "}
                     {briefStarted.count === 1 ? "zoekwoord" : "zoekwoorden"}.
                   </span>{" "}
                   De briefs starten automatisch zodra de analyse klaar is.

@@ -565,6 +565,7 @@ def _run_monitor(customer_id: str) -> str:
         base_url = nulmeting.base_url
         nulmeting_id = nulmeting.id
         user_id = customer.created_by or nulmeting.created_by
+        fallback_sitemap_url = customer.sitemap_url
     if running:
         # De stand blijft staan: de volgende run pakt de wijzigingen alsnog op. Wel melden,
         # zodat "Nu controleren" niet op een antwoord blijft wachten.
@@ -574,7 +575,11 @@ def _run_monitor(customer_id: str) -> str:
 
     # Ruim eigen maximum, niet dat van de nulmeting: een afgekapte lijst geeft valse "nieuwe" pagina's.
     try:
-        discovery = discover_from_sitemaps(base_url, max_urls=settings.sitemap_monitor_max_urls)
+        discovery = discover_from_sitemaps(
+            base_url,
+            max_urls=settings.sitemap_monitor_max_urls,
+            fallback_sitemap_url=fallback_sitemap_url,
+        )
     except SoftTimeLimitExceeded:
         raise
     except Exception as exc:

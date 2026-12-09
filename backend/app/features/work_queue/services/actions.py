@@ -5,7 +5,7 @@ voordat hij antwoordt, zodat een `WorkQueueConflict` halverwege geen half werk a
 
 Fouten:
 - `WorkQueueConflict` → 409 (stand van de bron of het bord laat het niet toe);
-- `ActionError` → de status in de fout (404 of 422), met een platte Nederlandse zin.
+- `ActionError` → de status in de fout (404, 409 of 422), met een platte Nederlandse zin.
 
 Statusovergangen van een automatische kaart:
 - open → open (ook kans en voorstel): alleen de kolom en positie;
@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.db.models import CustomerWebsite, User, WorkItem
+from app.features.proposals.services.state import cards_in_open_items
 from app.features.work_queue.services.board import ADAPTERS
 from app.features.work_queue.services.cards import (
     fingerprint_of,
@@ -61,13 +62,14 @@ NOT_FOUND_CUSTOMER = "Klant niet gevonden."
 RESOLVED_BY_SOURCE = "Deze kaart is vanzelf afgerond: de bron heeft niets meer open staan."
 GROUP_ALREADY_OPEN = "Er staat al een open kaart voor deze groep."
 NOTHING_OPEN = "De bron heeft voor deze kaart niets meer open staan."
+IN_PROPOSAL = "Deze kaart zit in een voorstel. Haal hem daar eerst uit."
 
 # Bronnen waarvan de groep bij terugzetten opnieuw uit de bron komt.
 RECOLLECT_SOURCES = frozenset({SOURCE_SCAN, SOURCE_ANALYSIS})
 
 
 class ActionError(Exception):
-    """Ongeldig verzoek (404 of 422) met een platte Nederlandse zin."""
+    """Ongeldig verzoek (404, 409 of 422) met een platte Nederlandse zin."""
 
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
@@ -342,7 +344,10 @@ def update_card(db: Session, card: WorkItem, changes: CardChanges, *, user_id: s
 
 def delete_card(db: Session, card: WorkItem, *, user_id: str, now: datetime) -> None:
     """Eigen taak: rij weg. Automatische kaart: bron bijwerken (`dismiss`) en de kaart op
-    'removed', zodat hij als geheugen blijft bestaan en niet terugkomt."""
+    'removed', zodat hij als geheugen blijft bestaan en niet terugkomt. Een kaart in een open
+    onderdeel van een voorstel kan niet weg (409): eerst uit het voorstel halen."""
+    if cards_in_open_items(db, [card.id]):
+        raise ActionError(409, IN_PROPOSAL)
     if card.source == SOURCE_MANUAL:
         db.delete(card)
         db.flush()

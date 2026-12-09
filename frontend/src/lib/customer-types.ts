@@ -14,6 +14,8 @@ export type CustomerWebsiteItem = {
   target_blogs_per_month: number | null
   target_links_per_month: number | null
   spreadsheet_url: string | null
+  /** Handmatige sitemap-URL; alleen gebruikt als de scan zelf geen sitemap vindt. null = automatisch. */
+  sitemap_url: string | null
   created_by: string
   created_at: string
   updated_at: string

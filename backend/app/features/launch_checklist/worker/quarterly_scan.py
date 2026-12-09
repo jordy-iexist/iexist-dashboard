@@ -33,7 +33,12 @@ from app.features.launch_checklist.services.checklist_view import (
     comparison_base,
     states_for_customer,
 )
-from app.features.launch_checklist.services.discovery import discover_from_sitemaps, root_domain_of
+from app.features.launch_checklist.services.discovery import (
+    FALLBACK_SITEMAP_WARNING,
+    crawl_warning,
+    discover_from_sitemaps,
+    root_domain_of,
+)
 from app.features.launch_checklist.services.geo_extract import extract_geo
 from app.features.launch_checklist.services import bing_enrich, gsc_enrich
 from app.features.launch_checklist.services.geo_rebuild import apply_page_types
@@ -345,6 +350,7 @@ def run_quarterly_scan_task(self, scan_id: str) -> None:
         customer_id = scan.customer_website_id
         customer_name = customer.name if customer else scan.base_url
         gsc_property = customer.gsc_property if customer else None
+        fallback_sitemap_url = customer.sitemap_url if customer else None
         base_url = scan.base_url
         max_pages = int(scan.max_pages or 500)
         user_id = scan.created_by
@@ -354,17 +360,22 @@ def run_quarterly_scan_task(self, scan_id: str) -> None:
         # 1. Discovery
         _update(scan_id, status="discovering")
         discovery = discover_from_sitemaps(
-            base_url, max_urls=max_pages, on_progress=heartbeat(lambda: _update(scan_id))
+            base_url,
+            max_urls=max_pages,
+            on_progress=heartbeat(lambda: _update(scan_id)),
+            fallback_sitemap_url=fallback_sitemap_url,
         )
         if discovery.urls:
             source, seeds, follow = "sitemap", discovery.urls, False
+            if discovery.used_fallback:
+                warnings.append(FALLBACK_SITEMAP_WARNING)
             if discovery.skipped_due_to_limit:
                 warnings.append(
                     f"Sitemap bevat {discovery.skipped_due_to_limit} URL's meer dan het maximum van {max_pages}."
                 )
         else:
             source, seeds, follow = "crawl", [base_url], True
-            warnings.append("Geen sitemap gevonden: pagina's zijn gevonden door de site te crawlen.")
+            warnings.append(crawl_warning(discovery))
         _update(
             scan_id,
             status="inventory",

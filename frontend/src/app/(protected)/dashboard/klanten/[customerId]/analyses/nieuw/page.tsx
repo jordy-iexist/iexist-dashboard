@@ -4,7 +4,7 @@ import { fetchCustomerDetail } from "@/lib/customer-api"
 import type { PageSearchParams } from "@/lib/search-params"
 
 export const metadata = {
-  title: "Nieuwe analyse",
+  title: "Nieuwe top 10-analyse",
 }
 
 type NewAnalysisPageProps = {

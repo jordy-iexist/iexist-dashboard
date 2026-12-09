@@ -113,7 +113,7 @@ function Action({
       <Link
         href={analysisHref(customerId, row.brief.analysis_id, row.brief.keyword_id)}
         className={cn(linkClass, "inline-flex items-center gap-1")}
-        title="De concurrentieanalyse loopt; de brief start automatisch zodra die klaar is."
+        title="De top 10-analyse loopt; de brief start automatisch zodra die klaar is."
       >
         <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
         Analyse loopt…

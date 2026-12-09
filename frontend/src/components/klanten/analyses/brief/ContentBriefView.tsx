@@ -114,7 +114,7 @@ function Breadcrumb({
         <li aria-hidden="true">/</li>
         <li>
           <Link href={analysesHref(customerId)} className={linkClass}>
-            Concurrentieanalyse
+            Top 10-analyse
           </Link>
         </li>
         {keyword && (
@@ -464,7 +464,7 @@ export function ContentBriefView({ customerId, customerName, analysisId, keyword
 
   const analysisDate = formatShortDate(brief.analysis_date)
   const meta = [
-    analysisDate ? `Gebaseerd op analyse van ${analysisDate}` : "Gebaseerd op de concurrentieanalyse",
+    analysisDate ? `Gebaseerd op analyse van ${analysisDate}` : "Gebaseerd op de top 10-analyse",
     `doelpagina ${brief.target_url ? targetPath(brief.target_url) : "nieuwe pagina"}`,
     `status: ${STATUS_TEXT[brief.status] ?? brief.status}`,
   ]

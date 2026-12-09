@@ -2,6 +2,7 @@ import { Suspense } from "react"
 
 import { CustomerPerformance } from "@/components/klanten/dashboard/CustomerPerformance"
 import { CustomerPerformanceSkeleton } from "@/components/klanten/dashboard/CustomerPerformanceSkeleton"
+import { NextStepBanner } from "@/components/klanten/dashboard/NextStepBanner"
 import { RefreshQuickWinsButton } from "@/components/klanten/dashboard/RefreshQuickWinsButton"
 import { fetchCustomerDetail } from "@/lib/customer-api"
 
@@ -40,6 +41,8 @@ export default async function KlantDetailPage({ params }: KlantDetailPageProps) 
         </div>
         <RefreshQuickWinsButton customerId={customer.id} />
       </header>
+
+      <NextStepBanner key={customer.id} customerId={customer.id} />
 
       <Suspense key={customer.id} fallback={<CustomerPerformanceSkeleton />}>
         <div className="space-y-6">

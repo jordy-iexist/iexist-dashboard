@@ -38,6 +38,9 @@ type Placement = { status: WorkStatus; index: number }
 /** Velden die de score raken; optimistisch bij te werken. */
 type ScoreFields = { severity: WorkSeverity; effort: WorkEffort }
 
+/** Uitkomst van verwijderen; `message` is de foutzin (van de backend). */
+export type DeleteResult = { ok: true } | { ok: false; message: string }
+
 export type BoardNoticeState = {
   id: number
   tone: "info" | "error"
@@ -91,6 +94,7 @@ function toCard(detail: WorkCardDetail): WorkCard {
     resolved_by_source: detail.resolved_by_source,
     done_at: detail.done_at,
     created_at: detail.created_at,
+    proposal: detail.proposal ?? null,
   }
 }
 
@@ -485,17 +489,21 @@ export function useWorkBoard({
     [apply, enqueue, showNotice]
   )
 
-  /** Verwijdert een kaart (komt niet terug). */
+  /**
+   * Verwijdert een kaart (komt niet terug). Bij een fout de zin van de backend, bijv. de 409 als
+   * de kaart in een voorstel zit.
+   */
   const remove = useCallback(
-    (cardId: string): Promise<boolean> =>
-      enqueue(async () => {
+    (cardId: string): Promise<DeleteResult> =>
+      enqueue(async (): Promise<DeleteResult> => {
         try {
           await deleteCard(cardId)
           apply({ type: "remove", cardId })
-          return true
+          return { ok: true }
         } catch (error) {
-          showNotice({ tone: "error", message: errorMessage(error) })
-          return false
+          const message = errorMessage(error)
+          showNotice({ tone: "error", message })
+          return { ok: false, message }
         }
       }),
     [apply, enqueue, showNotice]

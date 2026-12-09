@@ -15,7 +15,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import LaunchScan, LaunchScanPage
+from app.db.models import CustomerWebsite, LaunchScan, LaunchScanPage
 from app.features.launch_checklist.services import golive_probes, inventory
 from app.features.launch_checklist.services.discovery import DiscoveryResult
 from app.features.launch_checklist.services.golive_checks import (
@@ -275,6 +275,8 @@ class GoLiveWorkerTest(unittest.TestCase):
 
         LaunchScan.__table__.create(engine)
         LaunchScanPage.__table__.create(engine)
+        # De worker leest de terugval-sitemap van de klant (`sitemap_url`).
+        CustomerWebsite.__table__.create(engine)
         self.Session = sessionmaker(bind=engine)
 
     def add_scan(self, **fields):
@@ -332,6 +334,24 @@ class GoLiveWorkerTest(unittest.TestCase):
         run_probes.assert_called_once()
         with self.Session() as db:
             self.assertEqual(db.query(LaunchScanPage).filter(LaunchScanPage.scan_id == scan_id).count(), 2)
+
+    def test_profile_sitemap_is_passed_and_reported(self):
+        now = datetime.now(timezone.utc)
+        with self.Session() as db:
+            db.add(CustomerWebsite(id="klant-1", name="Klant", base_url=HOME, domain="klant.nl",
+                                   sitemap_url="https://www.klant.nl/kaart.xml", created_by="user-1",
+                                   created_at=now, updated_at=now))
+            db.commit()
+        scan_id = self.add_scan()
+        p1, p2, p3, p4 = self.patches()
+        with p1, p2 as discover, p3, p4:
+            discover.return_value.used_fallback = True
+            discover.return_value.fallback_tried = True
+            golive_scan.run_golive_scan_task.run(scan_id)
+        self.assertEqual(discover.call_args.kwargs["fallback_sitemap_url"], "https://www.klant.nl/kaart.xml")
+        scan = self.scan(scan_id)
+        self.assertEqual(scan.status, "completed", scan.error_message)
+        self.assertIn(golive_scan.FALLBACK_SITEMAP_WARNING, scan.warnings)
 
     def test_soft_timeout_marks_failed(self):
         scan_id = self.add_scan()

@@ -265,13 +265,10 @@ def usable_monitor(sample: MonitorSample | None, *, customer: str, now: datetime
 
 def _apply_monitor(raw: Raw, sample: MonitorSample, customer: str) -> None:
     """Zet de steekproef en de bronvelden uit de controle (overschrijft een vorige steekproef)."""
-    serps = monitor_serps(sample.serps, customer)
-    positions = {rankings.keyword_key(s.keyword): s.customer_position for s in sample.serps}
-    raw.serps = serps
+    raw.serps = monitor_serps(sample.serps, customer)
     raw.serps_source = "monitor"
     raw.serps_run_id = sample.run_id
     raw.serps_run_at = sample.run_at
-    raw.serps_customer = {keyword: positions.get(rankings.keyword_key(keyword)) for keyword in serps}
 
 
 def _clear_sample(raw: Raw) -> None:
@@ -279,7 +276,6 @@ def _clear_sample(raw: Raw) -> None:
     raw.serps_source = None
     raw.serps_run_id = None
     raw.serps_run_at = None
-    raw.serps_customer = None
 
 
 def collect_candidates(

@@ -25,6 +25,7 @@ def to_customer_website_item(record: dict) -> CustomerWebsiteItem:
         tone_of_voice=record.get("tone_of_voice"),
         # Een onbekende waarde in de kolom wordt "niet vastgelegd".
         form_of_address=record.get("form_of_address") if record.get("form_of_address") in ("je", "u") else None,
+        sitemap_url=record.get("sitemap_url"),
         created_by=str(record["created_by"]),
         created_at=record["created_at"],
         updated_at=record["updated_at"],

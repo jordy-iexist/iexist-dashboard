@@ -280,7 +280,7 @@ function BriefButton({
       <Button asChild variant="outline" className={cn("font-semibold", className)}>
         <Link
           href={analysisHref(customerId, brief.analysis_id, brief.keyword_id)}
-          title="De concurrentieanalyse loopt; de brief start automatisch zodra die klaar is."
+          title="De top 10-analyse loopt; de brief start automatisch zodra die klaar is."
         >
           <Loader2 className="animate-spin" aria-hidden="true" />
           Analyse loopt…
@@ -532,7 +532,7 @@ function DetailScreen({ customerId, customerName, domain, keyword }: ZoekwoordDe
                     </div>
                   }
                 >
-                  <span className="font-medium">Concurrentieanalyse gestart voor “{title}”.</span> De brief start
+                  <span className="font-medium">Top 10-analyse gestart voor “{title}”.</span> De brief start
                   automatisch zodra de analyse klaar is.
                 </Notice>
               )}

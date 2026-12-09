@@ -11,9 +11,11 @@ bijwerken (de taak leest ze één keer bij de start).
 2. Kandidaten ophalen (`collect.collect_candidates`); een Ahrefs-fout hier = run `failed`. Met
    een bruikbare controle in Monitoring (status `done`, hooguit `MONITOR_RUN_MAX_AGE_DAYS` oud,
    genoeg zoekwoorden) komt de steekproef uit die top 10 en vervalt Ahrefs organic-competitors.
-3. Domeinen laten indelen door Claude (`ai.classify_domains`); bij mode "reuse" alleen nieuwe.
-   Een oordeel uit Monitoring (`domain_judgments`) bepaalt daarna de uitsluiting.
-4. Cijfers per domein (`collect.collect_metrics`).
+3. Domeinen laten indelen door Claude (`ai.classify_domains`, per `CLASSIFY_BATCH`); bij mode
+   "reuse" alleen nieuwe. Een oordeel uit Monitoring (`domain_judgments`) bepaalt daarna de
+   uitsluiting.
+4. Cijfers per domein (`collect.collect_metrics`), alleen voor de vijf en de handmatige
+   concurrenten (`compute.metrics_domains`): de overige rijen kosten geen units.
 5. Heatmap: zoekwoorden laten indelen (`ai.assign_keywords`) en nacontroleren.
 6. Momentopname berekenen (`compute.build_snapshot`).
 7. Samenvatting "Kansen" (`ai.summarize`).
@@ -53,6 +55,7 @@ from app.features.keywords.mappers import (
 )
 from app.features.keywords.schemas import (
     ACTIVE_OVERVIEW_STATUSES,
+    CLASSIFY_BATCH,
     COUNTRY,
     DomainClass,
     Heatmap,
@@ -264,22 +267,24 @@ def _run(customer_id: str, mode: RefreshMode) -> None:
         raise _Failed(AHREFS_FAILED_MESSAGE.format(detail=exc)) from exc
     items = compute.candidates(raw, customer_domain=ctx.domain, manual_domains=ctx.manual)
 
-    # 3. Domeinen indelen; bij "reuse" alleen wat nog geen oordeel heeft.
+    # 3. Domeinen indelen; bij "reuse" alleen wat nog geen oordeel heeft. Per portie van
+    # CLASSIFY_BATCH; na een fout stopt het indelen (wat al lukte blijft staan).
     known = {item.domain for item in items}
     classes = {domain: value for domain, value in ctx.previous_classes.items() if domain in known}
     todo = [item for item in items if item.domain not in classes]
     if claude_ready and todo:
         _update(customer_id, status="classifying")
-        try:
-            result, call_usage, model = ai.classify_domains(
-                todo, customer_domain=ctx.domain, company_type=ctx.profile.company_type,
-                service_area=ctx.profile.service_area,
-            )
-        except AnthropicServiceError as exc:
-            logger.warning("Concurrenten %s: Claude-fout bij het indelen (%s)", customer_id, exc.code)
-            claude_source = SourceInfo(state="error", message=exc.message)
-            warnings.append(CLASSIFY_FAILED_WARNING)
-        else:
+        for start in range(0, len(todo), CLASSIFY_BATCH):
+            try:
+                result, call_usage, model = ai.classify_domains(
+                    todo[start:start + CLASSIFY_BATCH], customer_domain=ctx.domain,
+                    company_type=ctx.profile.company_type, service_area=ctx.profile.service_area,
+                )
+            except AnthropicServiceError as exc:
+                logger.warning("Concurrenten %s: Claude-fout bij het indelen (%s)", customer_id, exc.code)
+                claude_source = SourceInfo(state="error", message=exc.message)
+                warnings.append(CLASSIFY_FAILED_WARNING)
+                break
             classes.update(result)
             usage.add(call_usage, model)
     # Het oordeel uit Monitoring wint voor de uitsluiting (zie `_apply_judgments`).
@@ -288,11 +293,10 @@ def _run(customer_id: str, mode: RefreshMode) -> None:
     # 4. Cijfers per domein; top 10-zoekwoorden alleen als er een heatmap komt.
     _update(customer_id, status="collecting")
     top5 = compute.select_top5(items, classes, ctx.overrides)
-    excluded = compute.shown_excluded(items, classes, ctx.overrides)
     services = ctx.services
     with_heatmap = bool(services) and claude_ready
     raw = collect.collect_metrics(raw, base_url=ctx.base_url, country=COUNTRY,
-                                  domains=_dedupe(top5 + excluded + ctx.manual),
+                                  domains=compute.metrics_domains(items, classes, ctx.overrides, top5),
                                   keyword_domains=list(top5) if with_heatmap else [], budget=budget)
 
     # 5. Heatmap: zoekwoorden indelen bij de diensten en nacontroleren.

@@ -11,6 +11,7 @@ eerste in de zin met "(en N andere)" erachter.
 | werk    | middel| kaart > 7 dagen in Review, of ernst hoog > 14 dagen in Te doen       | work_board      |
 | rapport | middel| dag 1–7: geen voltooid rapport van vorige maand; of dat is mislukt   | monthly_report  |
 | update  | middel| Google-update loopt, of is ≤ 7 dagen geleden aangekondigd/afgerond   | google_updates  |
+| voorstel| middel| klant heeft een open vraag bij een voorstel, of reactiedatum verstreken | proposals      |
 
 Bij "werk" tellen beide termijnen vanaf de laatste wijziging van de kaart (`updated_at`), zodat
 een oude kans die net naar Te doen is gezet niet meteen een signaal geeft. Kansen en voorstellen
@@ -33,7 +34,8 @@ KIND_FAILURE = "storing"
 KIND_WORK = "werk"
 KIND_REPORT = "rapport"
 KIND_UPDATE = "update"
-KINDS: tuple[str, ...] = (KIND_DROP, KIND_FAILURE, KIND_WORK, KIND_REPORT, KIND_UPDATE)
+KIND_PROPOSAL = "voorstel"
+KINDS: tuple[str, ...] = (KIND_DROP, KIND_FAILURE, KIND_WORK, KIND_REPORT, KIND_UPDATE, KIND_PROPOSAL)
 
 SEVERITY_HIGH = "hoog"
 SEVERITY_MEDIUM = "middel"
@@ -46,6 +48,7 @@ KIND_SEVERITY: dict[str, str] = {
     KIND_WORK: SEVERITY_MEDIUM,
     KIND_REPORT: SEVERITY_MEDIUM,
     KIND_UPDATE: SEVERITY_MEDIUM,
+    KIND_PROPOSAL: SEVERITY_MEDIUM,
 }
 
 LINK_CUSTOMER_HOME = "customer_home"
@@ -54,6 +57,7 @@ LINK_CUSTOMER_PROFILE = "customer_profile"
 LINK_SEO_GEO = "seo_geo"
 LINK_WORK_BOARD = "work_board"
 LINK_GOOGLE_UPDATES = "google_updates"
+LINK_PROPOSALS = "proposals"
 LINK_NONE = "none"
 
 # Sleutel van een bureaubreed signaal in het id ("storing:bureau:search_console").
@@ -89,6 +93,8 @@ GSC_NO_PROPERTY = "Staat niet in Search Console"
 GSC_PROPERTY_INACCESSIBLE = "Geen toegang (meer) tot de gekozen Search Console-property"
 PRT_ERROR = "Posities niet opgehaald uit ProRankTracker"
 MONITOR_FAILED = "Sitemap-monitor mislukt"
+PROPOSAL_QUESTION = "Klant heeft een vraag bij het voorstel"
+PROPOSAL_OVERDUE = "Reactiedatum van het voorstel is verstreken"
 
 
 @dataclass(frozen=True)
@@ -256,6 +262,20 @@ def report_signal(
     return _signal(KIND_REPORT, customer_id, customer_name, text, LINK_MONTHLY_REPORT, month=month)
 
 
+def proposal_signal(customer_id: str, customer_name: str, open_questions: int, overdue: int) -> Signal | None:
+    """Voorstel: `open_questions` = voorstellen met een open vraag van de klant (answered, keuze
+    vraag, nog niet afgehandeld), `overdue` = gedeelde voorstellen met een verstreken
+    reactiedatum. Een open vraag gaat voor; de rest staat erachter als "(en N andere)"."""
+    if open_questions > 0:
+        first = PROPOSAL_QUESTION
+    elif overdue > 0:
+        first = PROPOSAL_OVERDUE
+    else:
+        return None
+    return _signal(KIND_PROPOSAL, customer_id, customer_name,
+                   with_more(first, open_questions + overdue - 1), LINK_PROPOSALS)
+
+
 def bureau_signal(bureau_key: str, text: str) -> Signal:
     """Storing van een koppeling van het hele bureau: geen klant en geen link."""
     return Signal(
@@ -319,6 +339,7 @@ __all__ = [
     "drop_signal",
     "failure_signal",
     "google_update_signal",
+    "proposal_signal",
     "report_signal",
     "sort_signals",
     "work_signal",

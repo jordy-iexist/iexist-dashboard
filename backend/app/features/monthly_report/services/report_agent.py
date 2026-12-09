@@ -8,8 +8,8 @@ Claude-aanroep via `parse_structured`, geen tools en geen agent-lus: alle invoer
 "Wat we deden", "Volgende maand" en opmerkingen voor de specialist die het rapport naloopt).
 
 Pure promptbouw (`build_report_prompt`), `parse_structured`, pure naverwerking
-(`postprocess_report`). De prompt heeft de blokken <klant>, <cijfers>, <gedaan> (id's W1…) en
-<openstaand> (id's N1…). In <cijfers> staan alleen tegels met een bruikbare toestand
+(`postprocess_report`). De prompt heeft de blokken <klant>, <cijfers>, <posities> en <ai> (alleen
+als die onderdelen `ok` zijn), <gedaan> (id's W1…) en <openstaand> (id's N1…). In <cijfers> staan alleen tegels met een bruikbare toestand
 (`USABLE_METRIC_STATES`), met verschil en percentage al uitgeschreven: het model rekent niets.
 
 De naverwerking controleert wat het model schreef en meldt het als review-opmerking
@@ -41,6 +41,7 @@ from app.features.customers.profile import MAX_AVOID_WORD_CHARS, MAX_TEXT_CHARS,
 from app.features.monthly_report.schemas import (
     METRIC_ORDER,
     USABLE_METRIC_STATES,
+    KeywordRow,
     Metric,
     Period,
     ReportData,
@@ -49,6 +50,7 @@ from app.features.monthly_report.schemas import (
     ReviewNote,
     WorkGroup,
 )
+from app.features.monthly_report.services.periods import today_local
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
 
@@ -301,6 +303,14 @@ def _metric_lines(key: str, metric: Metric) -> list[str]:
     if key == "top10":
         total = f" (van {_thousands(metric.total)} gevolgde zoekwoorden)" if metric.total is not None else ""
         return [f"- Zoekwoorden in de top 10 van Google{total}: {value}" + _comparison(metric, "een maand eerder")]
+    if key == "ai_mentions" and metric.total_label == "antwoorden":
+        # Telling per antwoord (vraag × AI-platform), zoals het scherm AI-zichtbaarheid.
+        of = f" van de {_thousands(metric.total)}" if metric.total is not None else ""
+        return [
+            f"- Genoemd door AI (we stellen vaste vragen aan AI-assistenten zoals ChatGPT, elke vraag op "
+            f"meerdere platforms; telt in hoeveel van die antwoorden de klant wordt genoemd): {value}{of} "
+            "antwoorden" + _comparison(metric, "vorige maand")
+        ]
     if key == "ai_mentions":
         of = f" van de {_thousands(metric.total)}" if metric.total is not None else ""
         return [
@@ -321,6 +331,87 @@ def _metrics_block(data: ReportData) -> list[str]:
     if len(lines) == 1:
         lines.append("Geen cijfers beschikbaar voor deze maand.")
     lines.append("</cijfers>")
+    return lines
+
+
+MAX_MOVERS = 5
+
+
+def _rank_text(position: int | None, max_position: int | None) -> str:
+    if position is not None:
+        return f"positie {_thousands(position)}"
+    return f"niet in de top {max_position}" if max_position else "niet gevonden"
+
+
+def _mover_line(row: KeywordRow, max_position: int | None) -> str:
+    keyword = _safe(row.keyword, MAX_KEYWORD_CHARS)
+    steps = abs((row.previous or 0) - (row.position or 0))
+    direction = "omhoog" if row.status == "up" else "omlaag"
+    places = "1 plaats" if steps == 1 else f"{_thousands(steps)} plaatsen"
+    text = (f'- "{keyword}": van {_rank_text(row.previous, max_position)} naar '
+            f"{_rank_text(row.position, max_position)} ({places} {direction})")
+    if row.clicks is not None:
+        text += f"; klikken: {_thousands(row.clicks)}"
+        if row.clicks_previous is not None:
+            text += f" (vorige periode: {_thousands(row.clicks_previous)})"
+    return text
+
+
+def _positions_block(data: ReportData) -> list[str]:
+    """<posities>: tellers en de grootste stijgers en dalers met hun klikken (alleen bij `ok`)."""
+    positions = data.positions
+    if positions is None or positions.state != "ok" or positions.counts is None:
+        return []
+    counts = positions.counts
+    if positions.source == "monitor":
+        compared = (f"vergeleken met de controle van {_day_label(positions.compared_to)}"
+                    if positions.compared_to else "zonder eerdere controle om mee te vergelijken")
+        source = f"Bron: onze eigen controle van de top 10 in Google, {compared}"
+    else:
+        source = "Bron: ProRankTracker (de top 100 van Google), vergeleken met een maand eerder"
+    lines = [
+        "<posities>",
+        source,
+        f"Gevolgde zoekwoorden: {_thousands(positions.total)}; in de top 3: {_thousands(counts.top3)}; "
+        f"in de top 10: {_thousands(counts.top10)}; gestegen: {_thousands(counts.improved)}; "
+        f"gedaald: {_thousands(counts.declined)}; nieuw gevonden: {_thousands(counts.new)}; "
+        f"niet meer gevonden: {_thousands(counts.lost)}",
+    ]
+    rows = positions.keywords
+    risers = sorted((r for r in rows if r.status == "up"), key=lambda r: (r.position - r.previous, r.keyword))
+    fallers = sorted((r for r in rows if r.status == "down"), key=lambda r: (r.previous - r.position, r.keyword))
+    for title, movers in (("Grootste stijgers:", risers), ("Grootste dalers:", fallers)):
+        if movers:
+            lines.append(title)
+            lines += [_mover_line(row, positions.max_position) for row in movers[:MAX_MOVERS]]
+    lines.append("</posities>")
+    return lines
+
+
+def _ai_block(data: ReportData) -> list[str]:
+    """<ai>: genoemd x van y, het verschil met vorige maand en het sterkste platform (alleen bij `ok`)."""
+    ai = data.ai
+    if ai is None or ai.state != "ok" or ai.mentioned is None or not ai.total:
+        return []
+    when = f"Laatste meting: {_day_label(today_local(ai.measured_at).isoformat())}. " if ai.measured_at else ""
+    line = (f"{when}De klant werd genoemd in {_thousands(ai.mentioned)} van de {_thousands(ai.total)} antwoorden "
+            "van AI-assistenten (vaste vragen, elk op meerdere platforms)")
+    if ai.mentioned_previous is not None:
+        of = f" van de {_thousands(ai.total_previous)}" if ai.total_previous is not None else ""
+        line += (f"; vorige maand: {_thousands(ai.mentioned_previous)}{of}; verschil: "
+                 f"{_signed(ai.mentioned - ai.mentioned_previous)}")
+    else:
+        line += "; vorige maand: onbekend"
+    lines = ["<ai>", line]
+    if ai.cited is not None:
+        lines.append(f"Met een link naar de website van de klant: {_thousands(ai.cited)} van de "
+                     f"{_thousands(ai.total)} antwoorden")
+    best = max((p for p in ai.platforms if p.total and p.mentioned),
+               key=lambda p: (p.mentioned / p.total, p.mentioned), default=None)
+    if best is not None:
+        lines.append(f"Sterkste platform: {_safe(best.label, MAX_LABEL_CHARS)} (genoemd in "
+                     f"{_thousands(best.mentioned)} van de {_thousands(best.total)} antwoorden)")
+    lines.append("</ai>")
     return lines
 
 
@@ -460,6 +551,9 @@ uitzoeken of schrappen. Schrijf daarom alleen wat in de gegevens staat.
 - <klant>: naam, domein, SEO-doelen en wat we over het bedrijf weten.
 - <cijfers>: de cijfers van deze maand met de vergelijking met de periode ervoor. Verschillen \
 en percentages zijn al uitgerekend en kloppen. Een cijfer dat hier niet staat, hebben we niet.
+- <posities> (als die er is): de posities van de gevolgde zoekwoorden in Google, met de \
+grootste stijgers en dalers en hun klikken. Gebruik hooguit een of twee opvallende voorbeelden.
+- <ai> (als die er is): hoe vaak AI-assistenten zoals ChatGPT de klant noemen.
 - <gedaan> (id's W1, W2, ...): het werk dat het bureau deze maand heeft afgerond.
 - <openstaand> (id's N1, N2, ...): werk dat goedgekeurd is of klaarstaat voor de komende tijd.
 
@@ -488,7 +582,7 @@ Is er niets te melden, geef dan een lege lijst.
 
 ## Regels
 De specialist moet elk getal kunnen terugvinden en de code controleert elk getal in de tekst. \
-Gebruik daarom alleen getallen die letterlijk in <cijfers>, <gedaan> of <openstaand> staan, \
+Gebruik daarom alleen getallen die letterlijk in <cijfers>, <posities>, <ai>, <gedaan> of <openstaand> staan, \
 geschreven in cijfers zoals daar (1.240, niet "ruim twaalfhonderd"). Reken zelf niets uit: \
 geen sommen, geen nieuwe verschillen of percentages. Een percentage mag je noemen zoals het er \
 staat of in de afgeronde vorm die erbij staat.
@@ -587,6 +681,10 @@ class ReportPrompt:
     has_leads: bool
 
 
+def _optional(lines: list[str]) -> list[str]:
+    return [*lines, ""] if lines else []
+
+
 def build_report_prompt(data: ReportData, customer: ReportCustomer) -> ReportPrompt:
     """De prompt (puur)."""
     leads = has_leads(data)
@@ -604,6 +702,8 @@ def build_report_prompt(data: ReportData, customer: ReportCustomer) -> ReportPro
         "",
         *_metrics_block(data),
         "",
+        *_optional(_positions_block(data)),
+        *_optional(_ai_block(data)),
         *work_lines,
         "",
         *next_lines,

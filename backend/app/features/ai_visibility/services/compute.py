@@ -942,6 +942,10 @@ def _mean_between(daily: list[dict[str, Any]], start: date, end: date) -> float 
     return sum(values) / len(values) if values else None
 
 
+# Openbaar voor het maandrapport (genoemd-% per week).
+mean_between = _mean_between
+
+
 def _verdict(diff: float, margin: float) -> str:
     """`margin` is de marge van één weekgemiddelde; het verschil van twee onafhankelijke
     weekgemiddelden heeft een marge van √2 × die marge."""

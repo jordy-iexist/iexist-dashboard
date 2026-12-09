@@ -198,7 +198,11 @@ def apply_classification(output: ClassifyOut, items: list[Candidate]) -> dict[st
 def classify_domains(
     items: list[Candidate], *, customer_domain: str, company_type: str, service_area: str
 ) -> tuple[dict[str, DomainClass], dict, str | None]:
-    """Bereik en vergelijkingssite per kandidaat. Domeinen zonder oordeel ontbreken."""
+    """Bereik en vergelijkingssite per kandidaat, in één aanroep. Domeinen zonder oordeel ontbreken.
+
+    De aanroepers delen lange lijsten op (`CLASSIFY_BATCH` in de worker, `JUDGE_BATCH` in
+    Monitoring, beide 100): bij 100 domeinen is `max_tokens` 19.000, ruim onder `MAX_TOKENS_CAP`.
+    """
     if not items:
         return {}, {}, None
     prompt = build_classify_prompt(items, customer_domain=customer_domain, company_type=company_type,

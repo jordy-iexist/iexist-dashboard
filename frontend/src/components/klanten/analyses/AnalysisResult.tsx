@@ -188,7 +188,7 @@ function ResultHeader({
       {briefError && <ErrorBlock>De content brief kon niet worden gestart: {briefError}</ErrorBlock>}
 
       <h1 className="text-2xl font-bold tracking-tight break-words sm:text-3xl">
-        {info ? `“${info.keyword}”` : "Concurrentieanalyse"}
+        {info ? `“${info.keyword}”` : "Top 10-analyse"}
       </h1>
 
       <p className="flex flex-wrap gap-x-1.5 text-sm text-muted-foreground">
@@ -315,7 +315,7 @@ function NewAnalysisButton({ customerId, keywords }: { customerId: string; keywo
     <Button asChild size="sm" variant="outline" className="font-semibold">
       <Link href={newAnalysisHref(customerId, keywords)}>
         <Plus />
-        Nieuwe analyse
+        Nieuwe top 10-analyse
       </Link>
     </Button>
   )
@@ -716,7 +716,7 @@ function BackLink({ customerId, customerName }: { customerId: string; customerNa
       <ol className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
         <li>
           <Link href={analysesHref(customerId)} className="underline-offset-2 hover:text-foreground hover:underline">
-            Analyses
+            Top 10-analyse
           </Link>
         </li>
         <li aria-hidden="true">/</li>

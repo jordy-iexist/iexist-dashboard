@@ -12,6 +12,8 @@ en teruggedraaid, en het overzicht gaat door met de opgeslagen kaarten.
 
 Het signaal "update" komt uit `google_updates/services/current.py`. Een fout daarin (bijvoorbeeld
 een ontbrekende tabel) wordt gelogd en teruggedraaid; het overzicht gaat dan door zonder dat signaal.
+Zo ook het signaal "voorstel" (open vraag van de klant of verstreken reactiedatum, zie
+`_proposals`).
 """
 from __future__ import annotations
 
@@ -29,6 +31,8 @@ from app.db.models import (
     LaunchScan,
     LaunchSitemapSnapshot,
     MonthlyReport,
+    Proposal,
+    ProposalItem,
     WorkItem,
 )
 from app.features.agency_overview.services import signals as sig
@@ -40,6 +44,7 @@ from app.features.launch_checklist.services.golive_checklist import MONITOR_PHAS
 from app.features.launch_checklist.services.gsc_enrich import resolve_property
 from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.monthly_report.services.periods import month_of, previous_month
+from app.features.proposals.services.state import CHOICE_VRAAG, STATUS_ANSWERED, STATUS_SHARED
 from app.features.work_queue.services.board import sync_board
 from app.features.work_queue.services.types import (
     EXECUTION_STATUSES,
@@ -215,6 +220,42 @@ def _google_update_signal(db: Session, now: datetime) -> sig.Signal | None:
     return sig.google_update_signal(current.id, current.state, current.title, current.day)
 
 
+# --- voorstellen --------------------------------------------------------------------------
+
+def _proposals(db: Session, today: date) -> tuple[Counter, Counter]:
+    """(voorstellen met een open vraag per klant, gedeelde voorstellen met een verstreken
+    reactiedatum per klant). Breekt het overzicht nooit: een fout wordt gelogd en teruggedraaid,
+    en dan zijn er geen voorstelsignalen."""
+    questions: Counter = Counter()
+    overdue: Counter = Counter()
+    try:
+        question_rows = (
+            db.query(Proposal.customer_website_id, Proposal.id)
+            .join(ProposalItem, ProposalItem.proposal_id == Proposal.id)
+            .filter(
+                Proposal.status == STATUS_ANSWERED,
+                ProposalItem.choice == CHOICE_VRAAG,
+                ProposalItem.resolved_at.is_(None),
+            )
+            .distinct()
+            .all()
+        )
+        overdue_rows = (
+            db.query(Proposal.customer_website_id)
+            .filter(Proposal.status == STATUS_SHARED, Proposal.reply_by.isnot(None), Proposal.reply_by < today)
+            .all()
+        )
+    except Exception:  # noqa: BLE001 - het bureau-overzicht mag hier nooit door mislukken
+        logger.exception("Bureau-overzicht: voorstellen voor het signaal niet gelezen")
+        db.rollback()
+        return Counter(), Counter()
+    for customer_id, _proposal_id in question_rows:
+        questions[customer_id] += 1
+    for (customer_id,) in overdue_rows:
+        overdue[customer_id] += 1
+    return questions, overdue
+
+
 # --- overzicht ----------------------------------------------------------------------------
 
 def _customer_row(customer: CustomerWebsite, snapshot: CustomerRankSnapshot | None,
@@ -249,6 +290,7 @@ def build_overview(db: Session, today: date | datetime | None = None) -> dict[st
     sync_board(db, now)
     # Vóór de andere queries: een rollback bij een fout laat dan geen verlopen objecten achter.
     update_signal = _google_update_signal(db, now)
+    proposal_questions, proposal_overdue = _proposals(db, local_today)
 
     def _existed_before(customer: Any, day: date) -> bool:
         """Klant bestond al vóór `day` (Amsterdam); een klant van deze maand heeft geen rapport over de vorige."""
@@ -291,6 +333,7 @@ def build_overview(db: Session, today: date | datetime | None = None) -> dict[st
             sig.work_signal(cid, name, review_stale[cid], todo_stale[cid]),
             sig.report_signal(cid, name, month=report_month, status=report_status.get(cid), today=local_today)
             if _existed_before(customer, local_today.replace(day=1)) else None,
+            sig.proposal_signal(cid, name, proposal_questions[cid], proposal_overdue[cid]),
         )
         signals.extend(s for s in candidates if s is not None)
     signals = sig.sort_signals(signals)

@@ -15,9 +15,6 @@ import {
   Search,
   ListChecks,
   Swords,
-  Newspaper,
-  Globe,
-  Radar,
   ChartLine,
   ChevronLeft,
   ChevronRight,
@@ -46,6 +43,11 @@ import {
   Megaphone,
   Binoculars,
   History,
+  Wrench,
+  Plug,
+  Hammer,
+  Send,
+  Route,
   type LucideIcon,
 } from "lucide-react";
 
@@ -97,18 +99,11 @@ import {
   type SeoGeoSlug,
 } from "@/lib/seo-geo-sections";
 import { settingsNavGroups } from "@/components/settings/settings-nav-items";
-import { WORK_BOARD_URL, workBoardHref } from "@/lib/work-queue";
+import { BOARD_PARAMS, WORK_BOARD_URL, workBoardHref } from "@/lib/work-queue";
+import { PROPOSALS_URL, proposalsHref } from "@/lib/proposals";
 import { AGENCY_OVERVIEW_URL } from "@/lib/agency-overview";
 import { GOOGLE_UPDATES_URL } from "@/lib/google-updates";
 import { Pill } from "@/components/livegang/shared";
-
-const menuItems = [
-  {
-    title: "Dashboard",
-    url: "/dashboard",
-    icon: LayoutDashboard,
-  },
-];
 
 const CUSTOMERS_URL = "/dashboard/klanten";
 const SEO_GEO_URL = SEO_GEO_BASE_URL;
@@ -121,8 +116,6 @@ const BLOG_UPLOAD_URL = "/dashboard/blogs/upload";
 const CONTENT_BRIEFS_INACTIVE_URL = "#content-briefs";
 // Past op geen enkel pad: het menu-item "Maandrapport" is dan niet actief.
 const MONTHLY_REPORT_INACTIVE_URL = "#maandrapport";
-// Past op geen enkel pad: de kop "Zoekwoorden" is dan niet actief vanwege het overzicht.
-const KEYWORD_OVERVIEW_INACTIVE_URL = "#zoekwoorden";
 // Past op geen enkel pad: het menu-item "Concurrenten" (Zoekwoorden) is dan niet actief.
 const KEYWORD_COMPETITORS_INACTIVE_URL = "#zoekwoorden-concurrenten";
 // Past op geen enkel pad: het menu-item "Themakaart" (Zoekwoorden) is dan niet actief.
@@ -138,11 +131,23 @@ const KEYWORD_RESEARCH_INACTIVE_URL = "#zoekwoorden-onderzoek";
 // Past op geen enkel pad: het menu-item "AI-zichtbaarheid" (Vindbaarheid) is dan niet actief.
 const AI_VISIBILITY_INACTIVE_URL = "#ai-zichtbaarheid";
 const SETTINGS_URL = "/dashboard/settings";
-// Past op geen enkel pad: zonder actieve klant is "Klantprofiel" nooit actief.
+// Past op geen enkel pad: "Klantprofiel" is alleen op het profiel zelf actief.
 const CUSTOMER_PROFILE_INACTIVE_URL = "#klantprofiel";
+// Past op geen enkel pad: "Koppelingen" is een anker op het profiel en licht nooit apart op.
+const CONNECTIONS_INACTIVE_URL = "#koppelingen";
+// Past op geen enkel pad: de items Search Console, Clusters, Omzetpotentieel, Top 10-analyse en
+// Kansen kiezen zijn dan niet actief.
+const SEARCH_CONSOLE_INACTIVE_URL = "#search-console";
+const CLUSTERS_INACTIVE_URL = "#clusters";
+const POTENTIAL_INACTIVE_URL = "#omzetpotentieel";
+const ANALYSES_INACTIVE_URL = "#top10-analyse";
+const CHOOSE_OPPORTUNITIES_INACTIVE_URL = "#kansen-kiezen";
+// Past op geen enkel pad: zonder actieve klant is "Monitoring" nooit actief (geen paneel).
+const MONITORING_INACTIVE_URL = "#monitoring";
+// Past op geen enkel pad: zonder actieve klant is "Aanpassingen" nooit actief.
+const CHANGES_INACTIVE_URL = "#aanpassingen";
 
 // Iconen van de subpagina's van de SEO/GEO-scan (derde niveau in het menu).
-// Radar (Monitor in de scan zelf) is hier al het icoon van de groep Vindbaarheid.
 const SEO_GEO_SECTION_ICONS: Record<SeoGeoSlug, LucideIcon> = {
   nulmeting: Gauge,
   "geo-checklist": ListTodo,
@@ -166,7 +171,7 @@ type NavLeafItem = {
   /** Adres waar de link heen gaat (kan de actieve klant bevatten). */
   href: string;
   icon: LucideIcon;
-  /** Kopje in het paneel; verschijnt boven het eerste item van elk kopje. */
+  /** Kopje in het paneel of de groep; verschijnt boven het eerste item van elk kopje. */
   heading?: string;
   /** Nog niet gebouwd: grijs, niet klikbaar, met het label "Binnenkort". */
   soon?: boolean;
@@ -175,6 +180,11 @@ type NavLeafItem = {
 type NavGroupItem = NavLeafItem & {
   /** Derde niveau: verschijnt in een eigen paneel rechts naast de sidebar. */
   children?: NavLeafItem[];
+  /**
+   * Op mobiel het item zelf tonen in plaats van het derde niveau (Monitoring: de link naar
+   * Controles staat op het Overzicht zelf).
+   */
+  keepOnMobile?: boolean;
 };
 
 type NavGroupConfig = {
@@ -218,7 +228,11 @@ function NavGroup({
   // Op mobiel is er geen ruimte voor het paneel rechts: daar staan de items
   // van het derde niveau gewoon in de groep zelf.
   const items: NavGroupItem[] = isMobile
-    ? group.items.flatMap((item) => item.children ?? [item])
+    ? group.items.flatMap((item) =>
+        item.keepOnMobile
+          ? [{ ...item, children: undefined }]
+          : (item.children ?? [item]),
+      )
     : group.items;
   const activeUrl = activeItemUrl(items, pathname);
   const onGroup =
@@ -299,9 +313,17 @@ function NavGroup({
         )}
         <CollapsibleContent>
           <SidebarMenuSub className={subMenuClass}>
-            {items.map((item) =>
-              item.soon ? (
+            {items.map((item, index) => {
+              // Kopje (bijv. "Los te gebruiken") boven het eerste item van elk kopje.
+              const heading =
+                item.heading && item.heading !== items[index - 1]?.heading ? (
+                  <span className="mt-2 mb-0.5 block px-2 text-[11px] text-white/45">
+                    {item.heading}
+                  </span>
+                ) : null;
+              return item.soon ? (
                 <SidebarMenuSubItem key={item.url}>
+                  {heading}
                   {/* Geen link en niet focusbaar. Past het label niet naast de titel,
                       dan schuift het eronder, zodat de titel leesbaar blijft. */}
                   <SidebarMenuSubButton
@@ -324,6 +346,7 @@ function NavGroup({
                 </SidebarMenuSubItem>
               ) : (
                 <SidebarMenuSubItem key={item.url}>
+                  {heading}
                   <SidebarMenuSubButton
                     asChild
                     isActive={item.url === activeUrl}
@@ -341,8 +364,8 @@ function NavGroup({
                     </Link>
                   </SidebarMenuSubButton>
                 </SidebarMenuSubItem>
-              ),
-            )}
+              );
+            })}
           </SidebarMenuSub>
         </CollapsibleContent>
       </SidebarMenuItem>
@@ -505,48 +528,40 @@ export function AppSidebar({
   const customerHomePath = activeCustomerId
     ? customerHref("home", activeCustomerId)
     : null;
-  // De concurrentieanalyse staat onder de klantpagina, maar heeft een eigen menu-item.
+  // Elk klantscherm staat onder de klantpagina, maar heeft een eigen menu-item in een fasegroep.
   const pathSection = sectionFromPathname(pathname);
+  // Werkwijze (de fases en de volgende stap): eigen item onder "Klant".
+  const onWerkwijze = pathSection === "werkwijze";
+  // Top 10-analyse (lijst, wizard en resultaat).
   const onAnalyses = pathSection === "analyses";
-  // Search Console-inzichten: ook onder de klantpagina, met een eigen menu-item.
   const onSearchConsole = pathSection === "searchConsole";
-  // Zoekwoordclusters: ook onder de klantpagina, met een eigen menu-item.
   const onClusters = pathSection === "clusters";
-  // Omzetpotentieel (ook de offerteversie): onder de klantpagina, met een eigen menu-item.
+  // Omzetpotentieel (ook de offerteversie).
   const onPotential = pathSection === "potentieel";
-  // Concurrentmonitoring (Overzicht en Controles): onder de klantpagina, met een eigen menu-item.
+  // Concurrentmonitoring (Overzicht en Controles).
   const onMonitoring =
     pathSection === "monitoring" || pathSection === "monitoringRuns";
-  // AI-zichtbaarheid: ook onder de klantpagina, met een eigen item onder Vindbaarheid.
   const onAiVisibility = pathSection === "aiZichtbaarheid";
-  // Content briefs staan ook onder de klantpagina (het overzicht, en de brief zelf onder
-  // een analyse), maar horen in het menu bij Content.
+  // Content briefs: het overzicht, en de brief zelf onder een analyse.
   const onContentBriefs = pathSection === "contentBriefs";
-  // Het maandrapport staat onder de klantpagina, maar hoort in het menu bij Rapportage.
   const onMonthlyReport = pathSection === "maandrapport";
-  // Het overzicht van Zoekwoorden (de stappen) staat onder de klantpagina; de kop van de groep
-  // "Zoekwoorden" linkt ernaartoe en is daar actief.
-  const onKeywordOverview = pathSection === "zoekwoorden";
-  // Zoekwoorden › Concurrenten staat onder de klantpagina, maar heeft een eigen groep in het menu.
   const onKeywordCompetitors = pathSection === "zoekwoordConcurrenten";
-  // Zoekwoorden › Themakaart: idem, met een eigen item in die groep.
   const onKeywordThemeMap = pathSection === "zoekwoordThemakaart";
-  // Zoekwoorden › Content gap: idem, met een eigen item in die groep.
   const onKeywordContentGap = pathSection === "zoekwoordContentGap";
-  // Zoekwoorden › Zoekwoordkansen: idem.
   const onKeywordOpportunities = pathSection === "zoekwoordKansen";
-  // Zoekwoorden › Zoekwoorddetail: idem.
   const onKeywordDetail = pathSection === "zoekwoordDetail";
-  // Zoekwoorden › Zoekwoordonderzoek: idem.
   const onKeywordResearch = pathSection === "zoekwoordOnderzoek";
-  // Het klantprofiel staat onder de klantpagina, maar hoort in het menu bij Instellingen.
   const onProfile = pathSection === "profiel";
-  const onSettings = pathname.startsWith(SETTINGS_URL) || onProfile;
+  // Kansen kiezen: het bord, gefilterd op een klant (zonder filter is het de Werkvoorraad van het bureau).
+  const onChooseOpportunities =
+    pathname === WORK_BOARD_URL && Boolean(searchParams.get(BOARD_PARAMS.customer));
+  const onSettings = pathname.startsWith(SETTINGS_URL);
   const isPathActive = (url: string): boolean => {
     if (url === "/dashboard") {
       return (
         pathname === "/dashboard" ||
         (customerHomePath !== null &&
+          !onWerkwijze &&
           !onAnalyses &&
           !onSearchConsole &&
           !onClusters &&
@@ -555,7 +570,6 @@ export function AppSidebar({
           !onAiVisibility &&
           !onContentBriefs &&
           !onMonthlyReport &&
-          !onKeywordOverview &&
           !onKeywordCompetitors &&
           !onKeywordThemeMap &&
           !onKeywordContentGap &&
@@ -569,67 +583,56 @@ export function AppSidebar({
     }
     return pathname.startsWith(url);
   };
-  const menuHref = (url: string) =>
-    url === "/dashboard" ? hrefFor("home", url) : url;
 
+  // Monitoring opent een eigen paneel met Overzicht en Controles. Zonder actieve
+  // klant is er geen paneel: dan is het item de link naar de klantenlijst.
+  // "Controles" heeft het langere adres, dus op een controle is alleen dat item actief.
+  const monitoringItem: NavGroupItem | null = activeCustomerId
+    ? {
+        title: "Monitoring",
+        url: customerHref("monitoring", activeCustomerId),
+        href: customerHref("monitoring", activeCustomerId),
+        icon: Binoculars,
+        keepOnMobile: true,
+        children: [
+          {
+            title: "Overzicht",
+            url: customerHref("monitoring", activeCustomerId),
+            href: customerHref("monitoring", activeCustomerId),
+            icon: Binoculars,
+          },
+          {
+            title: "Controles",
+            url: customerHref("monitoringRuns", activeCustomerId),
+            href: customerHref("monitoringRuns", activeCustomerId),
+            icon: History,
+          },
+        ],
+      }
+    : null;
+
+  // Groepen per fase van Werkwijze. Een item met een klant in het adres heeft geen vast
+  // voorvoegsel: op dat scherm telt het huidige pad als het adres, anders een adres dat
+  // op geen enkel pad past.
   const navGroups: NavGroupConfig[] = [
     {
-      title: "Zoekwoorden",
-      icon: TextSearch,
-      // De kop opent het overzicht met de stappen; zonder klant de klantenlijst (zoals de items).
-      href: hrefFor("zoekwoorden", CUSTOMERS_URL),
-      // Het adres bevat de klant, dus op het overzicht zelf telt het huidige pad als het adres.
-      url: onKeywordOverview ? pathname : KEYWORD_OVERVIEW_INACTIVE_URL,
-      // Zelfde volgorde als de kaarten op het overzicht; Monitoring heeft een eigen menu-item.
+      title: "1 · Inrichten",
+      icon: Wrench,
       items: [
         {
-          title: "Zoekwoordonderzoek",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordResearch ? pathname : KEYWORD_RESEARCH_INACTIVE_URL,
-          href: hrefFor("zoekwoordOnderzoek", CUSTOMERS_URL),
-          icon: Telescope,
+          title: "Klantprofiel",
+          url: onProfile ? pathname : CUSTOMER_PROFILE_INACTIVE_URL,
+          href: hrefFor("profiel", CUSTOMERS_URL),
+          icon: Building2,
         },
         {
-          title: "Concurrenten",
-          // Het adres bevat de klant, dus op het scherm zelf telt het huidige pad als het adres.
-          url: onKeywordCompetitors ? pathname : KEYWORD_COMPETITORS_INACTIVE_URL,
-          href: hrefFor("zoekwoordConcurrenten", CUSTOMERS_URL),
-          icon: Users,
+          title: "Koppelingen",
+          url: CONNECTIONS_INACTIVE_URL,
+          href: activeCustomerId
+            ? `${customerHref("profiel", activeCustomerId)}#koppelingen`
+            : CUSTOMERS_URL,
+          icon: Plug,
         },
-        {
-          title: "Content gap",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordContentGap ? pathname : KEYWORD_CONTENT_GAP_INACTIVE_URL,
-          href: hrefFor("zoekwoordContentGap", CUSTOMERS_URL),
-          icon: Puzzle,
-        },
-        {
-          title: "Themakaart",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordThemeMap ? pathname : KEYWORD_THEME_MAP_INACTIVE_URL,
-          href: hrefFor("zoekwoordThemakaart", CUSTOMERS_URL),
-          icon: MapIcon,
-        },
-        {
-          title: "Zoekwoordkansen",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordOpportunities ? pathname : KEYWORD_OPPORTUNITIES_INACTIVE_URL,
-          href: hrefFor("zoekwoordKansen", CUSTOMERS_URL),
-          icon: Lightbulb,
-        },
-        {
-          title: "Zoekwoorddetail",
-          // Zelfde aanpak als "Concurrenten": alleen op het scherm zelf actief.
-          url: onKeywordDetail ? pathname : KEYWORD_DETAIL_INACTIVE_URL,
-          href: hrefFor("zoekwoordDetail", CUSTOMERS_URL),
-          icon: FileSearch,
-        },
-      ],
-    },
-    {
-      title: "Website",
-      icon: Globe,
-      items: [
         {
           title: "Livegang",
           url: GOLIVE_URL,
@@ -639,8 +642,8 @@ export function AppSidebar({
       ],
     },
     {
-      title: "Vindbaarheid",
-      icon: Radar,
+      title: "2 · Nulmeting",
+      icon: Gauge,
       items: [
         {
           title: "SEO/GEO-scan",
@@ -661,8 +664,13 @@ export function AppSidebar({
             : undefined,
         },
         {
+          title: "Search Console",
+          url: onSearchConsole ? pathname : SEARCH_CONSOLE_INACTIVE_URL,
+          href: hrefFor("searchConsole", CUSTOMERS_URL),
+          icon: MousePointerClick,
+        },
+        {
           title: "AI-zichtbaarheid",
-          // Het adres bevat de klant, dus op het scherm zelf telt het huidige pad als het adres.
           url: onAiVisibility ? pathname : AI_VISIBILITY_INACTIVE_URL,
           href: hrefFor("aiZichtbaarheid", CUSTOMERS_URL),
           icon: Sparkles,
@@ -670,9 +678,106 @@ export function AppSidebar({
       ],
     },
     {
-      title: "Content",
-      icon: Newspaper,
+      title: "3 · Onderzoek",
+      icon: TextSearch,
+      // Zelfde volgorde als de stappen op Werkwijze; daarna de schermen die los te gebruiken zijn.
       items: [
+        {
+          title: "Zoekwoordonderzoek",
+          url: onKeywordResearch ? pathname : KEYWORD_RESEARCH_INACTIVE_URL,
+          href: hrefFor("zoekwoordOnderzoek", CUSTOMERS_URL),
+          icon: Telescope,
+        },
+        monitoringItem ?? {
+          title: "Monitoring",
+          url: MONITORING_INACTIVE_URL,
+          href: CUSTOMERS_URL,
+          icon: Binoculars,
+        },
+        {
+          title: "Concurrenten",
+          url: onKeywordCompetitors ? pathname : KEYWORD_COMPETITORS_INACTIVE_URL,
+          href: hrefFor("zoekwoordConcurrenten", CUSTOMERS_URL),
+          icon: Users,
+        },
+        {
+          title: "Content gap",
+          url: onKeywordContentGap ? pathname : KEYWORD_CONTENT_GAP_INACTIVE_URL,
+          href: hrefFor("zoekwoordContentGap", CUSTOMERS_URL),
+          icon: Puzzle,
+        },
+        {
+          title: "Themakaart",
+          url: onKeywordThemeMap ? pathname : KEYWORD_THEME_MAP_INACTIVE_URL,
+          href: hrefFor("zoekwoordThemakaart", CUSTOMERS_URL),
+          icon: MapIcon,
+        },
+        {
+          title: "Zoekwoordkansen",
+          url: onKeywordOpportunities ? pathname : KEYWORD_OPPORTUNITIES_INACTIVE_URL,
+          href: hrefFor("zoekwoordKansen", CUSTOMERS_URL),
+          icon: Lightbulb,
+        },
+        {
+          title: "Zoekwoorddetail",
+          url: onKeywordDetail ? pathname : KEYWORD_DETAIL_INACTIVE_URL,
+          href: hrefFor("zoekwoordDetail", CUSTOMERS_URL),
+          icon: FileSearch,
+          heading: "Los te gebruiken",
+        },
+        {
+          title: "Clusters",
+          url: onClusters ? pathname : CLUSTERS_INACTIVE_URL,
+          href: hrefFor("clusters", CUSTOMERS_URL),
+          icon: Network,
+          heading: "Los te gebruiken",
+        },
+        {
+          title: "Omzetpotentieel",
+          url: onPotential ? pathname : POTENTIAL_INACTIVE_URL,
+          href: hrefFor("potentieel", CUSTOMERS_URL),
+          icon: BadgeEuro,
+          heading: "Los te gebruiken",
+        },
+      ],
+    },
+    {
+      title: "4 · Plannen & voorstel",
+      icon: ClipboardList,
+      items: [
+        {
+          title: "Kansen kiezen",
+          url: onChooseOpportunities ? pathname : CHOOSE_OPPORTUNITIES_INACTIVE_URL,
+          href: activeCustomerId
+            ? workBoardHref({ customerId: activeCustomerId })
+            : WORK_BOARD_URL,
+          icon: Kanban,
+        },
+        {
+          title: "Voorstellen",
+          url: PROPOSALS_URL,
+          href: proposalsHref(activeCustomerId),
+          icon: Send,
+        },
+      ],
+    },
+    {
+      title: "5 · Uitvoeren",
+      icon: Hammer,
+      items: [
+        {
+          title: "Top 10-analyse",
+          url: onAnalyses ? pathname : ANALYSES_INACTIVE_URL,
+          href: hrefFor("analyses", CUSTOMERS_URL),
+          icon: Swords,
+        },
+        {
+          title: "Content briefs",
+          // De brief zelf hangt onder een analyse; op die pagina's telt het huidige pad.
+          url: onContentBriefs ? pathname : CONTENT_BRIEFS_INACTIVE_URL,
+          href: hrefFor("contentBriefs", CUSTOMERS_URL),
+          icon: FilePen,
+        },
         {
           title: "Blogs",
           url: BLOGS_URL,
@@ -694,17 +799,19 @@ export function AppSidebar({
           ],
         },
         {
-          title: "Content briefs",
-          // Het adres bevat de klant en de brief zelf hangt onder een analyse, dus een vast
-          // voorvoegsel is er niet: op die pagina's telt het huidige pad als het adres.
-          url: onContentBriefs ? pathname : CONTENT_BRIEFS_INACTIVE_URL,
-          href: hrefFor("contentBriefs", CUSTOMERS_URL),
-          icon: ClipboardList,
+          title: "Aanpassingen",
+          url: activeCustomerId
+            ? seoGeoSectionHref(activeCustomerId, "aanpassingen")
+            : CHANGES_INACTIVE_URL,
+          href: activeCustomerId
+            ? seoGeoSectionHref(activeCustomerId, "aanpassingen")
+            : CUSTOMERS_URL,
+          icon: ClipboardCheck,
         },
       ],
     },
     {
-      title: "Rapportage",
+      title: "6 · Meten & rapporteren",
       icon: BarChart3,
       items: [
         {
@@ -715,7 +822,6 @@ export function AppSidebar({
         },
         {
           title: "Maandrapport",
-          // Het adres bevat de klant, dus op het maandrapport telt het huidige pad als het adres.
           url: onMonthlyReport ? pathname : MONTHLY_REPORT_INACTIVE_URL,
           href: hrefFor("maandrapport", CUSTOMERS_URL),
           icon: FileChartColumn,
@@ -724,61 +830,23 @@ export function AppSidebar({
     },
   ];
 
-  // Instellingen (onderin de sidebar) opent hetzelfde paneel: eerst de pagina's
-  // van de medewerker, daarna het profiel van de gekozen klant.
+  // Instellingen (onderin de sidebar) opent een paneel met de pagina's van de medewerker.
+  // Het klantprofiel staat sinds Werkwijze in groep 1 · Inrichten.
   const settingsItem: NavGroupItem = {
     title: "Instellingen",
     url: SETTINGS_URL,
     href: SETTINGS_URL,
     icon: Settings,
-    children: [
-      ...settingsNavGroups.flatMap((group) =>
-        group.items.map((item) => ({
-          title: item.title,
-          url: item.href,
-          href: item.href,
-          icon: item.icon,
-          heading: group.title,
-        })),
-      ),
-      {
-        title: "Klantprofiel",
-        // Zonder klant gaat de link naar de klantenlijst en is het item nooit actief.
-        url: activeCustomerId
-          ? customerHref("profiel", activeCustomerId)
-          : CUSTOMER_PROFILE_INACTIVE_URL,
-        href: hrefFor("profiel", CUSTOMERS_URL),
-        icon: Building2,
-        heading: "Klant",
-      },
-    ],
+    children: settingsNavGroups.flatMap((group) =>
+      group.items.map((item) => ({
+        title: item.title,
+        url: item.href,
+        href: item.href,
+        icon: item.icon,
+        heading: group.title,
+      })),
+    ),
   };
-
-  // Monitoring opent hetzelfde paneel met Overzicht en Controles. Zonder actieve
-  // klant is er geen paneel: dan is het item de link naar de klantenlijst.
-  // "Controles" heeft het langere adres, dus op een controle is alleen dat item actief.
-  const monitoringItem: NavGroupItem | null = activeCustomerId
-    ? {
-        title: "Monitoring",
-        url: customerHref("monitoring", activeCustomerId),
-        href: customerHref("monitoring", activeCustomerId),
-        icon: Binoculars,
-        children: [
-          {
-            title: "Overzicht",
-            url: customerHref("monitoring", activeCustomerId),
-            href: customerHref("monitoring", activeCustomerId),
-            icon: Binoculars,
-          },
-          {
-            title: "Controles",
-            url: customerHref("monitoringRuns", activeCustomerId),
-            href: customerHref("monitoringRuns", activeCustomerId),
-            icon: History,
-          },
-        ],
-      }
-    : null;
 
   // Staat je op een pagina van een item met een derde niveau, dan komt dat
   // niveau in een eigen paneel rechts naast de sidebar.
@@ -910,107 +978,44 @@ export function AppSidebar({
 
           <SidebarGroup>
             <SidebarGroupLabel className="text-xs text-white/50">
-              Navigatie
+              Klant
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {menuItems.map((item) => {
-                  const isActive = isPathActive(item.url);
-                  return (
-                    <SidebarMenuItem key={item.title}>
-                      <SidebarMenuButton
-                        asChild
-                        isActive={isActive}
-                        tooltip={item.title}
-                        className={itemClass}
-                      >
-                        <Link href={menuHref(item.url)}>
-                          <item.icon />
-                          <span>{item.title}</span>
-                        </Link>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                })}
-
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     asChild
-                    isActive={onAnalyses}
-                    tooltip="Concurrentieanalyse"
+                    isActive={isPathActive("/dashboard")}
+                    tooltip="Dashboard"
                     className={itemClass}
                   >
-                    <Link href={hrefFor("analyses", CUSTOMERS_URL)}>
-                      <Swords />
-                      <span>Concurrentieanalyse</span>
+                    <Link href={hrefFor("home", "/dashboard")}>
+                      <LayoutDashboard />
+                      <span>Dashboard</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     asChild
-                    isActive={onSearchConsole}
-                    tooltip="Search Console"
+                    isActive={onWerkwijze}
+                    tooltip="Werkwijze"
                     className={itemClass}
                   >
-                    <Link href={hrefFor("searchConsole", CUSTOMERS_URL)}>
-                      <MousePointerClick />
-                      <span>Search Console</span>
+                    <Link href={hrefFor("werkwijze", CUSTOMERS_URL)}>
+                      <Route />
+                      <span>Werkwijze</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
 
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    asChild
-                    isActive={onClusters}
-                    tooltip="Clusters"
-                    className={itemClass}
-                  >
-                    <Link href={hrefFor("clusters", CUSTOMERS_URL)}>
-                      <Network />
-                      <span>Clusters</span>
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    asChild
-                    isActive={onPotential}
-                    tooltip="Omzetpotentieel"
-                    className={itemClass}
-                  >
-                    <Link href={hrefFor("potentieel", CUSTOMERS_URL)}>
-                      <BadgeEuro />
-                      <span>Omzetpotentieel</span>
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    asChild
-                    isActive={onMonitoring}
-                    tooltip="Monitoring"
-                    className={itemClass}
-                  >
-                    {/* Met een actieve klant opent dit het paneel (weer); op mobiel
-                        staat de link naar Controles op het Overzicht zelf. */}
-                    <Link
-                      href={hrefFor("monitoring", CUSTOMERS_URL)}
-                      onClick={() => setClosedSubNavUrl(null)}
-                    >
-                      <Binoculars />
-                      <span>Monitoring</span>
-                      {monitoringItem && (
-                        <ChevronRight className="ml-auto group-data-[collapsible=icon]:hidden" />
-                      )}
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-
+          {/* Eén groep per fase van Werkwijze; een groep klapt open op zijn eigen schermen. */}
+          <SidebarGroup className="pt-0">
+            <SidebarGroupContent>
+              <SidebarMenu>
                 {navGroups.map((group) => (
                   <NavGroup
                     key={group.title}

@@ -48,7 +48,7 @@ function AnalysesButton({ customerId }: { customerId: string }) {
     <Button asChild className="font-semibold">
       <Link href={analysesHref(customerId)}>
         <Swords />
-        Naar de concurrentieanalyses
+        Naar de top 10-analyses
       </Link>
     </Button>
   )
@@ -126,7 +126,7 @@ export function ContentBriefsList({
         <div className="max-w-xl space-y-1">
           <p className="text-base font-semibold">Nog geen content briefs</p>
           <p className="text-sm text-muted-foreground">
-            Een content brief maak je vanuit een concurrentieanalyse: open het resultaat van een
+            Een content brief maak je vanuit een top 10-analyse: open het resultaat van een
             zoekwoord en kies “Content brief maken”. Claude stelt dan de brief op en schrijft een
             concepttekst om te reviewen.
           </p>
@@ -177,7 +177,7 @@ export function ContentBriefsList({
                   <td className={cn(td, "text-muted-foreground")}>—</td>
                   <td className={td}>—</td>
                   <td className={td}>
-                    <span title={step ? `Concurrentieanalyse: ${step.toLowerCase()}` : undefined}>
+                    <span title={step ? `Top 10-analyse: ${step.toLowerCase()}` : undefined}>
                       <Pill tone="blue">
                         <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                         Analyse loopt, brief volgt

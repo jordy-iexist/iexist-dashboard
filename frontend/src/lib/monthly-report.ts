@@ -149,6 +149,112 @@ export type Upcoming = {
   quick_wins: QuickWin[]
 }
 
+/** Ontwikkeling van één zoekwoord ten opzichte van de vergelijkingsstand. */
+export type KeywordStatus = "up" | "down" | "same" | "new" | "lost" | "unknown"
+
+/** Eén gevolgd zoekwoord: positie aan het eind van de maand en de klikken uit Search Console. */
+export type KeywordRow = {
+  keyword: string
+  /** null = niet gevonden (ProRankTracker: niet in de top 100, Monitoring: niet in de top 10). */
+  position: number | null
+  previous: number | null
+  status: KeywordStatus
+  /** Pagina van de klant die op het zoekwoord gevonden wordt. */
+  url: string | null
+  /** Zoekvolume per maand (alleen ProRankTracker). */
+  volume: number | null
+  /** Search Console, deze maand (tot zover). */
+  clicks: number | null
+  /** Search Console, vergelijkingsperiode. */
+  clicks_previous: number | null
+  impressions: number | null
+}
+
+export type PositionCounts = {
+  top3: number
+  top10: number
+  improved: number
+  declined: number
+  new: number
+  lost: number
+}
+
+export type PositionSource = "prt" | "monitor"
+
+export type Positions = {
+  state: MetricState
+  message: string | null
+  source: PositionSource | null
+  /** 100 bij ProRankTracker, 10 bij Monitoring. */
+  max_position: number | null
+  /** Moment van de eindstand. */
+  captured_at: string | null
+  /** ISO-datum van de vergelijkingsstand; null bij ProRankTracker (= een maand eerder). */
+  compared_to: string | null
+  /** Aantal gevolgde zoekwoorden. */
+  total: number
+  counts: PositionCounts | null
+  /** Toestand van de Search Console-koppeling per zoekwoord. */
+  clicks_state: MetricState | null
+  /** Hooguit 100; volume aflopend, dan klikken, dan zoekwoord. */
+  keywords: KeywordRow[]
+}
+
+/** Eén maand Search Console; `null` = onbekend (geen 0). */
+export type MonthPoint = {
+  month: string
+  clicks: number | null
+  impressions: number | null
+}
+
+export type AiPlatform = {
+  key: string
+  label: string
+  mentioned: number
+  cited: number
+  total: number
+}
+
+/** Aandeel in de geciteerde bronnen; `value` 0–100. */
+export type AiShare = {
+  domain: string
+  value: number
+  own: boolean
+}
+
+/** Genoemd-% (0–100) in een week; `in_month` = de week valt in de rapportmaand. */
+export type AiWeek = {
+  week_start: string
+  value: number | null
+  in_month: boolean
+}
+
+export type AiPrompt = {
+  prompt: string
+  /** Labels van de platforms die de klant noemen. */
+  mentioned_on: string[]
+  platforms_total: number
+}
+
+export type AiSection = {
+  state: MetricState
+  message: string | null
+  measured_at: string | null
+  previous_measured_at: string | null
+  mentioned: number | null
+  cited: number | null
+  total: number | null
+  mentioned_previous: number | null
+  total_previous: number | null
+  /** De klant en hooguit de 2 sterkste andere domeinen. */
+  share_of_voice: AiShare[]
+  platforms: AiPlatform[]
+  /** Weken van de vorige maand en deze maand. */
+  weekly: AiWeek[]
+  /** Leeg als de laatste meting niet in de maand (of tot 7 dagen erna) valt. */
+  prompts: AiPrompt[]
+}
+
 export type ReportData = {
   version: number
   month: string
@@ -159,6 +265,11 @@ export type ReportData = {
   metrics: Metrics
   work: Work
   upcoming: Upcoming
+  /** Vanaf versie 2; ontbreekt (null) bij oudere rapporten. */
+  positions?: Positions | null
+  /** 6 maanden t/m de rapportmaand, oud → nieuw. */
+  clicks_trend?: MonthPoint[]
+  ai?: AiSection | null
 }
 
 // --- report: tekst van de agent -------------------------------------------------------------
@@ -220,6 +331,53 @@ export type MonthlyReport = {
   text_outdated: boolean
   data: ReportData | null
   report: ReportText | null
+  /** Blijft gelijk bij opnieuw delen en opnieuw genereren. */
+  share_token: string | null
+  /** null = niet (meer) gedeeld. */
+  shared_at: string | null
+  /** Eerste keer dat de klant de link opende. */
+  first_viewed_at: string | null
+}
+
+// --- Klantpagina ----------------------------------------------------------------------------
+
+/** Tegel op de klantpagina; alleen bruikbare cijfers (ok of handmatig). */
+export type ClientTile = {
+  key: MetricKey
+  label: string
+  value: number
+  previous: number | null
+  delta: number | null
+  delta_pct: number | null
+  /** Bijv. 11 / 60 bij AI, x van y zoekwoorden bij top 10. */
+  total: number | null
+  /** Eenheid van `value` en `total`: "zoekwoorden", "antwoorden" of "vragen"; null zonder `total`. */
+  total_label?: string | null
+}
+
+export type ClientItem = { text: string }
+
+/**
+ * Wat de klant ziet (openbare pagina en de tab Klantpagina). Zonder review-opmerkingen,
+ * property, foutmeldingen of Claude-verbruik; bij `state ≠ ok` is `message` een klanttekst.
+ */
+export type ClientMonthlyReport = {
+  customer_name: string
+  /** Host zonder www. */
+  domain: string
+  month: string
+  period: Period | null
+  prepared_by: string | null
+  generated_at: string | null
+  summary: string[]
+  /** Volgorde van `METRIC_ORDER`. */
+  tiles: ClientTile[]
+  clicks_trend: MonthPoint[]
+  positions: Positions | null
+  ai: AiSection | null
+  work_done: ClientItem[]
+  next_month: ClientItem[]
+  sources: string[]
 }
 
 // --- Maanden --------------------------------------------------------------------------------
@@ -364,14 +522,14 @@ export class MonthlyReportError extends Error {
   }
 }
 
-async function reportFetch(path: string, init?: RequestInit): Promise<MonthlyReport> {
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init })
   } catch {
     throw new MonthlyReportError("Geen verbinding met de server.", 0)
   }
-  const payload = (await response.json().catch(() => null)) as (MonthlyReport & { error?: string }) | null
+  const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null
   if (!response.ok) {
     throw new MonthlyReportError(payload?.error?.trim() || "Er ging iets mis.", response.status)
   }
@@ -380,6 +538,8 @@ async function reportFetch(path: string, init?: RequestInit): Promise<MonthlyRep
   }
   return payload
 }
+
+const reportFetch = (path: string, init?: RequestInit) => apiFetch<MonthlyReport>(path, init)
 
 const reportPath = (customerId: string, month: string) =>
   `/customers/${encodeURIComponent(customerId)}/reports/${encodeURIComponent(month)}`
@@ -406,4 +566,33 @@ export function saveManual(customerId: string, month: string, update: ManualUpda
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(update),
   })
+}
+
+/**
+ * Delen aan of uit. Aan kan alleen met een voltooide tekst (anders 409); het token blijft
+ * hetzelfde bij opnieuw delen en opnieuw genereren. Uit maakt de link onbruikbaar.
+ */
+export function setReportShared(customerId: string, month: string, shared: boolean) {
+  return reportFetch(`${reportPath(customerId, month)}/share`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ shared }),
+  })
+}
+
+/** De klantpagina zoals de klant hem ziet (ook als hij niet gedeeld is); 404 zonder tekst. */
+export function fetchClientView(customerId: string, month: string) {
+  return apiFetch<ClientMonthlyReport>(`${reportPath(customerId, month)}/client-view`)
+}
+
+// --- Delen ----------------------------------------------------------------------------------
+
+/** Pad van de openbare klantpagina. */
+export function sharePath(token: string) {
+  return `/share/maandrapport/${encodeURIComponent(token)}`
+}
+
+/** Volledige openbare link; alleen in de browser. */
+export function shareUrl(token: string) {
+  return `${window.location.origin}${sharePath(token)}`
 }

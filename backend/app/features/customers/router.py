@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import threading
 from typing import Any
+from urllib.parse import urlparse
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,6 +9,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id, utc_now_iso
+from app.core.url_guard import UnsafeURLError, validate_external_url
 from app.db.models import Blog, CustomerCategory, CustomerWebsite, SerpScan, WebsiteMetaRun
 from app.db.session import get_db
 from app.features.customers import profile_suggestion, quick_wins, search_console_insights
@@ -38,6 +40,36 @@ from app.features.seo_tracker.schemas import (
 from app.features.seo_tracker.services import normalize_website_url
 
 router = APIRouter(tags=["customers"])
+
+SITEMAP_URL_MAX_LENGTH = 500
+
+
+def _clean_sitemap_url(value: str | None) -> str | None:
+    """Spaties weg, leeg = None; anders een publieke http(s)-URL van maximaal 500 tekens.
+
+    De sitemap zelf wordt niet opgehaald: de scan meldt het als hij niet bereikbaar is.
+    """
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > SITEMAP_URL_MAX_LENGTH:
+        raise HTTPException(
+            status_code=422,
+            detail=f"De sitemap-URL mag maximaal {SITEMAP_URL_MAX_LENGTH} tekens lang zijn.",
+        )
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(
+            status_code=422,
+            detail="Vul een volledige sitemap-URL in die begint met http:// of https://.",
+        )
+    try:
+        validate_external_url(cleaned)
+    except UnsafeURLError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Deze sitemap-URL kan niet worden gebruikt: {exc}"
+        ) from exc
+    return cleaned
 
 
 def _row_to_dict(obj: Any) -> dict[str, Any]:
@@ -493,6 +525,8 @@ async def update_customer(
         updates["profile"] = (
             payload.profile.model_dump() if payload.profile is not None else None
         )
+    if "sitemap_url" in provided:
+        updates["sitemap_url"] = _clean_sitemap_url(payload.sitemap_url)
 
     if len(updates) == 1:
         raise HTTPException(status_code=400, detail="Geen wijzigingen ontvangen.")

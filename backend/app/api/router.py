@@ -25,12 +25,16 @@ from app.features.launch_checklist.analytics_router import router as launch_chec
 from app.features.launch_checklist.fix_prompt_router import router as launch_checklist_fix_prompt_router
 from app.features.launch_checklist.router import router as launch_checklist_router
 from app.features.launch_checklist.schema_markup_router import router as launch_checklist_schema_markup_router
+from app.features.monthly_report.public_router import router as monthly_report_public_router
 from app.features.monthly_report.router import router as monthly_report_router
+from app.features.proposals.public_router import router as proposals_public_router
+from app.features.proposals.router import router as proposals_router
 from app.features.settings.router import router as settings_router
 from app.features.site_changes.router import router as site_changes_router
 from app.features.seo_tracker.router import router as seo_tracker_router
 from app.features.seo_meta.router import router as seo_meta_router
 from app.features.website_audit.router import router as website_audit_router
+from app.features.werkwijze.router import router as werkwijze_router
 from app.features.work_queue.router import router as work_queue_router
 
 router = APIRouter()
@@ -52,7 +56,10 @@ router.include_router(competitor_analysis_router)
 router.include_router(competitor_analysis_brief_router)
 router.include_router(competitor_monitor_router)
 router.include_router(monthly_report_router)
+router.include_router(monthly_report_public_router)
 router.include_router(work_queue_router)
+router.include_router(proposals_router)
+router.include_router(proposals_public_router)
 router.include_router(agency_overview_router)
 router.include_router(google_updates_router)
 router.include_router(keywords_router)
@@ -65,4 +72,5 @@ router.include_router(keywords_client_router)
 router.include_router(keywords_theme_router)
 router.include_router(keywords_cluster_router)
 router.include_router(keywords_steps_router)
+router.include_router(werkwijze_router)
 router.include_router(ai_visibility_router)

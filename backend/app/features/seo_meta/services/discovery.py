@@ -12,6 +12,7 @@ def discover_website_pages(
     timeout_seconds: float = 15.0,
     crawl_max_depth: int = 2,
     crawl_max_pages: int = 200,
+    fallback_sitemap_url: str | None = None,
 ) -> MetaPageDiscoveryResult:
     include_paths_normalized = normalize_path_filters(include_paths or [])
     exclude_paths_normalized = normalize_path_filters(exclude_paths or [])
@@ -24,6 +25,7 @@ def discover_website_pages(
         timeout_seconds=timeout_seconds,
         crawl_max_depth=crawl_max_depth,
         crawl_max_pages=crawl_max_pages,
+        fallback_sitemap_url=fallback_sitemap_url,
     )
 
     return MetaPageDiscoveryResult(

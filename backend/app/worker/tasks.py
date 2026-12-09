@@ -36,6 +36,7 @@ from app.features.keywords.worker.research_client import write_research_client_t
 from app.features.keywords.worker.theme_map import run_keyword_theme_map_task
 from app.features.landing_pages.worker.landing_page_generation import generate_landing_page_task
 from app.features.monthly_report.worker.report import run_monthly_report_task
+from app.features.proposals.worker.write import write_proposal_task
 from app.features.seo_meta.worker.seo_meta import run_website_meta_optimization_task
 from app.features.seo_tracker.worker.seo_scans import scan_website_keywords_task
 from app.features.website_audit.worker.website_audit import run_website_audit_task
@@ -79,5 +80,6 @@ __all__ = [
     "run_work_queue_gsc_dispatch_task",
     "run_work_queue_gsc_task",
     "scan_website_keywords_task",
+    "write_proposal_task",
     "write_research_client_texts_task",
 ]

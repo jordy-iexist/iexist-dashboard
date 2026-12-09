@@ -152,10 +152,13 @@ def effective_excluded(domain: str, overrides: Overrides, snapshot: Snapshot | N
     return False
 
 
-def _snapshot_row(competitor: SnapshotCompetitor, overrides: Overrides) -> CompetitorRow:
+def _snapshot_row(competitor: SnapshotCompetitor, overrides: Overrides, manual: set[str]) -> CompetitorRow:
+    """Rij uit de momentopname. Een domein dat na de run handmatig is toegevoegd maar al als
+    gevonden concurrent in de momentopname stond, telt meteen als handmatig (dan kan het ook
+    weer verwijderd worden); de cijfers volgen bij de volgende run."""
     return CompetitorRow(
         domain=competitor.domain,
-        origin=competitor.origin,
+        origin="manual" if competitor.domain in manual else competitor.origin,
         in_top5=competitor.in_top5,
         domain_rating=competitor.domain_rating,
         organic_keywords=competitor.organic_keywords,
@@ -169,9 +172,24 @@ def _snapshot_row(competitor: SnapshotCompetitor, overrides: Overrides) -> Compe
     )
 
 
+def _row_order(row: CompetitorRow) -> tuple:
+    """Eerst de vijf op overlap aflopend (dan Gedeeld), dan de overige concurrenten op Gedeeld
+    aflopend (dan overlap), dan handmatige zonder cijfers, dan de uitgesloten (op Gedeeld)."""
+    if row.excluded:
+        group = 3
+    elif row.pending:
+        group = 2
+    elif row.in_top5:
+        group = 0
+    else:
+        group = 1
+    if group == 0:
+        return group, -row.overlap_pct, -row.shared, row.domain
+    return group, -row.shared, -row.overlap_pct, row.domain
+
+
 def competitor_rows(snapshot: Snapshot | None, overrides: Overrides) -> list[CompetitorRow]:
-    """De tabel: momentopname + handmatige keuzes. Meetellend op overlap aflopend (handmatige
-    domeinen zonder cijfers onderaan die groep), daarna de uitgesloten."""
+    """De tabel: momentopname + handmatige keuzes, in de volgorde van `_row_order`."""
     manual = [entry.domain for entry in overrides.manual]
     manual_set = set(manual)
     rows: list[CompetitorRow] = []
@@ -182,7 +200,7 @@ def competitor_rows(snapshot: Snapshot | None, overrides: Overrides) -> list[Com
         if competitor.origin == "manual" and competitor.domain not in manual_set:
             continue  # handmatig toegevoegd en daarna weer verwijderd
         seen.add(competitor.domain)
-        rows.append(_snapshot_row(competitor, overrides))
+        rows.append(_snapshot_row(competitor, overrides, manual_set))
     for domain in manual:
         if domain in seen:
             continue
@@ -191,7 +209,7 @@ def competitor_rows(snapshot: Snapshot | None, overrides: Overrides) -> list[Com
             domain=domain, origin="manual", pending=True,
             **_apply_choice(overrides.domains.get(domain), ai_type=None, ai_is_aggregator=False),
         ))
-    rows.sort(key=lambda row: (row.excluded, row.pending, -row.overlap_pct))
+    rows.sort(key=_row_order)
     return rows
 
 
@@ -249,7 +267,6 @@ def to_overview(row: CustomerCompetitorOverview | None, customer: CustomerWebsit
         tracked_sample=snapshot.tracked_sample,
         monitor_run_at=as_utc(snapshot.monitor_run_at),
         monitor_run_id=snapshot.monitor_run_id,
-        sample_keywords=list(snapshot.sample_keywords),
         sources=snapshot.sources,
         kpis=snapshot.kpis,
         competitors=CompetitorsSection(state=snapshot.competitors_state, message=snapshot.competitors_message,

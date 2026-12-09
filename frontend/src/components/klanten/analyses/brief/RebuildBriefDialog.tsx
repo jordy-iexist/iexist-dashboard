@@ -36,7 +36,7 @@ export function RebuildBriefDialog({
           <DialogHeader>
             <DialogTitle>Brief opnieuw maken?</DialogTitle>
             <DialogDescription>
-              Claude stelt de brief opnieuw op uit de concurrentieanalyse (structuur met per sectie wat erin moet en
+              Claude stelt de brief opnieuw op uit de top 10-analyse (structuur met per sectie wat erin moet en
               een richtlengte) en schrijft daarna een nieuwe concepttekst. De huidige brief
               {conceptVersion !== null ? ` en concepttekst (versie ${conceptVersion})` : ""} worden daarbij vervangen.
             </DialogDescription>

@@ -5,6 +5,7 @@ import { useCallback, useState } from "react"
 
 import { BoardColumn, PAGE_SIZE } from "@/components/werkvoorraad/BoardColumn"
 import { visibleToFullIndex } from "@/components/werkvoorraad/use-work-board"
+import type { KansSelection } from "@/components/werkvoorraad/WorkCard"
 import { isWorkStatus, STATUS_LABELS, type WorkColumn, type WorkStatus } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
@@ -22,11 +23,13 @@ const INITIAL_LIMITS: Record<WorkStatus, number> = {
  * kolommen na de browserfilters (soort, bron). Een drop in de zichtbare lijst wordt omgezet naar een
  * plek in de volledige lijst, zodat de buren kloppen. Kans staat op score: binnen Kans sleep je niet
  * (Kans is dan geen doel); vanuit een andere kolom naar Kans mag wel, de kaart komt op zijn score-plek.
+ * In de selectiemodus (`selection` gezet) is slepen uit en vink je kaarten aan in Kans.
  */
 export function Board({
   columns,
   filtered,
   busy,
+  selection,
   onMove,
   onDraggingChange,
   onOpen,
@@ -35,6 +38,7 @@ export function Board({
   columns: WorkColumn[]
   filtered: WorkColumn[]
   busy: boolean
+  selection: KansSelection | null
   onMove: (cardId: string, toStatus: WorkStatus, toIndex: number) => void
   onDraggingChange: (dragging: boolean) => void
   onOpen: (cardId: string) => void
@@ -93,6 +97,8 @@ export function Board({
             cards={column.cards}
             limit={limits[column.status]}
             dropDisabled={column.status === "kans" && dragFrom === "kans"}
+            selecting={selection !== null}
+            selection={column.status === "kans" ? (selection ?? undefined) : undefined}
             onShowMore={showMore}
             onOpen={onOpen}
             onAddTask={onAddTask}

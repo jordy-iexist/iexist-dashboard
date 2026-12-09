@@ -151,6 +151,82 @@ class DiscoveryLastmodTest(unittest.TestCase):
     def test_existing_fields_have_defaults(self):
         result = discovery.DiscoveryResult(urls=[])
         self.assertEqual((result.lastmod, result.failed_sitemaps), ({}, []))
+        self.assertEqual((result.fallback_tried, result.used_fallback), (False, False))
+
+
+FALLBACK = "https://www.klant.nl/content/kaart.xml"
+
+
+class DiscoveryFallbackTest(unittest.TestCase):
+    """Sitemap-URL uit het klantprofiel: alleen als robots.txt en de standaardadressen niets opleveren."""
+
+    run_discovery = DiscoveryLastmodTest.run_discovery
+
+    def test_fallback_used_when_nothing_found(self):
+        result = self.run_discovery({
+            "https://www.klant.nl/robots.txt": (200, "User-agent: *\nDisallow:\n"),
+            FALLBACK: (200, urlset(("https://www.klant.nl/a/", "2026-05-05"), ("https://www.klant.nl/b/", None))),
+        }, fallback_sitemap_url=f"  {FALLBACK}  ")
+        self.assertEqual(result.urls, ["https://www.klant.nl/a/", "https://www.klant.nl/b/"])
+        self.assertEqual(result.lastmod, {url_key("https://www.klant.nl/a/"): "2026-05-05"})
+        self.assertEqual(result.sitemaps, [FALLBACK])
+        self.assertTrue(result.fallback_tried)
+        self.assertTrue(result.used_fallback)
+        self.assertEqual(result.failed_sitemaps, [])
+        # Eerst de standaardadressen, daarna pas de terugval.
+        self.assertEqual(self.requested[-1], FALLBACK)
+        self.assertIn("https://www.klant.nl/wp-sitemap.xml", self.requested)
+
+    def test_fallback_used_when_robots_sitemap_fails(self):
+        result = self.run_discovery({
+            "https://www.klant.nl/robots.txt": (200, "Sitemap: https://www.klant.nl/weg.xml\n"),
+            FALLBACK: (200, urlset(("https://www.klant.nl/a/", None))),
+        }, fallback_sitemap_url=FALLBACK)
+        self.assertEqual(result.urls, ["https://www.klant.nl/a/"])
+        self.assertTrue(result.used_fallback)
+        self.assertEqual(result.failed_sitemaps, ["https://www.klant.nl/weg.xml"])
+
+    def test_fallback_not_used_when_sitemap_found(self):
+        result = self.run_discovery({
+            "https://www.klant.nl/robots.txt": (200, "User-agent: *\n"),
+            "https://www.klant.nl/sitemap.xml": (200, urlset(("https://www.klant.nl/", None))),
+            FALLBACK: (200, urlset(("https://www.klant.nl/anders/", None))),
+        }, fallback_sitemap_url=FALLBACK)
+        self.assertEqual(result.urls, ["https://www.klant.nl/"])
+        self.assertNotIn(FALLBACK, self.requested)
+        self.assertEqual((result.fallback_tried, result.used_fallback), (False, False))
+
+    def test_fallback_404_is_reported(self):
+        result = self.run_discovery({
+            "https://www.klant.nl/robots.txt": (200, "User-agent: *\n"),
+        }, fallback_sitemap_url=FALLBACK)
+        self.assertEqual(result.urls, [])
+        self.assertEqual(result.failed_sitemaps, [FALLBACK])
+        self.assertEqual((result.fallback_tried, result.used_fallback), (True, False))
+        self.assertEqual(discovery.crawl_warning(result), discovery.CRAWL_AFTER_FALLBACK_WARNING)
+
+    def test_fallback_index_is_walked(self):
+        child_ok = "https://www.klant.nl/content/pagina-kaart.xml"
+        child_bad = "https://www.klant.nl/content/kapot-kaart.xml"
+        result = self.run_discovery({
+            FALLBACK: (200, index(child_ok, child_bad)),
+            child_ok: (200, urlset(("https://www.klant.nl/x/", "2026-07-07"))),
+        }, fallback_sitemap_url=FALLBACK)
+        self.assertEqual(result.urls, ["https://www.klant.nl/x/"])
+        self.assertEqual(result.sitemaps, [FALLBACK, child_ok])
+        self.assertTrue(result.used_fallback)
+        self.assertEqual(result.failed_sitemaps, [child_bad])
+
+    def test_fallback_equal_to_default_path_is_retried_as_explicit(self):
+        result = self.run_discovery({}, fallback_sitemap_url="https://www.klant.nl/sitemap.xml")
+        self.assertEqual(self.requested.count("https://www.klant.nl/sitemap.xml"), 2)
+        self.assertEqual(result.failed_sitemaps, ["https://www.klant.nl/sitemap.xml"])
+
+    def test_without_fallback_crawl_warning_unchanged(self):
+        result = self.run_discovery({})
+        self.assertFalse(result.fallback_tried)
+        self.assertEqual(discovery.crawl_warning(result),
+                         "Geen sitemap gevonden: pagina's zijn gevonden door de site te crawlen.")
 
 
 if __name__ == "__main__":

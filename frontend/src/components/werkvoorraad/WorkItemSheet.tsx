@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { ArrowRight } from "lucide-react"
+import { ArrowRight, MessageCircleQuestionMark } from "lucide-react"
 
 import { ErrorNote } from "@/components/analytics/states"
 import { fieldClassName } from "@/components/settings/SettingsSection"
@@ -18,7 +18,9 @@ import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AssigneeAvatar, KindBadge } from "@/components/werkvoorraad/parts"
+import type { DeleteResult } from "@/components/werkvoorraad/use-work-board"
 import type { IssueSeverity } from "@/lib/launch-checklist"
+import { PROPOSAL_STATUS_LABELS, proposalHref } from "@/lib/proposals"
 import {
   EFFORT_LABELS,
   EFFORTS,
@@ -38,6 +40,7 @@ import {
   type WorkCardDetail,
   type WorkCardItem,
   type WorkCardPatch,
+  type WorkCardProposal,
   type WorkEffort,
   type WorkKind,
   type WorkSeverity,
@@ -53,7 +56,7 @@ type WorkItemSheetProps = {
   onClose: () => void
   onPatch: (id: string, patch: WorkCardPatch) => Promise<WorkCardDetail | null>
   onMove: (id: string, toStatus: WorkStatus) => Promise<boolean>
-  onDelete: (id: string) => Promise<boolean>
+  onDelete: (id: string) => Promise<DeleteResult>
 }
 
 /** Aantal bevindingen dat zonder "meer tonen" zichtbaar is. */
@@ -205,6 +208,8 @@ function SheetBody({
           />
         )}
 
+        {view?.proposal && <ProposalSection proposal={view.proposal} />}
+
         {detail?.resolved_by_source && (
           <p className="text-sm text-muted-foreground">Vanzelf afgerond: de bron heeft niets meer open staan.</p>
         )}
@@ -243,6 +248,7 @@ function SheetBody({
           id={id}
           source={view.source}
           itemCount={view.item_count}
+          inProposal={Boolean(view.proposal)}
           onDelete={onDelete}
           onClose={onClose}
         />
@@ -782,6 +788,37 @@ function SourceSection({ detail }: { detail: WorkCardDetail }) {
   )
 }
 
+// --- Voorstel --------------------------------------------------------------------------------
+
+/** "Zit in voorstel →" met de status, en bij een open vraag de melding dat de klant iets vraagt. */
+function ProposalSection({ proposal }: { proposal: WorkCardProposal }) {
+  return (
+    <section className="space-y-2" aria-label="Voorstel">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <Link
+          href={proposalHref(proposal.id)}
+          className="rounded-sm font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          Zit in voorstel →
+        </Link>
+        <span className="text-muted-foreground">{PROPOSAL_STATUS_LABELS[proposal.status] ?? proposal.status}</span>
+      </p>
+      {proposal.open_question && (
+        <p
+          role="status"
+          className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-900/20 dark:text-amber-200"
+        >
+          <MessageCircleQuestionMark className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>
+            De klant heeft een vraag over dit onderdeel. Neem contact op en leg in het voorstel vast wat het is
+            geworden.
+          </span>
+        </p>
+      )}
+    </section>
+  )
+}
+
 // --- Verwijderen ------------------------------------------------------------------------------
 
 function deleteExplanation(source: WorkSource, itemCount: number): string {
@@ -803,26 +840,29 @@ function DeleteFooter({
   id,
   source,
   itemCount,
+  inProposal,
   onDelete,
   onClose,
 }: {
   id: string
   source: WorkSource
   itemCount: number
+  inProposal: boolean
   onDelete: WorkItemSheetProps["onDelete"]
   onClose: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [failed, setFailed] = useState(false)
+  // Foutzin van de backend (bijv. 409: de kaart zit in een voorstel), of null.
+  const [failed, setFailed] = useState<string | null>(null)
 
   async function remove() {
     setDeleting(true)
-    setFailed(false)
-    const ok = await onDelete(id)
+    setFailed(null)
+    const result = await onDelete(id)
     setDeleting(false)
-    if (ok) onClose()
-    else setFailed(true)
+    if (result.ok) onClose()
+    else setFailed(result.message || "Verwijderen mislukt")
   }
 
   return (
@@ -830,6 +870,11 @@ function DeleteFooter({
       {confirming ? (
         <div className="space-y-3" role="group" aria-label="Verwijderen bevestigen">
           <p className="text-sm">{deleteExplanation(source, itemCount)}</p>
+          {inProposal && (
+            <p className="text-sm text-muted-foreground">
+              Deze kaart zit in een voorstel. Haal hem daar eerst uit, anders lukt verwijderen niet.
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button variant="destructive" disabled={deleting} onClick={() => void remove()}>
               {deleting ? "Verwijderen…" : "Verwijderen"}
@@ -839,13 +884,13 @@ function DeleteFooter({
               disabled={deleting}
               onClick={() => {
                 setConfirming(false)
-                setFailed(false)
+                setFailed(null)
               }}
             >
               Annuleren
             </Button>
           </div>
-          {failed && <InlineError>Verwijderen mislukt</InlineError>}
+          {failed && <InlineError>{failed}</InlineError>}
         </div>
       ) : (
         <Button

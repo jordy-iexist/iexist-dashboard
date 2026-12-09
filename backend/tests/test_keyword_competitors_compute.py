@@ -115,13 +115,57 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(by_domain["y.nl"].origin, "tracked")
         self.assertNotIn("klant.nl", by_domain)
 
-    def test_tracked_found_domains_capped(self):
+    def test_sample_threshold_keeps_every_domain_on_two_keywords(self):
+        """Alle gevonden domeinen op minstens 2 zoekwoorden, niet afgekapt op 15; wie op één
+        zoekwoord staat valt af zodra genoeg domeinen de drempel halen."""
+        # kw0..kw9: d0..d24 staan in elk van de tien SERP's (25 domeinen > SAMPLE_CANDIDATES_MIN);
+        # e0..e9 elk in precies één SERP.
+        serps = {f"kw{i}": [SerpHit(domain=f"d{j}.nl", position=1 + j % 10) for j in range(25)]
+                 + [SerpHit(domain=f"e{i}.nl", position=10)] for i in range(10)}
+        items = compute.candidates(Raw(serps=serps), customer_domain="klant.nl", manual_domains=["hand.nl"])
+        domains = [i.domain for i in items]
+        self.assertEqual(len(domains), 26)  # hand.nl + d0..d24
+        self.assertEqual(domains[0], "hand.nl")
+        self.assertFalse(any(d.startswith("e") for d in domains))
+        self.assertTrue(all(i.shared == 10 for i in items[1:]))
+        # Sortering: aantal SERP's, dan gemiddelde positie, dan domein.
+        self.assertEqual(domains[1:4], ["d0.nl", "d10.nl", "d20.nl"])
+
+    def test_sample_threshold_with_mixed_counts(self):
+        # 16 domeinen op 2 zoekwoorden (genoeg voor de drempel) en losse domeinen op 1.
+        serps = {
+            "kw1": [SerpHit(domain=f"d{j}.nl", position=1) for j in range(16)] + [SerpHit(domain="los1.nl", position=2)],
+            "kw2": [SerpHit(domain=f"d{j}.nl", position=3) for j in range(16)] + [SerpHit(domain="los2.nl", position=1)],
+        }
+        items = compute.candidates(Raw(serps=serps, serps_source="monitor"), customer_domain="klant.nl",
+                                   manual_domains=[])
+        self.assertEqual(len(items), 16)
+        self.assertEqual({i.shared for i in items}, {2})
+        self.assertEqual({i.origin for i in items}, {"monitor"})
+
+    def test_small_sample_is_topped_up_to_the_minimum(self):
+        """Vangnet: halen minder dan SAMPLE_CANDIDATES_MIN domeinen de drempel, dan aanvullen
+        met de vaakst voorkomende tot dat aantal (het oude gedrag)."""
         serps = {f"kw{i}": [SerpHit(domain=f"d{j}.nl", position=j + 1) for j in range(20) if j <= i + 10]
                  for i in range(10)}
         items = compute.candidates(Raw(serps=serps), customer_domain="klant.nl", manual_domains=[])
-        self.assertEqual(len(items), compute.TRACKED_CANDIDATES_MAX)
-        self.assertEqual(items[0].domain, "d0.nl")
-        self.assertNotIn("d19.nl", [i.domain for i in items])
+        # d0..d18 staan op minstens 2 zoekwoorden (19 > het minimum, dus geen afkapping op 15);
+        # d19 alleen in kw9.
+        self.assertEqual([i.domain for i in items], [f"d{j}.nl" for j in range(19)])
+
+        few = {
+            "kw1": [SerpHit(domain="twee.nl", position=1)] + [SerpHit(domain=f"los{j}.nl", position=j + 2)
+                                                             for j in range(9)],
+            "kw2": [SerpHit(domain="twee.nl", position=2)] + [SerpHit(domain=f"ander{j}.nl", position=j + 3)
+                                                             for j in range(8)],
+            "kw3": [SerpHit(domain="drie.nl", position=1)],
+        }
+        items = compute.candidates(Raw(serps=few), customer_domain="klant.nl", manual_domains=["hand.nl"])
+        found = [i for i in items if i.origin != "manual"]
+        self.assertEqual(len(found), compute.SAMPLE_CANDIDATES_MIN)
+        self.assertEqual(found[0].domain, "twee.nl")  # de enige op 2 zoekwoorden eerst
+        self.assertEqual(found[1].domain, "drie.nl")  # dan op gemiddelde positie
+        self.assertEqual([i.domain for i in items if i.origin == "manual"], ["hand.nl"])
 
 
 RUN_AT = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
@@ -138,7 +182,6 @@ def monitor_raw(**extra):
     }
     values = dict(
         serps=serps, serps_source="monitor", serps_run_id="run-1", serps_run_at=RUN_AT,
-        serps_customer={"dakdekker utrecht": 3, "daklekkage": None, "Dakgoot": 8, "geen top 10": None},
         competitors=[RawCompetitor(domain="ahrefs.nl", domain_rating=60.0, keywords_common=80, share=12.0),
                      RawCompetitor(domain="a.nl", domain_rating=50.0, keywords_common=40, share=9.0)],
         prt=RawPrt(state="ok", rows=[TrackedKeyword(keyword="daklekkage", rank=2)]),
@@ -177,9 +220,6 @@ class MonitorBasisTests(unittest.TestCase):
         snap = snapshot(raw, items, ["b.nl", "a.nl"])
         self.assertEqual((snap.overlap_basis, snap.tracked_sample), ("monitor", 3))
         self.assertEqual((snap.monitor_run_id, snap.monitor_run_at), ("run-1", RUN_AT))
-        # De positie van de klant komt uit de controle (niet uit ProRankTracker).
-        self.assertEqual([(k.keyword, k.customer_position) for k in snap.sample_keywords],
-                         [("dakdekker utrecht", 3), ("daklekkage", None), ("Dakgoot", 8)])
         rows = {c.domain: c for c in snap.competitors}
         self.assertEqual([(k.keyword, k.position) for k in rows["a.nl"].keywords],
                          [("Dakgoot", 2), ("dakdekker utrecht", 4)])
@@ -190,7 +230,7 @@ class MonitorBasisTests(unittest.TestCase):
         raw = Raw(competitors=[RawCompetitor(domain="a.nl", keywords_common=30, share=8.0)])
         items = compute.candidates(raw, customer_domain="klant.nl", manual_domains=[])
         snap = snapshot(raw, items, ["a.nl"])
-        self.assertEqual((snap.sample_keywords, snap.competitors[0].keywords), ([], []))
+        self.assertEqual(snap.competitors[0].keywords, [])
         self.assertEqual((snap.monitor_run_id, snap.monitor_run_at, snap.tracked_sample), (None, None, 0))
 
     def test_old_rows_without_new_fields_still_parse(self):
@@ -202,7 +242,29 @@ class MonitorBasisTests(unittest.TestCase):
                "heatmap": {"state": "ok"}, "summary": {"state": "skipped"}}
         from app.features.keywords.schemas import Snapshot
         snap = Snapshot.model_validate(old)
-        self.assertEqual((snap.sample_keywords, snap.monitor_run_id, snap.competitors[0].keywords), ([], None, []))
+        self.assertEqual((snap.monitor_run_id, snap.competitors[0].keywords), (None, []))
+
+    def test_rows_with_removed_customer_positions_still_parse(self):
+        """Opgeslagen rijen van vóór het weghalen van de klantposities (`Raw.serps_customer`,
+        `Snapshot.sample_keywords`) lezen zonder fout; de oude velden vallen weg."""
+        from app.features.keywords.schemas import Snapshot
+        raw = Raw.model_validate({
+            "serps": {"kw": [{"domain": "a.nl", "position": 1}]}, "serps_source": "monitor",
+            "serps_run_id": "run-1", "serps_customer": {"kw": 3},
+        })
+        self.assertEqual((raw.serps_source, raw.serps_run_id, compute.overlap_basis(raw)),
+                         ("monitor", "run-1", "monitor"))
+        self.assertNotIn("serps_customer", raw.model_dump())
+        old = {"overlap_basis": "monitor", "tracked_sample": 1, "monitor_run_id": "run-1",
+               "sample_keywords": [{"keyword": "kw", "customer_position": 3}],
+               "sources": {k: {"state": "ok"} for k in ("ahrefs", "prt", "claude", "profile")},
+               "competitors": [{"domain": "a.nl", "origin": "monitor", "shared": 1,
+                                "keywords": [{"keyword": "kw", "position": 1}]}],
+               "heatmap": {"state": "ok"}, "summary": {"state": "skipped"}}
+        snap = Snapshot.model_validate(old)
+        self.assertEqual((snap.monitor_run_id, [(k.keyword, k.position) for k in snap.competitors[0].keywords]),
+                         ("run-1", [("kw", 1)]))
+        self.assertNotIn("sample_keywords", snap.model_dump())
 
 
 class SelectionTests(unittest.TestCase):
@@ -232,15 +294,27 @@ class SelectionTests(unittest.TestCase):
         classes = {"vergelijk.nl": agg(), "a.nl": plain()}
         top = compute.select_top5(self.items, classes, overrides)
         self.assertEqual(top, ["hand2.nl", "vergelijk.nl", "c.nl", "b.nl", "d.nl"])
-        self.assertEqual(compute.shown_excluded(self.items, classes, overrides), ["a.nl", "hand1.nl"])
+        self.assertEqual(compute.excluded_candidates(self.items, classes, overrides), ["a.nl", "hand1.nl"])
 
-    def test_shown_excluded_capped_but_manual_always(self):
+    def test_excluded_not_capped(self):
         items = [cand(f"x{i}.nl", 1.0, 100 - i) for i in range(7)] + [cand("hand.nl", 0.0, 0, "manual")]
         classes = {i.domain: agg() for i in items}
         self.assertEqual(
-            compute.shown_excluded(items, classes, manual("hand.nl")),
-            ["x0.nl", "x1.nl", "x2.nl", "x3.nl", "x4.nl", "hand.nl"],
+            compute.excluded_candidates(items, classes, manual("hand.nl")),
+            [f"x{i}.nl" for i in range(7)] + ["hand.nl"],
         )
+
+    def test_metrics_domains_only_the_five_and_manual(self):
+        overrides = manual("hand1.nl", "hand2.nl")
+        overrides.domains = {"hand2.nl": DomainChoice(excluded=True)}
+        top5 = compute.select_top5(self.items, {"vergelijk.nl": agg()}, overrides)
+        self.assertEqual(top5, ["hand1.nl", "a.nl", "c.nl", "b.nl", "d.nl"])
+        # Geen e.nl/f.nl (buiten de vijf), geen vergelijk.nl (uitgesloten), geen hand2.nl (handmatig uitgesloten).
+        self.assertEqual(compute.metrics_domains(self.items, {"vergelijk.nl": agg()}, overrides, top5), top5)
+        overrides.domains = {}
+        top5 = ["a.nl", "c.nl"]
+        self.assertEqual(compute.metrics_domains(self.items, {}, overrides, top5),
+                         ["a.nl", "c.nl", "hand2.nl", "hand1.nl"])
 
 
 class UniverseTests(unittest.TestCase):
@@ -378,14 +452,14 @@ class SnapshotTests(unittest.TestCase):
         top5 = ["a.nl", "b.nl", "c.nl", "d.nl"]
         snap = snapshot(raw, items, top5, classes=classes, overrides=overrides)
 
-        self.assertEqual([c.domain for c in snap.competitors], [*top5, "vergelijk.nl", "hand.nl"])
+        self.assertEqual([c.domain for c in snap.competitors], [*top5, "hand.nl", "vergelijk.nl"])
         self.assertEqual([c.in_top5 for c in snap.competitors], [True] * 4 + [False, False])
         a = snap.competitors[0]
         self.assertEqual((a.ai_type, a.ai_reason, a.organic_keywords, a.top10_keywords, a.traffic),
                          ("landelijk", "dienstverlener", 900, None, 10))
         self.assertIsNone(snap.competitors[1].ai_type)
         self.assertEqual(snap.competitors[2].domain_rating, 44.0)
-        self.assertTrue(snap.competitors[4].ai_is_aggregator)
+        self.assertTrue(snap.competitors[5].ai_is_aggregator)
         kpis = snap.kpis
         self.assertEqual((kpis.organic_keywords.value, kpis.organic_keywords.top10), (800, 100))
         self.assertEqual((kpis.organic_traffic.value, kpis.organic_traffic.change_pct), (1200, 8.3))
@@ -394,6 +468,33 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((kpis.top5_overlap.pct, kpis.top5_overlap.shared_avg), (10.6, 16))
         self.assertEqual((snap.competitors_state, snap.overlap_basis, snap.tracked_sample), ("ok", "ahrefs", 0))
         self.assertEqual(snap.warnings, ["let op"])
+
+    def test_all_candidates_in_snapshot_and_metrics_only_for_five_and_manual(self):
+        raw = Raw(metrics={
+            "a.nl": RawMetrics(domain_rating=50.0, org_keywords=900, org_traffic=10),
+            "b.nl": RawMetrics(domain_rating=20.0, org_keywords=100),  # bijv. uit een vorige run
+            "hand.nl": RawMetrics(domain_rating=15.0, org_keywords=40),
+        })
+        items = [cand("a.nl", 50.0, 10), cand("b.nl", 20.0, 4), cand("c.nl", 30.0, 6), cand("d.nl", 30.0, 6),
+                 cand("x1.nl", 10.0, 2), cand("x2.nl", 10.0, 2), cand("gids1.nl", 80.0, 16),
+                 cand("gids2.nl", 70.0, 14), cand("hand.nl", 0.0, 0, "manual")]
+        items[1].domain_rating = 33.0  # DR uit organic-competitors (basis "ahrefs") blijft
+        classes = {f"gids{i}.nl": agg() for i in range(1, 3)}
+        snap = snapshot(raw, items, ["a.nl"], classes=classes, overrides=manual("hand.nl"))
+        self.assertEqual([c.domain for c in snap.competitors],
+                         ["a.nl", "c.nl", "d.nl", "b.nl", "x1.nl", "x2.nl", "hand.nl", "gids1.nl", "gids2.nl"])
+        self.assertEqual([c.domain for c in snap.competitors if c.in_top5], ["a.nl"])
+        by = {c.domain: c for c in snap.competitors}
+        self.assertEqual((by["a.nl"].domain_rating, by["a.nl"].organic_keywords), (50.0, 900))
+        self.assertEqual((by["hand.nl"].domain_rating, by["hand.nl"].organic_keywords), (15.0, 40))
+        # Buiten de vijf geen Ahrefs-cijfers, ook al staan ze in `raw.metrics`.
+        self.assertEqual((by["b.nl"].domain_rating, by["b.nl"].organic_keywords, by["b.nl"].traffic),
+                         (33.0, None, None))
+        self.assertEqual((by["c.nl"].domain_rating, by["c.nl"].top10_keywords), (None, None))
+        self.assertTrue(by["gids2.nl"].ai_is_aggregator)
+        # KPI's alleen over de vijf.
+        self.assertEqual((snap.kpis.top5_overlap.pct, snap.kpis.top5_overlap.shared_avg), (50.0, 10))
+        self.assertEqual(snap.kpis.domain_rating.competitor_median, 50.0)
 
     def test_traffic_change_edge_cases(self):
         for history in ([], [TrafficPoint(date="2026-11-01", org_traffic=5)],
@@ -413,7 +514,7 @@ class SnapshotTests(unittest.TestCase):
         # De enige SERP is leeg en telt niet als steekproef: de basis blijft Ahrefs.
         self.assertEqual((snap.overlap_basis, snap.tracked_sample), ("ahrefs", 0))
 
-    def test_tracked_sample_keywords_use_prt_rank(self):
+    def test_tracked_basis_shared_keywords(self):
         raw = Raw(
             serps={"kw1": [SerpHit(domain="a.nl", position=3)], "leeg": [],
                    "KW2": [SerpHit(domain="a.nl", position=1)]},
@@ -423,8 +524,6 @@ class SnapshotTests(unittest.TestCase):
         snap = snapshot(raw, items, ["a.nl"])
         self.assertEqual((snap.overlap_basis, snap.tracked_sample, snap.monitor_run_id, snap.monitor_run_at),
                          ("tracked", 2, None, None))
-        self.assertEqual([(k.keyword, k.customer_position) for k in snap.sample_keywords],
-                         [("kw1", 14), ("KW2", None)])
         self.assertEqual([(k.keyword, k.position) for k in snap.competitors[0].keywords], [("KW2", 1), ("kw1", 3)])
 
     def test_unit_estimate(self):

@@ -5,6 +5,7 @@
 import { customerHref } from "@/lib/active-customer"
 import { GOOGLE_UPDATES_URL } from "@/lib/google-updates"
 import { maandrapportHref } from "@/lib/monthly-report"
+import { proposalsHref } from "@/lib/proposals"
 import { workBoardHref } from "@/lib/work-queue"
 
 export const AGENCY_OVERVIEW_URL = "/dashboard/bureau"
@@ -13,7 +14,8 @@ const API_BASE = "/api/agency-overview"
 
 // --- Types ----------------------------------------------------------------------------------
 
-export type SignalKind = "daling" | "storing" | "werk" | "rapport" | "update"
+/** `voorstel`: een open vraag van de klant of een verstreken reactiedatum op een voorstel. */
+export type SignalKind = "daling" | "storing" | "werk" | "rapport" | "update" | "voorstel"
 export type SignalSeverity = "hoog" | "middel" | "laag"
 export type SignalLinkType =
   | "customer_home"
@@ -21,6 +23,8 @@ export type SignalLinkType =
   | "customer_profile"
   | "seo_geo"
   | "work_board"
+  /** De voorstellen van de klant (zonder klant: alle voorstellen). */
+  | "proposals"
   | "google_updates"
   | "none"
 
@@ -84,6 +88,8 @@ export function signalHref(link: SignalLink): string | null {
   switch (link.type) {
     case "work_board":
       return workBoardHref({ customerId: id })
+    case "proposals":
+      return proposalsHref(id)
     // Bureaubreed, zonder klant.
     case "google_updates":
       return GOOGLE_UPDATES_URL

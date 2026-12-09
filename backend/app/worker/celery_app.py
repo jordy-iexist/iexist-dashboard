@@ -71,6 +71,8 @@ celery_app.conf.update(
         # de ronde zelf start alleen de runs.
         "app.worker.tasks.run_competitor_monitor_task": {"queue": "audit"},
         "app.worker.tasks.run_competitor_monitor_dispatch_task": {"queue": "default"},
+        # Voorstel voor de klant: één Claude-aanroep, niet achter lange scans in `audit`.
+        "app.worker.tasks.write_proposal_task": {"queue": "default"},
     },
     # Celery beat (service `beat`, precies één instantie). Tijden in `timezone` hierboven.
     beat_schedule={
@@ -140,4 +142,5 @@ celery_app.autodiscover_tasks([
     "app.features.agency_overview.worker",
     "app.features.google_updates.worker",
     "app.features.competitor_monitor.worker",
+    "app.features.proposals.worker",
 ])

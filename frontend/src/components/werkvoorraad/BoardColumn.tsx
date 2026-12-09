@@ -5,7 +5,7 @@ import { Plus } from "lucide-react"
 import { memo } from "react"
 
 import { COLUMN_WIDTH_CLASS } from "@/components/werkvoorraad/parts"
-import { WorkCard } from "@/components/werkvoorraad/WorkCard"
+import { pickOf, WorkCard, type KansSelection } from "@/components/werkvoorraad/WorkCard"
 import { isOpportunityStatus, type WorkCard as WorkCardData, type WorkStatus } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
@@ -15,6 +15,8 @@ export const PAGE_SIZE = 50
  * Eén kolom: kop met teller, een los scrollende kaartlijst (eerst `limit` kaarten) en onderaan
  * "+ Taak toevoegen" (in Kans en In voorstel "+ Kans toevoegen"). `cards` is de lijst na de
  * browserfilters; de teller toont die lengte. `dropDisabled`: de kolom is tijdelijk geen doel.
+ * `selecting`: de selectiemodus voor een voorstel staat aan (slepen uit, kaarten gedimd);
+ * `selection` krijgt alleen de kolom Kans: daar zijn kaarten aan te vinken.
  */
 export const BoardColumn = memo(function BoardColumn({
   status,
@@ -22,6 +24,8 @@ export const BoardColumn = memo(function BoardColumn({
   cards,
   limit,
   dropDisabled = false,
+  selecting = false,
+  selection,
   onShowMore,
   onOpen,
   onAddTask,
@@ -31,6 +35,8 @@ export const BoardColumn = memo(function BoardColumn({
   cards: WorkCardData[]
   limit: number
   dropDisabled?: boolean
+  selecting?: boolean
+  selection?: KansSelection
   onShowMore: (status: WorkStatus) => void
   onOpen: (cardId: string) => void
   onAddTask: (status: WorkStatus) => void
@@ -58,7 +64,7 @@ export const BoardColumn = memo(function BoardColumn({
         </span>
       </header>
 
-      <Droppable droppableId={status} isDropDisabled={dropDisabled}>
+      <Droppable droppableId={status} isDropDisabled={dropDisabled || selecting}>
         {(provided, snapshot) => (
           <div
             ref={provided.innerRef}
@@ -69,10 +75,18 @@ export const BoardColumn = memo(function BoardColumn({
             )}
           >
             {visible.map((card, index) => (
-              <WorkCard key={card.id} card={card} index={index} onOpen={onOpen} />
+              <WorkCard
+                key={card.id}
+                card={card}
+                index={index}
+                onOpen={onOpen}
+                selecting={selecting}
+                pick={selecting && selection ? pickOf(card, selection) : undefined}
+                onToggle={selection?.onToggle}
+              />
             ))}
             {provided.placeholder}
-            {visible.length === 0 && !snapshot.isDraggingOver && (
+            {visible.length === 0 && !snapshot.isDraggingOver && !selecting && (
               <div className="mb-2 flex min-h-20 items-center justify-center rounded-lg border border-dashed border-muted-foreground/30 px-3 text-center text-xs text-muted-foreground">
                 Sleep een kaart hierheen
               </div>
@@ -94,7 +108,8 @@ export const BoardColumn = memo(function BoardColumn({
         <button
           type="button"
           onClick={() => onAddTask(status)}
-          className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground outline-none hover:bg-card hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          disabled={selecting}
+          className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground outline-none hover:bg-card hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
         >
           <Plus className="size-4" aria-hidden />
           {opportunity ? "Kans toevoegen" : "Taak toevoegen"}

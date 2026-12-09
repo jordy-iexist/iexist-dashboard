@@ -20,9 +20,13 @@ from celery.exceptions import SoftTimeLimitExceeded
 from celery.utils.log import get_task_logger
 
 from app.core.config import settings
-from app.db.models import LaunchScan
+from app.db.models import CustomerWebsite, LaunchScan
 from app.db.session import SessionLocal
-from app.features.launch_checklist.services.discovery import discover_from_sitemaps
+from app.features.launch_checklist.services.discovery import (
+    FALLBACK_SITEMAP_WARNING,
+    crawl_warning,
+    discover_from_sitemaps,
+)
 from app.features.launch_checklist.services.golive_checks import blocked_ratio, build_golive_payload
 from app.features.launch_checklist.services.golive_extract import GoLiveSite, make_page_hook
 from app.features.launch_checklist.services.golive_probes import run_probes
@@ -89,6 +93,8 @@ def run_golive_scan_task(self, scan_id: str) -> None:
             return
         base_url = scan.base_url
         max_pages = int(scan.max_pages or 500)
+        customer = db.get(CustomerWebsite, scan.customer_website_id) if scan.customer_website_id else None
+        fallback_sitemap_url = customer.sitemap_url if customer else None
 
     try:
         site = GoLiveSite.from_base_url(base_url, settings.launch_golive_test_domain_list)
@@ -96,17 +102,22 @@ def run_golive_scan_task(self, scan_id: str) -> None:
         # 1. Discovery
         _update(scan_id, status="discovering")
         discovery = discover_from_sitemaps(
-            base_url, max_urls=max_pages, on_progress=heartbeat(lambda: _update(scan_id))
+            base_url,
+            max_urls=max_pages,
+            on_progress=heartbeat(lambda: _update(scan_id)),
+            fallback_sitemap_url=fallback_sitemap_url,
         )
         if discovery.urls:
             source, seeds, follow = "sitemap", discovery.urls, False
+            if discovery.used_fallback:
+                warnings.append(FALLBACK_SITEMAP_WARNING)
             if discovery.skipped_due_to_limit:
                 warnings.append(
                     f"Sitemap bevat {discovery.skipped_due_to_limit} URL's meer dan het maximum van {max_pages}."
                 )
         else:
             source, seeds, follow = "crawl", [base_url], True
-            warnings.append("Geen sitemap gevonden: pagina's zijn gevonden door de site te crawlen.")
+            warnings.append(crawl_warning(discovery))
         _update(
             scan_id,
             status="inventory",

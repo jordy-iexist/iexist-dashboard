@@ -337,6 +337,9 @@ class CustomerWebsite(Base):
     # Handmatig gekozen Search Console-property (bijv. "sc-domain:example.nl").
     # Leeg = automatisch zoeken op domein.
     gsc_property: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Handmatige sitemap-URL. Alleen gebruikt als de scans zelf geen sitemap vinden
+    # (robots.txt en de standaardadressen). Leeg = automatisch.
+    sitemap_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -2369,6 +2372,19 @@ class MonthlyReport(Base):
     completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Klantpagina: `secrets.token_urlsafe(32)` bij het eerste delen, daarna altijd hetzelfde
+    # (ook na opnieuw genereren); null = nooit gedeeld.
+    share_token: Mapped[Optional[str]] = mapped_column(
+        String(43), nullable=True, unique=True, index=True
+    )
+    # Null = niet gedeeld (de openbare link geeft 404).
+    shared_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Eerste keer dat de klant de openbare pagina opende.
+    first_viewed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class WorkItem(Base):
@@ -2597,6 +2613,120 @@ class CompetitorMonitorChange(Base):
     work_item_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class Proposal(Base):
+    """Voorstel voor de klant (akkoordlijst), gemaakt uit kaarten in de kolom Kans.
+
+    `status`: writing | concept | shared | answered | failed. Claude schrijft de teksten in de
+    taak `features/proposals/worker/write.py`; die schrijft alleen weg zolang de status nog
+    `writing` is. De openbare link (`share_token`, `secrets.token_urlsafe(32)`) werkt bij
+    `shared` en `answered`. `reply_by` is de reactiedatum (leeg = nog niet gedeeld).
+    `submitted_name` is de naam die de klant bij het versturen invult. `ai_usage` is `AiUsage`
+    van het schrijven. De statusregels staan in `features/proposals/services/state.py`.
+    """
+
+    __tablename__ = "proposals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="writing", server_default=text("'writing'")
+    )
+    intro: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    reply_by: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    share_token: Mapped[str] = mapped_column(
+        String(43), nullable=False, unique=True, index=True
+    )
+    shared_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    submitted_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Melding bij `concept`, bijvoorbeeld een onderdeel dat Claude oversloeg.
+    warning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Model van de laatste geslaagde aanroep.
+    model: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Levensteken van de worker tijdens `writing`; daarna de laatste wijziging.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class ProposalItem(Base):
+    """Eén onderdeel van een voorstel: precies één kaart van de werkvoorraad.
+
+    `work_item_id` wordt leeg als de kaart verdwijnt. `category` is de `kind` van de kaart.
+    `choice` (akkoord | niet_akkoord | vraag) is de keuze van de klant; `resolution` (akkoord |
+    niet_akkoord) legt een medewerker vast na contact over een Vraag, waarbij `choice` blijft
+    staan. `card_fingerprint` is `work_items.fingerprint` op het moment van aanmaken.
+    """
+
+    __tablename__ = "proposal_items"
+    __table_args__ = (
+        UniqueConstraint("proposal_id", "work_item_id", name="uq_proposal_items_card"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    proposal_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("proposals.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    work_item_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("work_items.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    current_text: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    proposed_text: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    impact: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    choice: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    chosen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    resolution: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    card_fingerprint: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     updated_at: Mapped[datetime] = mapped_column(

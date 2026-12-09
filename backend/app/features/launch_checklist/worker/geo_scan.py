@@ -132,6 +132,7 @@ def run_geo_scan_task(self, scan_id: str) -> None:
             return
         customer = db.get(CustomerWebsite, scan.customer_website_id)
         customer_name = customer.name if customer else scan.base_url
+        fallback_sitemap_url = customer.sitemap_url if customer else None
         customer_id = scan.customer_website_id
         base_url = scan.base_url
         source_id = source.id
@@ -188,7 +189,7 @@ def run_geo_scan_task(self, scan_id: str) -> None:
 
         with SessionLocal() as db:
             pages = db.query(LaunchScanPage).filter(LaunchScanPage.scan_id == source_id).all()
-            extras = collect_extras(base_url, pages)
+            extras = collect_extras(base_url, pages, fallback_sitemap_url=fallback_sitemap_url)
             scan = db.get(LaunchScan, scan_id)
             payload = build_checklist_payload(db, scan, pages, extras)
             states = {

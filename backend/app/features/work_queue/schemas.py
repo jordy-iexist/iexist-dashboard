@@ -8,6 +8,19 @@ WorkSource = Literal["scan", "analysis", "search_console", "site_changes", "manu
 WorkKind = Literal["ctr", "techniek", "content", "links", "update", "rapport"]
 WorkSeverity = Literal["hoog", "middel", "laag"]
 WorkEffort = Literal["klein", "middel", "groot"]
+ProposalStatus = Literal["writing", "concept", "shared", "answered", "failed"]
+ProposalChoice = Literal["akkoord", "niet_akkoord", "vraag"]
+
+
+class WorkCardProposal(BaseModel):
+    """Het open voorstel waar de kaart in zit (zie `proposals/services/state.py`)."""
+
+    id: str
+    status: ProposalStatus
+    # Alleen gevuld bij status answered.
+    choice: ProposalChoice | None = None
+    # Answered, keuze vraag, nog niet afgehandeld.
+    open_question: bool = False
 
 
 class Card(BaseModel):
@@ -34,6 +47,8 @@ class Card(BaseModel):
     resolved_by_source: bool
     done_at: datetime | None = None
     created_at: datetime
+    # Alleen voor een kaart in een open onderdeel van een voorstel; anders null.
+    proposal: WorkCardProposal | None = None
 
 
 class CardItem(BaseModel):

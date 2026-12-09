@@ -13,6 +13,7 @@ const KINDS: Record<SignalKind, { label: string; tone: Tone; linkLabel: string }
   werk: { label: "Werk", tone: "amber", linkLabel: "Open werkvoorraad" },
   rapport: { label: "Rapport", tone: "blue", linkLabel: "Open rapport" },
   update: { label: "Google-update", tone: "amber", linkLabel: "Bekijk update" },
+  voorstel: { label: "Voorstel", tone: "amber", linkLabel: "Open voorstellen" },
 }
 
 /** Aantal regels dat zonder uitklappen zichtbaar is. */
@@ -63,7 +64,7 @@ export function SignalsCard({ signals }: { signals: AgencySignal[] }) {
           Vraagt aandacht
         </h2>
         <p className="text-[13px] text-muted-foreground">
-          Automatisch gesignaleerd uit posities, scans, koppelingen, werkvoorraad, rapportages en Google-updates.
+          Automatisch gesignaleerd uit posities, scans, koppelingen, werkvoorraad, voorstellen, rapportages en Google-updates.
         </p>
       </div>
 

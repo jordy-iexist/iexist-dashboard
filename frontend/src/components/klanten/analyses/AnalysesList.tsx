@@ -36,7 +36,7 @@ function NewAnalysisButton({ customerId }: { customerId: string }) {
     <Button asChild className="font-semibold">
       <Link href={newAnalysisHref(customerId)}>
         <Plus />
-        Nieuwe analyse
+        Nieuwe top 10-analyse
       </Link>
     </Button>
   )
@@ -98,7 +98,7 @@ export function AnalysesList({
         <div className="max-w-xl space-y-1">
           <p className="text-base font-semibold">Nog geen analyses</p>
           <p className="text-sm text-muted-foreground">
-            Een concurrentieanalyse haalt per zoekwoord de top van Google op, leest die pagina&apos;s
+            Een top 10-analyse haalt per zoekwoord de top van Google op, leest die pagina&apos;s
             en de eigen pagina uit en zet ze naast elkaar: inhoud, structuur, autoriteit en techniek,
             met concrete verbeterpunten.
           </p>

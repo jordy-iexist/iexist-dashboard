@@ -49,6 +49,8 @@ class CustomerWebsiteUpdateRequest(BaseModel):
     form_of_address: FormOfAddress | None = None
     # Niet meegestuurd = ongemoeid, null = leegmaken, object = het hele profiel vervangen.
     profile: CustomerProfile | None = None
+    # Terugval-sitemap voor de scans. Niet meegestuurd = ongemoeid, leeg/null = wissen.
+    sitemap_url: str | None = None
 
     @field_validator("form_of_address", mode="before")
     @classmethod
@@ -70,6 +72,7 @@ class CustomerWebsiteItem(BaseModel):
     spreadsheet_url: str | None = None
     tone_of_voice: str | None = None
     form_of_address: FormOfAddress | None = None
+    sitemap_url: str | None = None
     created_by: str
     created_at: datetime
     updated_at: datetime

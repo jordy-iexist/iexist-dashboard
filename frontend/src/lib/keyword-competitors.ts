@@ -77,6 +77,12 @@ export type SectionState =
   | "error"
 
 export const TOP_COMPETITORS = 5
+/**
+ * Bij basis "tracked" en "monitor": een gevonden domein is concurrent vanaf zoveel zoekwoorden in
+ * de top 10 (backend `SAMPLE_MIN_SHARED`). Bij een kleine steekproef vult de backend aan met de
+ * vaakst voorkomende domeinen; die kunnen er dan op minder zoekwoorden staan.
+ */
+export const SAMPLE_MIN_SHARED = 2
 export const MAX_MANUAL_COMPETITORS = 10
 /** Onder dit aantal zoekwoorden toont een onderwerp "te weinig zoekwoorden" (lege `cells`). */
 export const MIN_TOPIC_KEYWORDS = 5
@@ -93,12 +99,6 @@ export type Sources = {
   prt: SourceInfo
   claude: SourceInfo
   profile: SourceInfo
-}
-
-/** Zoekwoord uit de steekproef met de positie van de klant; null = niet in de top 10 / geen positie. */
-export type SampleKeyword = {
-  keyword: string
-  customer_position: number | null
 }
 
 /** Zoekwoord uit de steekproef waarop een concurrent in de top 10 staat (beste positie). */
@@ -126,9 +126,14 @@ export type CompetitorRow = {
   excluded_source: "ai" | "manual" | null
   /** Bijv. "geen concurrent" of "handmatig uitgesloten". */
   exclude_reason: string | null
+  /** Een van "de vijf": telt mee in de heatmap, de KPI's en de content gap. */
   in_top5: boolean
   /** Handmatig toegevoegd na de laatste run: nog geen cijfers, eerst "Bijwerken". */
   pending: boolean
+  /**
+   * Ahrefs-cijfers: alleen bij de vijf en handmatige concurrenten, anders null (bij basis
+   * "ahrefs" komt de DR uit de organische concurrenten en staat die er wel).
+   */
   domain_rating: number | null
   organic_keywords: number | null
   top10_keywords: number | null
@@ -142,7 +147,10 @@ export type CompetitorRow = {
 export type CompetitorsSection = {
   state: SectionState
   message: string | null
-  /** Meetellende concurrenten op overlap aflopend, daarna de uitgesloten. */
+  /**
+   * De vijf op overlap aflopend, dan de overige concurrenten op Gedeeld aflopend, dan handmatige
+   * zonder cijfers (`pending`), daarna de uitgesloten (die tekent de tabel niet).
+   */
   rows: CompetitorRow[]
 }
 
@@ -208,8 +216,6 @@ export type CompetitorOverview = {
   /** De controle in Monitoring waaruit de steekproef komt (alleen bij basis "monitor"). */
   monitor_run_at: string | null
   monitor_run_id: string | null
-  /** De zoekwoorden van de steekproef met de positie van de klant; leeg bij basis "ahrefs". */
-  sample_keywords: SampleKeyword[]
   sources: Sources | null
   kpis: Kpis | null
   competitors: CompetitorsSection
@@ -243,7 +249,6 @@ function normalizeOverview(payload: CompetitorOverview): CompetitorOverview {
     tracked_sample: partial.tracked_sample ?? 0,
     monitor_run_at: partial.monitor_run_at ?? null,
     monitor_run_id: partial.monitor_run_id ?? null,
-    sample_keywords: Array.isArray(partial.sample_keywords) ? partial.sample_keywords : [],
     competitors: {
       ...competitors,
       rows: (competitors.rows ?? []).map((row) => ({

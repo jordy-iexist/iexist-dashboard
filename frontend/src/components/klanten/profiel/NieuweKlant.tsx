@@ -10,6 +10,7 @@ import { Loader2 } from "lucide-react"
 
 import { ResultCard } from "@/components/klanten/analyses/result-parts"
 import { Button } from "@/components/ui/button"
+import { customerHref } from "@/lib/active-customer"
 
 import { emptyForm, formKey, toPayload, validate } from "./profiel-form"
 import {
@@ -84,7 +85,8 @@ export function NieuweKlant() {
         throw new Error(getErrorMessage(payload, "Kon klant niet toevoegen."))
       }
       const id = typeof payload?.id === "string" && payload.id ? payload.id : null
-      router.push(id ? `/dashboard/klanten/${encodeURIComponent(id)}/profiel` : "/dashboard/klanten")
+      // Een nieuwe klant begint op Werkwijze, met het blok "Zo werkt het".
+      router.push(id ? `${customerHref("werkwijze", id)}?nieuw=1` : "/dashboard/klanten")
       router.refresh()
     } catch (error) {
       setFeedback({

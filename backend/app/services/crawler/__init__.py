@@ -147,6 +147,7 @@ def _discover_from_sitemap(
     exclude_paths: list[str],
     timeout_seconds: float,
     max_sitemaps: int,
+    fallback_sitemap_url: str | None = None,
 ) -> list[str]:
     sitemap_urls = deque(
         [
@@ -157,61 +158,74 @@ def _discover_from_sitemap(
     visited_sitemaps: set[str] = set()
     discovered_pages: list[str] = []
 
-    while sitemap_urls and len(visited_sitemaps) < max_sitemaps:
-        sitemap_url = sitemap_urls.popleft()
-        normalized_sitemap_url = _normalize_url(sitemap_url)
-        if not normalized_sitemap_url:
-            continue
-        if normalized_sitemap_url in visited_sitemaps:
-            continue
-        visited_sitemaps.add(normalized_sitemap_url)
+    # Sitemap uit het klantprofiel: alleen als de standaardadressen geen sitemap opleverden.
+    fallback_pending = _normalize_url(fallback_sitemap_url) if fallback_sitemap_url else None
+    found_sitemap = False
 
-        response = _fetch_url(normalized_sitemap_url, timeout_seconds)
-        if response is None:
-            continue
+    while True:
+        while sitemap_urls and len(visited_sitemaps) < max_sitemaps:
+            sitemap_url = sitemap_urls.popleft()
+            normalized_sitemap_url = _normalize_url(sitemap_url)
+            if not normalized_sitemap_url:
+                continue
+            if normalized_sitemap_url in visited_sitemaps:
+                continue
+            visited_sitemaps.add(normalized_sitemap_url)
 
-        try:
-            root = ET.fromstring(response.text)
-        except ET.ParseError:
-            continue
+            response = _fetch_url(normalized_sitemap_url, timeout_seconds)
+            if response is None:
+                continue
 
-        root_tag = _local_name(root.tag)
-        if root_tag == "sitemapindex":
-            for sitemap_node in root.iter():
-                if _local_name(sitemap_node.tag) != "sitemap":
-                    continue
-                for child in sitemap_node:
-                    if _local_name(child.tag) != "loc":
+            try:
+                root = ET.fromstring(response.text)
+            except ET.ParseError:
+                continue
+
+            root_tag = _local_name(root.tag)
+            if root_tag == "sitemapindex":
+                found_sitemap = True
+                for sitemap_node in root.iter():
+                    if _local_name(sitemap_node.tag) != "sitemap":
                         continue
-                    child_url = _normalize_url((child.text or "").strip())
-                    if child_url:
-                        sitemap_urls.append(child_url)
-                    break
-            continue
+                    for child in sitemap_node:
+                        if _local_name(child.tag) != "loc":
+                            continue
+                        child_url = _normalize_url((child.text or "").strip())
+                        if child_url:
+                            sitemap_urls.append(child_url)
+                        break
+                continue
 
-        if root_tag != "urlset":
-            continue
+            if root_tag != "urlset":
+                continue
+            found_sitemap = True
 
-        for url_node in root.iter():
-            if _local_name(url_node.tag) != "url":
-                continue
-            loc_value = ""
-            for child in url_node:
-                if _local_name(child.tag) == "loc":
-                    loc_value = (child.text or "").strip()
-                    break
-            normalized_page_url = _normalize_url(loc_value)
-            if not normalized_page_url:
-                continue
-            if not _is_same_root_domain(normalized_page_url, root_domain):
-                continue
-            if not _path_allowed(
-                _url_path(normalized_page_url),
-                include_paths,
-                exclude_paths,
-            ):
-                continue
-            discovered_pages.append(normalized_page_url)
+            for url_node in root.iter():
+                if _local_name(url_node.tag) != "url":
+                    continue
+                loc_value = ""
+                for child in url_node:
+                    if _local_name(child.tag) == "loc":
+                        loc_value = (child.text or "").strip()
+                        break
+                normalized_page_url = _normalize_url(loc_value)
+                if not normalized_page_url:
+                    continue
+                if not _is_same_root_domain(normalized_page_url, root_domain):
+                    continue
+                if not _path_allowed(
+                    _url_path(normalized_page_url),
+                    include_paths,
+                    exclude_paths,
+                ):
+                    continue
+                discovered_pages.append(normalized_page_url)
+
+        if found_sitemap or not fallback_pending:
+            break
+        visited_sitemaps.discard(fallback_pending)
+        sitemap_urls.append(fallback_pending)
+        fallback_pending = None
 
     return _dedupe_urls(discovered_pages)
 
@@ -295,8 +309,12 @@ def crawl_website_pages(
     timeout_seconds: float = 15.0,
     crawl_max_depth: int = 2,
     crawl_max_pages: int = 200,
+    fallback_sitemap_url: str | None = None,
 ) -> CrawlResult:
-    """Discover pages on a website via sitemap (preferred) or crawl fallback."""
+    """Discover pages on a website via sitemap (preferred) or crawl fallback.
+
+    `fallback_sitemap_url` (klantprofiel) wordt alleen geprobeerd als /sitemap.xml en
+    /sitemap_index.xml geen sitemap opleverden."""
     normalized_base_url = _normalize_url(base_url)
     if not normalized_base_url:
         raise ValueError("Website URL is ongeldig voor discovery.")
@@ -312,6 +330,7 @@ def crawl_website_pages(
         exclude_paths=resolved_exclude,
         timeout_seconds=timeout_seconds,
         max_sitemaps=20,
+        fallback_sitemap_url=fallback_sitemap_url,
     )
     source = "sitemap"
 

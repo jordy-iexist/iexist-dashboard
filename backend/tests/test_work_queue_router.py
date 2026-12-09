@@ -25,13 +25,15 @@ from app.db.models import (
     LaunchContentSuggestion,
     LaunchScan,
     LaunchScanIssue,
+    Proposal,
+    ProposalItem,
     User,
     WorkItem,
 )
 from app.db.session import get_db
 from app.features.work_queue.router import router
 from app.features.work_queue.services import board as board_module
-from app.features.work_queue.services.actions import GROUP_ALREADY_OPEN, NOTHING_OPEN, RESOLVED_BY_SOURCE
+from app.features.work_queue.services.actions import GROUP_ALREADY_OPEN, IN_PROPOSAL, NOTHING_OPEN, RESOLVED_BY_SOURCE
 from app.features.work_queue.services.sources_site_changes import REOPEN_MESSAGE
 from app.features.work_queue.services.types import ACTIVE_STATUSES
 
@@ -737,6 +739,85 @@ class AssignAndNoteTests(_Base):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["detail"], "Deze medewerker bestaat niet.")
         self.assertIsNone(self.card_row(self.card).assignee_id)
+
+
+# --- voorstellen ---------------------------------------------------------------------------
+
+
+class ProposalOnCardTests(_Base):
+    def add_proposal(self, status, card_id, **item_fields):
+        proposal_id = str(uuid.uuid4())
+        self.add(Proposal(id=proposal_id, customer_website_id=self.customer, status=status, intro="",
+                          share_token=f"tok{uuid.uuid4().hex}"[:43], created_by=USER, created_at=NOW, updated_at=NOW))
+        self.add(ProposalItem(id=str(uuid.uuid4()), proposal_id=proposal_id, work_item_id=card_id, position=1,
+                              category="content", title="Onderdeel", created_at=NOW, updated_at=NOW, **item_fields))
+        return proposal_id
+
+    def card_json(self, board, card_id):
+        return next(card for card in self.all_cards(board) if card["id"] == card_id)
+
+    def test_open_item_on_board_and_detail(self):
+        in_proposal = self.add_card(status="voorstel", title="In voorstel")
+        plain = self.add_card(status="voorstel", title="Zonder voorstel")
+        proposal_id = self.add_proposal("concept", in_proposal)
+
+        board = self.board()
+        expected = {"id": proposal_id, "status": "concept", "choice": None, "open_question": False}
+        self.assertEqual(self.card_json(board, in_proposal)["proposal"], expected)
+        self.assertIsNone(self.card_json(board, plain)["proposal"])
+        self.assertEqual(self.client.get(f"{API}/cards/{in_proposal}").json()["proposal"], expected)
+        self.assertIsNone(self.client.get(f"{API}/cards/{plain}").json()["proposal"])
+
+        # Het antwoord van PATCH (de frontend vervangt de kaart erdoor) heeft het veld ook.
+        response = self.patch(in_proposal, assignee_id=OTHER_USER)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["proposal"], expected)
+        created = self.create(title="Nieuw").json()
+        self.assertIsNone(created["proposal"])
+
+    def test_open_question_and_closed_items(self):
+        question = self.add_card(status="voorstel")
+        resolved = self.add_card(status="todo")
+        agreed = self.add_card(status="todo")
+        question_proposal = self.add_proposal("answered", question, choice="vraag", comment="Waarom?")
+        self.add_proposal("answered", resolved, choice="vraag", comment="Waarom?", resolution="akkoord",
+                          resolved_at=NOW)
+        self.add_proposal("answered", agreed, choice="akkoord")
+
+        board = self.board()
+        self.assertEqual(self.card_json(board, question)["proposal"],
+                         {"id": question_proposal, "status": "answered", "choice": "vraag", "open_question": True})
+        self.assertIsNone(self.card_json(board, resolved)["proposal"])
+        self.assertIsNone(self.card_json(board, agreed)["proposal"])
+
+    def test_choice_only_when_answered(self):
+        card = self.add_card(status="voorstel")
+        self.add_proposal("shared", card, choice="akkoord")
+        proposal = self.card_json(self.board(), card)["proposal"]
+        self.assertEqual((proposal["status"], proposal["choice"], proposal["open_question"]), ("shared", None, False))
+
+    def test_delete_card_in_open_proposal_is_409(self):
+        manual = self.add_card(status="voorstel")
+        self.add_proposal("concept", manual)
+        response = self.client.delete(f"{API}/cards/{manual}")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], IN_PROPOSAL)
+        self.assertEqual(IN_PROPOSAL, "Deze kaart zit in een voorstel. Haal hem daar eerst uit.")
+        self.assertIsNotNone(self.card_row(manual))
+
+        scan = self.add_scan(1)
+        issue = self.add_issue(scan, "title_too_long", "https://klant.nl/a")
+        auto = self.card_by_source(self.board(), "scan")["id"]
+        self.add_proposal("answered", auto, choice="vraag")
+        self.assertEqual(self.client.delete(f"{API}/cards/{auto}").status_code, 409)
+        # Niets teruggeschreven naar de bron.
+        self.assertEqual((self.card_row(auto).status, self.issue_status(issue)), ("kans", "open"))
+
+    def test_delete_card_after_closed_proposal(self):
+        card = self.add_card(status="todo")
+        self.add_proposal("answered", card, choice="akkoord")
+        self.assertEqual(self.client.delete(f"{API}/cards/{card}").json(), {"ok": True})
+        self.assertIsNone(self.card_row(card))
 
 
 class UsersAndAuthTests(_Base):

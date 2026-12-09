@@ -8,7 +8,7 @@ import { fetchRecentAnalyses } from "@/lib/competitor-analysis.server"
 import { fetchCustomerDetail } from "@/lib/customer-api"
 
 export const metadata = {
-  title: "Concurrentieanalyse",
+  title: "Top 10-analyse",
 }
 
 /** Zoveel analyses toont de lijst (nieuwste eerst). */
@@ -30,7 +30,7 @@ export default async function AnalysesPage({ params }: AnalysesPageProps) {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-1">
           <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            Concurrentieanalyse
+            Top 10-analyse
           </p>
           <h1 className="text-2xl font-bold tracking-tight break-words sm:text-3xl">
             {customer.name}
@@ -48,7 +48,7 @@ export default async function AnalysesPage({ params }: AnalysesPageProps) {
           <Button asChild className="font-semibold">
             <Link href={newAnalysisHref(customer.id)}>
               <Plus />
-              Nieuwe analyse
+              Nieuwe top 10-analyse
             </Link>
           </Button>
         )}

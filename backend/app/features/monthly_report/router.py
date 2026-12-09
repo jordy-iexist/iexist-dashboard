@@ -12,6 +12,12 @@ geven `MonthlyReport` terug. Klanten zijn team-globaal: geen eigenaarscontrole.
 - `PATCH /customers/{cid}/reports/{month}/manual`: handmatige cijfers; maakt zo nodig een
   `draft`-rij en werkt anders alleen de kolom `manual` bij (ook tijdens een run). `updated_at`
   van de rij blijft dan ongemoeid: dat is het levensteken van de taak.
+- `POST  /customers/{cid}/reports/{month}/share`: `{shared: bool}`; alleen met een voltooide
+  tekst (anders 409). Het token (`secrets.token_urlsafe(32)`) wordt bij het eerste delen gemaakt
+  en blijft daarna gelijk; `shared: false` zet `shared_at` op null. Ook tijdens een nieuwe run:
+  de klant ziet de laatst voltooide tekst tot de nieuwe klaar is.
+- `GET   /customers/{cid}/reports/{month}/client-view`: `ClientMonthlyReport`, zoals de klant
+  het ziet (404 zonder tekst). De openbare pagina staat in `public_router.py`.
 
 `month` is "YYYY-MM": 422 bij een andere vorm, 400 bij een maand in de toekomst of meer dan
 `MAX_MONTHS_BACK` maanden terug.
@@ -19,6 +25,7 @@ geven `MonthlyReport` terug. Klanten zijn team-globaal: geen eigenaarscontrole.
 from __future__ import annotations
 
 import logging
+import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -27,15 +34,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
-from app.db.models import CustomerWebsite, MonthlyReport as MonthlyReportRow
+from app.db.models import CustomerWebsite, MonthlyReport as MonthlyReportRow, User
 from app.db.session import get_db
+from app.features.competitor_analysis.mappers import _model
 from app.features.launch_checklist.services.scan_recovery import is_older_than
-from app.features.monthly_report.mappers import to_monthly_report
+from app.features.monthly_report.mappers import to_client_view, to_monthly_report
 from app.features.monthly_report.schemas import (
     ACTIVE_REPORT_STATUSES,
+    ClientMonthlyReport,
     Manual,
     ManualUpdate,
     MonthlyReport,
+    ReportText,
+    ShareBody,
 )
 from app.features.monthly_report.services.periods import (
     MAX_MONTHS_BACK,
@@ -64,6 +75,8 @@ MESSAGES: dict[str, str] = {
     "no_report": "Er is nog geen rapport voor deze maand. Gebruik \"Genereren\".",
     "not_queued": "Het rapport kon niet worden ingepland: de takenwachtrij is niet bereikbaar. "
                   "Probeer het later opnieuw.",
+    "no_text": "Er is nog geen voltooid rapport om te delen. Genereer het rapport eerst.",
+    "no_client_view": "Er is nog geen voltooid rapport voor deze maand.",
     "stale": "Het maken van het rapport is onderbroken (bijvoorbeeld door een herstart van de server). "
              "Probeer het opnieuw.",
 }
@@ -264,3 +277,53 @@ def update_manual(
     if row is not None:
         db.refresh(row)
     return _response(db, customer_id, month, row)
+
+
+def _has_text(row: MonthlyReportRow | None) -> bool:
+    return row is not None and _model(ReportText, row.report) is not None
+
+
+def creator_email(db: Session, row: MonthlyReportRow) -> str | None:
+    user = db.get(User, row.created_by) if row.created_by else None
+    return user.email if user is not None else None
+
+
+@router.post("/customers/{customer_id}/reports/{month}/share", response_model=MonthlyReport)
+def share_report(
+    customer_id: str,
+    month: str,
+    payload: ShareBody,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Delen aan (`shared_at` = nu, als dat nog niet gezet is; token bij het eerste delen) of uit."""
+    _require_customer(db, customer_id)
+    check_month(month)
+    row = _find(db, customer_id, month)
+    if not _has_text(row):
+        raise HTTPException(status_code=409, detail=MESSAGES["no_text"])
+    fields: dict[str, object] = {"shared_at": (row.shared_at or _now()) if payload.shared else None}
+    if payload.shared and not row.share_token:
+        fields["share_token"] = secrets.token_urlsafe(32)
+    # `updated_at` blijft ongemoeid: dat is het levensteken van een lopende taak.
+    db.query(MonthlyReportRow).filter(MonthlyReportRow.id == row.id).update(fields, synchronize_session=False)
+    db.commit()
+    db.refresh(row)
+    return _response(db, customer_id, month, row)
+
+
+@router.get("/customers/{customer_id}/reports/{month}/client-view", response_model=ClientMonthlyReport)
+def get_client_view(
+    customer_id: str,
+    month: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """De klantpagina zoals de klant hem ziet (voor de tab Klantpagina); zet niets."""
+    customer = _require_customer(db, customer_id)
+    check_month(month)
+    row = _find(db, customer_id, month)
+    view = to_client_view(row, customer, creator_email=creator_email(db, row)) if row is not None else None
+    if view is None:
+        raise HTTPException(status_code=404, detail=MESSAGES["no_client_view"])
+    return view

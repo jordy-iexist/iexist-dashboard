@@ -68,16 +68,16 @@ export function AnalysisWizard(props: AnalysisWizardProps) {
             <li aria-hidden>/</li>
             <li>
               <Link href={analysesHref(customerId)} className="hover:text-foreground hover:underline">
-                Concurrentieanalyse
+                Top 10-analyse
               </Link>
             </li>
             <li aria-hidden>/</li>
             <li aria-current="page" className="text-foreground">
-              Nieuwe analyse
+              Nieuwe top 10-analyse
             </li>
           </ol>
         </nav>
-        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Nieuwe concurrentieanalyse</h1>
+        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Nieuwe top 10-analyse</h1>
         <p className="text-sm text-muted-foreground">
           Kies zoekwoorden, de doelpagina per zoekwoord en wat er geanalyseerd moet worden.
         </p>

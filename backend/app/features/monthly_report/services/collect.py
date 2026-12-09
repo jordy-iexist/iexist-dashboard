@@ -5,9 +5,14 @@ Gooit nooit fouten van Search Console of ProRankTracker: elk cijfer krijgt een t
 
 - Bezoekers uit Google (`clicks_metric`): klikken in de kalendermaand uit Search Console, tot
   zover Google ze heeft (`periods.gsc_spans`), tegen dezelfde dagen van de maand ervoor.
-- Zoekwoorden in top 10 (`top10_metric`) en Genoemd door AI (`ai_metric`): ProRankTracker kent
-  alleen "nu", dus alleen binnen `periods.prt_window_open`; anders `out_of_window`. Een eerder
-  vastgelegd `ok`-cijfer (`previous_data`) wordt nooit vervangen door een niet-`ok`.
+- Posities & klikken (`positions.collect_positions`): ProRankTracker binnen
+  `periods.prt_window_open`, anders Monitoring; klikken per zoekwoord en per maand
+  (`positions.clicks_trend`) uit Search Console. De tegel Zoekwoorden in top 10 komt hieruit.
+- AI-zichtbaarheid (`ai_section.ai_section`): alleen opgeslagen metingen. De tegel Genoemd door
+  AI komt hieruit (antwoorden); zonder meting in de maand binnen het venster valt hij terug op
+  ProRankTracker (`ai_metric`, vragen), anders `out_of_window`.
+- Een eerder vastgelegd `ok`-cijfer of -onderdeel (`previous_data`) wordt nooit vervangen door
+  een niet-`ok` (en posities uit ProRankTracker niet door die uit Monitoring).
 - Aanvragen: alleen handmatig (`manual` en het rapport van de vorige maand).
 - Wat we deden (`work_done`, id's W1, W2, ...) en Volgende maand (`upcoming`, id's N1, ...)
   komen alleen uit de database.
@@ -16,6 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator
 from urllib.parse import urlparse
@@ -42,10 +48,12 @@ from app.features.launch_checklist.services.gsc_enrich import resolve_property
 from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.monthly_report.mappers import leads_from, manual_of
 from app.features.monthly_report.schemas import (
+    AiSection,
     Manual,
     Metric,
     Metrics,
     Period,
+    Positions,
     QuickWin,
     ReportData,
     Upcoming,
@@ -55,6 +63,9 @@ from app.features.monthly_report.schemas import (
     WorkExample,
     WorkGroup,
 )
+from app.features.monthly_report.services.ai_section import ai_section, ai_tile
+from app.features.monthly_report.services.gsc_source import gsc_failed, gsc_property
+from app.features.monthly_report.services.positions import clicks_trend, collect_positions
 from app.features.monthly_report.services.periods import (
     gsc_spans,
     month_bounds_utc,
@@ -72,6 +83,8 @@ logger = logging.getLogger(__name__)
 
 PRT_TIMEOUT_SECONDS = 15.0
 TOP_POSITION = 10
+KEYWORDS_LABEL = "zoekwoorden"
+PROMPTS_LABEL = "vragen"
 MAX_EXAMPLES = 5
 MAX_UPCOMING_BRIEFS = 5
 MAX_QUICK_WINS = 5
@@ -103,24 +116,15 @@ def _period(start: date, end: date, *, complete: bool = True) -> Period:
 # --- Bezoekers uit Google ------------------------------------------------------------------
 
 
-def _gsc_failed(exc: SearchConsoleServiceError, **extra: Any) -> Metric:
-    if exc.code in ("not_configured", "token_expired"):
-        return Metric(state=exc.code, message=MESSAGES[exc.code], **extra)
-    return Metric(state="error", message=str(exc)[:500], **extra)
+_gsc_failed = gsc_failed
 
 
 def _clicks(customer: CustomerWebsite, spans: dict[str, Any]) -> Metric:
     """Klikken van de maand; zie `customer_insights` voor de toestanden."""
     base_url = str(customer.base_url or "")
-    if not gsc.is_configured():
-        return Metric(state="not_configured", message=MESSAGES["not_configured"])
-    try:
-        sites = gsc_sites.cached_sites()
-    except SearchConsoleServiceError as exc:
-        return _gsc_failed(exc)
-    site_url, source = resolve_property(customer.gsc_property, base_url, sites)
-    if not site_url:
-        return Metric(state="no_property", message=MESSAGES["no_property"])
+    site_url, source, failed = gsc_property(customer)
+    if failed is not None:
+        return failed
 
     retried = False
     while True:
@@ -230,7 +234,11 @@ def ai_metric(
     previous_month_data: ReportData | None = None,
     now: datetime | None = None,
 ) -> Metric:
-    """Prompts met een vermelding van de klant / alle getrackte prompts."""
+    """Prompts met een vermelding van de klant / alle getrackte prompts ("vragen").
+
+    Alleen nog de terugval als er in de maand geen opgeslagen meting is (`ai_section`). De
+    vergelijking komt alleen uit een tegel van vorige maand in dezelfde eenheid.
+    """
     snapshot = prt_enrich.collect(base_url, client=client)
     state = snapshot.get("state")
     if state != "ok":
@@ -240,24 +248,27 @@ def ai_metric(
     totals = snapshot.get("totals") if isinstance(snapshot.get("totals"), dict) else {}
     value = sum(1 for p in prompts if (p.get("mentions") or 0) > 0)
     previous = None
-    if previous_month_data is not None and previous_month_data.metrics.ai_mentions.state == "ok":
-        previous = previous_month_data.metrics.ai_mentions.value
+    old = previous_month_data.metrics.ai_mentions if previous_month_data is not None else None
+    if old is not None and old.state == "ok" and old.total_label in (None, PROMPTS_LABEL):
+        previous = old.value
     return Metric(
         state="ok",
         value=value,
         previous=previous,
         delta=_delta(value, previous),
         total=int(totals.get("prompts") or len(prompts)),
+        total_label=PROMPTS_LABEL,
         captured_at=_captured_at(snapshot.get("fetched_at")) or now or _now(),
     )
 
 
-def _guarded(name: str, fetch: Any) -> Metric:
+def _guarded(name: str, fetch: Any, failed: Any = None) -> Any:
+    """`fetch()`; bij een onverwachte fout `failed()` (standaard een tegel met `error`)."""
     try:
         return fetch()
     except Exception:  # noqa: BLE001 - een bron mag het rapport nooit laten mislukken
         logger.exception("Maandrapport: %s onverwacht mislukt", name)
-        return Metric(state="error", message=MESSAGES["unexpected"])
+        return failed() if failed is not None else Metric(state="error", message=MESSAGES["unexpected"])
 
 
 def _keep_ok(new: Metric, old: Metric | None) -> Metric:
@@ -413,6 +424,37 @@ def _int(value: Any) -> int | None:
         return None
 
 
+def _site(customer: CustomerWebsite, clicks: Metric) -> tuple[str | None, str | None]:
+    """(property, toestand) voor de klikken per zoekwoord en per maand.
+
+    De property van de tegel als die gelukt is (na een eventuele nieuwe poging); zonder dagen in
+    de maand (`no_data`) zelf bepaald, want de maanden ervoor hebben wel cijfers; anders geen.
+    """
+    if clicks.state == "ok" and clicks.property:
+        return clicks.property, "ok"
+    if clicks.state == "no_data":
+        site_url, _source, failed = gsc_property(customer)
+        return site_url, failed.state if failed is not None else "ok"
+    return None, clicks.state
+
+
+def _top10_tile(positions: Positions, previous: int | None) -> Metric:
+    """Tegel "Zoekwoorden in top 10" uit de posities (ProRankTracker of Monitoring)."""
+    if positions.state != "ok" or positions.counts is None:
+        return Metric(state=positions.state, message=positions.message)
+    value = positions.counts.top10
+    return Metric(state="ok", value=value, previous=previous, delta=_delta(value, previous), total=positions.total,
+                  total_label=KEYWORDS_LABEL, captured_at=positions.captured_at)
+
+
+def _keep_positions(new: Positions, old: Positions | None) -> bool:
+    """Een eerder vastgelegde `ok`-stand blijft staan als de nieuwe geen `ok` is, of als de oude
+    uit ProRankTracker (top 100) komt en de nieuwe alleen uit Monitoring (top 10)."""
+    if old is None or old.state != "ok":
+        return False
+    return new.state != "ok" or (old.source == "prt" and new.source == "monitor")
+
+
 # --- alles samen ---------------------------------------------------------------------------
 
 
@@ -429,7 +471,7 @@ def collect(
     """Momentopname voor het rapport van `month`.
 
     `previous_data`: `data` van dit rapport (bij opnieuw genereren), voor het vasthouden van
-    eerder vastgelegde ProRankTracker-cijfers. `previous_month_row`: het rapport van de maand
+    eerder vastgelegde `ok`-tegels, -posities en -AI-zichtbaarheid. `previous_month_row`: het rapport van de maand
     ervoor (aanvragen en AI-vermeldingen). `manual`: de handmatige cijfers van dit rapport.
     """
     today = today or today_local()
@@ -441,18 +483,37 @@ def collect(
         manual = _model(Manual, manual)
 
     clicks, period, previous_period = clicks_metric(customer, month, today)
+    site_url, site_state = _guarded("Search Console-property", lambda: _site(customer, clicks),
+                                    failed=lambda: (None, "error"))
+    window = prt_window_open(month, today)
 
-    if prt_window_open(month, today):
-        with httpx.Client(timeout=PRT_TIMEOUT_SECONDS) as client:
-            top10 = _guarded("top 10", lambda: top10_metric(base_url, client=client, now=now))
-            ai = _guarded("AI-vermeldingen", lambda: ai_metric(
+    with (httpx.Client(timeout=PRT_TIMEOUT_SECONDS) if window else nullcontext()) as client:
+        positions, previous_top10 = _guarded(
+            "posities",
+            lambda: collect_positions(db, customer, month, today, client=client, now=now, site_url=site_url,
+                                      site_state=site_state),
+            failed=lambda: (Positions(state="error", message=MESSAGES["unexpected"]), None),
+        )
+        top10 = _top10_tile(positions, previous_top10)
+        if _keep_positions(positions, old.positions if old is not None else None):
+            positions = old.positions
+            top10 = old.metrics.top10 if old.metrics.top10.state == "ok" else _top10_tile(positions, None)
+
+        ai = _guarded("AI-zichtbaarheid", lambda: ai_section(db, customer, month, today),
+                      failed=lambda: AiSection(state="error", message=MESSAGES["unexpected"]))
+        if old is not None and old.ai is not None and old.ai.state == "ok" and ai.state != "ok":
+            ai = old.ai
+        ai_mentions = ai_tile(ai)
+        if ai_mentions is None and window:
+            ai_mentions = _guarded("AI-vermeldingen", lambda: ai_metric(
                 base_url, client=client, previous_month_data=previous_month_data, now=now))
-    else:
-        top10 = Metric(state="out_of_window", message=MESSAGES["out_of_window"])
-        ai = Metric(state="out_of_window", message=MESSAGES["out_of_window"])
+        elif ai_mentions is None:
+            ai_mentions = Metric(state="out_of_window", message=ai.message or MESSAGES["out_of_window"])
+
     if old is not None:
         top10 = _keep_ok(top10, old.metrics.top10)
-        ai = _keep_ok(ai, old.metrics.ai_mentions)
+        ai_mentions = _keep_ok(ai_mentions, old.metrics.ai_mentions)
+    trend = _guarded("klikken per maand", lambda: clicks_trend(site_url, month, today), failed=list)
 
     return ReportData(
         month=month,
@@ -460,9 +521,12 @@ def collect(
         period=period,
         previous=previous_period,
         metrics=Metrics(clicks=clicks, top10=top10, leads=leads_metric(manual, previous_month_row),
-                        ai_mentions=ai),
+                        ai_mentions=ai_mentions),
         work=work_done(db, customer.id, month),
         upcoming=upcoming(db, customer.id, month, now=now),
+        positions=positions,
+        clicks_trend=trend,
+        ai=ai,
     )
 
 

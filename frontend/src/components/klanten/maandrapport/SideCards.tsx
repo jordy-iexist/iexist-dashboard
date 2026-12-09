@@ -69,9 +69,7 @@ export function SettingsCard({
         <SettingRow label="Ontvanger">
           <Pill>Binnenkort</Pill>
         </SettingRow>
-        <SettingRow label="Opmaak">
-          <Pill>Binnenkort</Pill>
-        </SettingRow>
+        <SettingRow label="Opmaak">iExist-huisstijl (webpagina + PDF)</SettingRow>
       </dl>
     </ResultCard>
   )
@@ -82,10 +80,10 @@ export function SettingsCard({
 /** Volgorde uit het ontwerp; `ready` = staat in deze versie in het rapport. */
 const SECTIONS: { label: string; ready: boolean }[] = [
   { label: "Samenvatting", ready: true },
-  { label: "Posities & klikken", ready: false },
+  { label: "Posities & klikken", ready: true },
   { label: "Uitgevoerde werkzaamheden", ready: true },
   { label: "Resultaten per wijziging", ready: false },
-  { label: "AI-zichtbaarheid", ready: false },
+  { label: "AI-zichtbaarheid", ready: true },
   { label: "Plan volgende maand", ready: true },
   { label: "Uren & kosten", ready: false },
 ]
@@ -227,6 +225,9 @@ export function StatusCard({
   const completedAt = formatDateTime(report?.completed_at)
   const period = report?.data?.period
   const periodEnd = period && !period.complete ? formatDayMonth(period.end) : null
+  const shared = Boolean(report?.shared_at && report?.share_token)
+  const sharedAt = shared ? formatDateTime(report?.shared_at) : null
+  const viewedAt = formatDateTime(report?.first_viewed_at)
 
   return (
     <ResultCard id="maandrapport-status" title="Status">
@@ -250,9 +251,17 @@ export function StatusCard({
             </div>
           )}
         </Step>
-        <Step number={2} label="Review door specialist" state={conceptReady ? "current" : "todo"} />
-        <Step number={3} label="Goedgekeurd" state="todo" />
-        <Step number={4} label="Verstuurd door accountmanager" state="todo" />
+        <Step number={2} label="Review door specialist" state={shared ? "done" : conceptReady ? "current" : "todo"} />
+        <Step number={3} label="Gedeeld met klant" state={shared ? "done" : "todo"}>
+          {sharedAt && <p className="text-xs text-muted-foreground">Op {sharedAt}</p>}
+        </Step>
+        <Step number={4} label="Bekeken door klant" state={viewedAt ? "done" : shared ? "current" : "todo"}>
+          {viewedAt ? (
+            <p className="text-xs text-muted-foreground">Voor het eerst op {viewedAt}</p>
+          ) : (
+            shared && <p className="text-xs text-muted-foreground">Nog niet geopend.</p>
+          )}
+        </Step>
       </ol>
 
       {(text || failing || periodEnd || report?.text_outdated) && (

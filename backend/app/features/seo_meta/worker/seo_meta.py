@@ -64,6 +64,8 @@ def run_website_meta_optimization_task(self, run_id: str):
         base_url = str(website.base_url or "").strip()
         if not base_url:
             raise ValueError("Website base_url ontbreekt.")
+        # Terugval als /sitemap.xml en /sitemap_index.xml niets opleveren.
+        fallback_sitemap_url = website.sitemap_url
 
         max_pages_per_run = int(
             run.max_pages_per_run or settings.seo_meta_max_pages_per_run
@@ -99,6 +101,7 @@ def run_website_meta_optimization_task(self, run_id: str):
             timeout_seconds=settings.seo_meta_http_timeout_seconds,
             crawl_max_depth=settings.seo_meta_crawl_max_depth,
             crawl_max_pages=settings.seo_meta_crawl_max_pages,
+            fallback_sitemap_url=fallback_sitemap_url,
         )
         page_urls = discovery.urls
         total_pages = len(page_urls)

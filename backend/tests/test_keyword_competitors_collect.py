@@ -129,7 +129,7 @@ class CollectCandidatesTests(CollectTestCase):
         self.assertEqual(kwargs["country"], "nl")
         hits = raw.serps["zoekwoord 0"]
         self.assertEqual([(h.domain, h.position) for h in hits], [("rivaal.nl", 3), ("ander.nl", 4)])
-        self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_customer), ("tracked", None, None))
+        self.assertEqual((raw.serps_source, raw.serps_run_id), ("tracked", None))
         self.assertEqual(hits[0].title, "Titel https://rivaal.nl/x")
         self.assertEqual(budget.spent, 120 + 10 * 100)
 
@@ -274,8 +274,6 @@ class MonitorSampleTests(CollectTestCase):
         self.assertEqual(raw.serps["Dakgoot"][0].title, "Titel ander.nl")
         self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_run_at),
                          ("monitor", "run-1", sample.run_at))
-        self.assertEqual(raw.serps_customer,
-                         {"dakdekker utrecht": 2, "daklekkage": None, "Dakgoot": None, "alleen klant": 1})
 
     def test_too_old_monitor_falls_back(self):
         self.mocks["organic_competitors"].return_value = AhrefsResult(
@@ -317,13 +315,13 @@ class MonitorSampleTests(CollectTestCase):
         previous = Raw(
             prt=RawPrt(state="ok", rows=[TrackedKeyword(keyword=f"kw {i}", volume=10 - i) for i in range(4)]),
             competitors=[], serps={"oud": []}, serps_source="monitor", serps_run_id="run-0",
-            serps_run_at=datetime(2026, 9, 1, tzinfo=timezone.utc), serps_customer={"oud": None},
+            serps_run_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
         )
         raw = self.collect(None, previous=previous)
         self.assertEqual(self.mocks["serp_overview"].call_count, 4)
         self.assertEqual(list(raw.serps), ["kw 0", "kw 1", "kw 2", "kw 3"])
-        self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_run_at, raw.serps_customer),
-                         ("tracked", None, None, None))
+        self.assertEqual((raw.serps_source, raw.serps_run_id, raw.serps_run_at),
+                         ("tracked", None, None))
 
     def test_monitor_serps_skips_invalid_positions(self):
         serp = KeywordSerp(keyword=" seo ", results=[

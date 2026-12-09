@@ -104,7 +104,11 @@ def _get(url: str) -> httpx.Response | None:
 
 
 def check_sitemap_index(origin: str) -> dict[str, Any]:
-    url = f"{origin}/sitemap_index.xml"
+    return check_sitemap_url(f"{origin}/sitemap_index.xml")
+
+
+def check_sitemap_url(url: str) -> dict[str, Any]:
+    """Bereikbaarheid en grove inhoud van één XML-sitemap (sitemap_index.xml of die uit het klantprofiel)."""
     resp = _get(url)
     if resp is None:
         return {"url": url, "status": None}
@@ -321,8 +325,12 @@ def evaluate_checklist(
         out["sitemap_xml"] = _r("ok" if (sm.get("child_sitemaps") or sm.get("urls")) else "warning", msg, [sm.get("url")], sm)
     else:
         others = ((ai_by_key.get("sitemap") or {}).get("details") or {}).get("sitemaps") or []
+        # Laatste stap: de sitemap-URL uit het klantprofiel (alleen opgehaald als hij is ingevuld).
+        profile_sm = extras.get("profile_sitemap") or {}
         if others:
             out["sitemap_xml"] = _r("warning", f"/sitemap_index.xml niet bereikbaar (status {sm.get('status')}), wel een andere sitemap gevonden.", others[:5], sm)
+        elif profile_sm.get("status") == 200 and profile_sm.get("is_xml"):
+            out["sitemap_xml"] = _r("warning", f"/sitemap_index.xml niet bereikbaar (status {sm.get('status')}), wel de sitemap uit het klantprofiel.", [profile_sm.get("url")], {**sm, "profile_sitemap": profile_sm})
         else:
             out["sitemap_xml"] = _r("error", f"Geen bereikbare XML-sitemap gevonden (/sitemap_index.xml gaf status {sm.get('status')}).", details=sm)
 

@@ -79,7 +79,7 @@ function ConfirmBody({
       <DialogHeader>
         <DialogTitle>{count === 1 ? "Brief maken" : `${count} briefs maken`}</DialogTitle>
         <DialogDescription>
-          Eerst loopt er een concurrentieanalyse op {count === 1 ? "dit zoekwoord" : "deze zoekwoorden"} (top{" "}
+          Eerst loopt er een top 10-analyse op {count === 1 ? "dit zoekwoord" : "deze zoekwoorden"} (top{" "}
           {TOP_N} van Google). Zodra die klaar is, starten de content briefs automatisch.
         </DialogDescription>
       </DialogHeader>
@@ -105,7 +105,7 @@ function ConfirmBody({
       <p className="flex items-start gap-2 rounded-md border px-3 py-2 text-[13px] text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0">
-          Per klant kan er één concurrentieanalyse tegelijk lopen. De briefs verschijnen daarna onder Content briefs.
+          Per klant kan er één top 10-analyse tegelijk lopen. De briefs verschijnen daarna onder Content briefs.
         </span>
       </p>
 
@@ -116,7 +116,7 @@ function ConfirmBody({
         >
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1">
-            Er loopt al een concurrentieanalyse voor deze klant. Wacht tot die klaar is en probeer het daarna opnieuw.{" "}
+            Er loopt al een top 10-analyse voor deze klant. Wacht tot die klaar is en probeer het daarna opnieuw.{" "}
             <Link href={analysesHref(customerId)} className="font-medium underline underline-offset-2">
               Naar de analyses
             </Link>

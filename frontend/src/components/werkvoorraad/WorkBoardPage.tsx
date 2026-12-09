@@ -1,7 +1,7 @@
 "use client"
 
-import { useSearchParams } from "next/navigation"
-import { useCallback, useMemo, useState } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
+import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { EmptyState, ErrorNote } from "@/components/analytics/states"
 import { Button } from "@/components/ui/button"
@@ -9,28 +9,42 @@ import { Board } from "@/components/werkvoorraad/Board"
 import { BoardHeader } from "@/components/werkvoorraad/BoardHeader"
 import { NewTaskDialog } from "@/components/werkvoorraad/NewTaskDialog"
 import { BoardNotice, BoardSkeleton } from "@/components/werkvoorraad/parts"
+import { SelectionBar } from "@/components/werkvoorraad/SelectionBar"
 import { boardKeyOf, useWorkBoard } from "@/components/werkvoorraad/use-work-board"
+import type { KansSelection } from "@/components/werkvoorraad/WorkCard"
 import { WorkItemSheet } from "@/components/werkvoorraad/WorkItemSheet"
+import { createProposal, MAX_PROPOSAL_CARDS, proposalHref, ProposalError } from "@/lib/proposals"
 import { writeUrlParams } from "@/lib/url-state"
 import {
   BOARD_PARAMS,
   isOpportunityStatus,
   parseBoardFilters,
   type BoardFilters,
+  type WorkCard,
   type WorkColumn,
   type WorkStatus,
 } from "@/lib/work-queue"
+import { cn } from "@/lib/utils"
+
+const NO_CARDS: WorkCard[] = []
 
 /** Bord met filters uit het adres (`klant`, `medewerker`, `soort`, `bron`, `taak`). */
 export function WorkBoardPage({ currentUserId }: { currentUserId: string | null }) {
   const searchParams = useSearchParams()
   const filters = useMemo(() => parseBoardFilters(searchParams), [searchParams])
+  const router = useRouter()
   const [newTaskStatus, setNewTaskStatus] = useState<WorkStatus | null>(null)
+  // Selectiemodus voor een voorstel: gekozen kaarten (in volgorde van aanvinken) uit de kolom Kans.
+  const [selecting, setSelecting] = useState(false)
+  const [picked, setPicked] = useState<string[]>([])
+  const [creating, setCreating] = useState(false)
+  const [selectionError, setSelectionError] = useState<string | null>(null)
 
   const board = useWorkBoard({
     customerId: filters.customerId,
     assigneeId: filters.assigneeId,
-    paused: newTaskStatus !== null || filters.cardId !== null,
+    // Ook tijdens het kiezen niet verversen, anders verschuift het bord onder de selectie.
+    paused: newTaskStatus !== null || filters.cardId !== null || selecting,
   })
   const { move, setDragging } = board
 
@@ -58,9 +72,9 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
   const { remove } = board
   const sheetDelete = useCallback(
     async (cardId: string) => {
-      const ok = await remove(cardId)
-      if (ok) closeCard()
-      return ok
+      const result = await remove(cardId)
+      if (result.ok) closeCard()
+      return result
     },
     [remove, closeCard]
   )
@@ -91,6 +105,95 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
     }
   }, [columns, filtered])
 
+  // --- Selectiemodus ------------------------------------------------------------------------
+
+  const kansCards = columns?.find((column) => column.status === "kans")?.cards ?? NO_CARDS
+  // Snoeien tegen de actuele kolom Kans: weg als de kaart niet meer in Kans staat, in een voorstel
+  // zit of bij een andere klant hoort dan de eerste gekozen kaart.
+  const pruned = useMemo(() => {
+    if (picked.length === 0) return picked
+    const byId = new Map(kansCards.map((card) => [card.id, card]))
+    let customer: string | null = null
+    const next: string[] = []
+    for (const id of picked) {
+      const card = byId.get(id)
+      if (!card || card.proposal) continue
+      customer ??= card.customer_id
+      if (card.customer_id === customer && next.length < MAX_PROPOSAL_CARDS) next.push(id)
+    }
+    return next.length === picked.length ? picked : next
+  }, [picked, kansCards])
+  if (pruned !== picked) setPicked(pruned)
+
+  const firstPicked = picked.length ? kansCards.find((card) => card.id === picked[0]) : undefined
+  const pickedCustomerId = firstPicked?.customer_id ?? null
+  const pickedCustomerName = firstPicked?.customer_name ?? null
+
+  const togglePick = useCallback((cardId: string) => {
+    setSelectionError(null)
+    setPicked((current) =>
+      current.includes(cardId)
+        ? current.filter((id) => id !== cardId)
+        : current.length >= MAX_PROPOSAL_CARDS
+          ? current
+          : [...current, cardId]
+    )
+  }, [])
+
+  const selection = useMemo<KansSelection | null>(
+    () =>
+      selecting
+        ? {
+            ids: new Set(picked),
+            customerId: pickedCustomerId,
+            full: picked.length >= MAX_PROPOSAL_CARDS,
+            onToggle: togglePick,
+          }
+        : null,
+    [selecting, picked, pickedCustomerId, togglePick]
+  )
+
+  const startSelecting = useCallback(() => {
+    setSelecting(true)
+    setPicked([])
+    setSelectionError(null)
+  }, [])
+
+  const cancelSelecting = useCallback(() => {
+    setSelecting(false)
+    setPicked([])
+    setSelectionError(null)
+    setCreating(false)
+  }, [])
+
+  // Escape stopt het kiezen (niet tijdens het aanmaken).
+  useEffect(() => {
+    if (!selecting || creating) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented) cancelSelecting()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [selecting, creating, cancelSelecting])
+
+  const { reload } = board
+  async function createFromSelection() {
+    if (!pickedCustomerId || picked.length === 0 || creating) return
+    setCreating(true)
+    setSelectionError(null)
+    try {
+      const detail = await createProposal({ customer_id: pickedCustomerId, card_ids: picked })
+      // Blijft "bezig" tot de detailpagina er is.
+      router.push(proposalHref(detail.id))
+    } catch (error) {
+      setSelectionError(error instanceof Error && error.message ? error.message : "Er ging iets mis.")
+      setCreating(false)
+      // Een kaart staat niet meer in Kans of zit al in een voorstel: het bord bijwerken (de
+      // selectie wordt daarna vanzelf gesnoeid).
+      if (error instanceof ProposalError && error.status === 409) void reload({ background: true })
+    }
+  }
+
   const selectedCard = useMemo(() => {
     if (!filters.cardId || !columns) return null
     for (const column of columns) {
@@ -109,7 +212,13 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
 
   return (
     // Vaste hoogte (scherm min. mobiele balk/marges en padding van de layout): kolommen scrollen los.
-    <div className="flex h-[calc(100svh-5rem)] min-h-[520px] flex-col gap-5 md:h-[calc(100svh-2.75rem)] lg:h-[calc(100svh-3.75rem)]">
+    <div
+      className={cn(
+        "flex h-[calc(100svh-5rem)] min-h-[520px] flex-col gap-5 md:h-[calc(100svh-2.75rem)] lg:h-[calc(100svh-3.75rem)]",
+        // Ruimte voor de selectiebalk, zodat hij de onderste kaarten niet afdekt.
+        selecting && "pb-24"
+      )}
+    >
       <BoardHeader
         filters={filters}
         opportunityCount={counts?.opportunities ?? null}
@@ -119,9 +228,11 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
         users={board.board?.users ?? []}
         currentUserId={currentUserId}
         refreshing={board.refreshing}
+        selecting={selecting}
         onFiltersChange={setFilters}
         onRefresh={() => void board.reload()}
         onNewTask={() => setNewTaskStatus("todo")}
+        onStartSelecting={startSelecting}
       />
 
       {board.status === "error" && !board.board ? (
@@ -139,7 +250,7 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
             <EmptyState>
               <p className="font-medium text-foreground">Nog geen kansen of taken</p>
               <p className="mt-1">
-                Kaarten komen hier vanzelf als kans binnen uit de SEO/GEO-scan, de concurrentieanalyses, Search
+                Kaarten komen hier vanzelf als kans binnen uit de SEO/GEO-scan, de top 10-analyses, Search
                 Console en Aanpassingen; de hoogste score staat bovenaan. Met &ldquo;+ Taak&rdquo; zet je zelf een
                 taak op het bord.
               </p>
@@ -164,6 +275,7 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
           columns={columns ?? []}
           filtered={filtered}
           busy={stale}
+          selection={selection}
           onMove={handleMove}
           onDraggingChange={setDragging}
           onOpen={openCard}
@@ -171,18 +283,33 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
         />
       )}
 
-      {notice && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
-          <div className="pointer-events-auto w-full max-w-md">
-            <BoardNotice
-              key={notice.id}
-              tone={notice.tone}
-              message={notice.message}
-              actionLabel={notice.undo ? "Ongedaan maken" : undefined}
-              onAction={notice.undo ? board.undo : undefined}
-              onDismiss={board.dismissNotice}
-            />
-          </div>
+      {(notice || selecting) && (
+        // Melding en selectiebalk onder elkaar in één vaste container, zodat ze niet overlappen.
+        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex flex-col items-center gap-2 px-4">
+          {notice && (
+            <div className="pointer-events-auto w-full max-w-md">
+              <BoardNotice
+                key={notice.id}
+                tone={notice.tone}
+                message={notice.message}
+                actionLabel={notice.undo ? "Ongedaan maken" : undefined}
+                onAction={notice.undo ? board.undo : undefined}
+                onDismiss={board.dismissNotice}
+              />
+            </div>
+          )}
+          {selecting && (
+            <div className="pointer-events-auto w-full max-w-xl">
+              <SelectionBar
+                count={picked.length}
+                customerName={pickedCustomerName}
+                creating={creating}
+                error={selectionError}
+                onCreate={() => void createFromSelection()}
+                onCancel={cancelSelecting}
+              />
+            </div>
+          )}
         </div>
       )}
 

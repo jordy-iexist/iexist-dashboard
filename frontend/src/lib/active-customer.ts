@@ -12,6 +12,7 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 365
 
 export type CustomerSection =
   | "home"
+  | "werkwijze"
   | "profiel"
   | "analyses"
   | "contentBriefs"
@@ -98,6 +99,8 @@ export function customerHref(
   switch (section) {
     case "home":
       return `/dashboard/klanten/${id}`
+    case "werkwijze":
+      return `/dashboard/klanten/${id}/werkwijze`
     case "profiel":
       return `/dashboard/klanten/${id}/profiel`
     case "analyses":
@@ -152,6 +155,8 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
 
   if (section === "klanten") {
     if (!first || first === "nieuw") return null
+    // Werkwijze (de fases en de volgende stap); klant wisselen blijft op Werkwijze.
+    if (second === "werkwijze") return "werkwijze"
     // Content briefs: het overzicht, en de brief zelf (die onder een analyse hangt).
     if (second === "content-briefs") return "contentBriefs"
     if (second === "analyses" && fourth === "brief") return "contentBriefs"
@@ -171,7 +176,7 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "ai-zichtbaarheid") return "aiZichtbaarheid"
     // Klantprofiel (het oude adres /bewerken stuurt door); klant wisselen blijft op het profiel.
     if (second === "profiel" || second === "bewerken") return "profiel"
-    // Zoekwoorden: het overzicht met de stappen (leeg subpad) en elk scherm (Concurrenten,
+    // Zoekwoorden: het oude overzicht (leeg subpad, stuurt door naar Werkwijze) en elk scherm (Concurrenten,
     // Themakaart, Content gap, Zoekwoordkansen, Zoekwoorddetail, Zoekwoordonderzoek) is een eigen
     // onderdeel; klant wisselen blijft op hetzelfde scherm (bij Zoekwoorddetail zonder zoekwoord, dus
     // op het zoekveld; vanaf de printpagina van het onderzoek). Een onbekend subpad telt als
@@ -185,7 +190,7 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
       if (third === "onderzoek") return "zoekwoordOnderzoek"
       return "zoekwoordConcurrenten"
     }
-    // Concurrentieanalyse (lijst, wizard en resultaat); klant wisselen gaat naar de lijst.
+    // Top 10-analyse (lijst, wizard en resultaat); klant wisselen gaat naar de lijst.
     return second === "analyses" ? "analyses" : "home"
   }
   if (section === "livegang") {

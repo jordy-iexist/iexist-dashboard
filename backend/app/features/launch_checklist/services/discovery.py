@@ -21,6 +21,15 @@ from app.features.seo_tracker.services import extract_hostname, to_root_domain
 
 USER_AGENT = "Mozilla/5.0 (compatible; iExistLaunchScan/1.0; +https://iexist.nl)"
 DEFAULT_SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml")
+# Meldingen voor de scans (fase 1, 4 en 5) over waar de pagina's vandaan komen.
+FALLBACK_SITEMAP_WARNING = (
+    "Sitemap uit het klantprofiel gebruikt (niet gevonden via robots.txt of de standaardadressen)."
+)
+CRAWL_WARNING = "Geen sitemap gevonden: pagina's zijn gevonden door de site te crawlen."
+CRAWL_AFTER_FALLBACK_WARNING = (
+    "Geen sitemap gevonden, ook niet op het adres uit het klantprofiel: "
+    "pagina's zijn gevonden door de site te crawlen."
+)
 # Zoveel sitemap-URL's op een ander domein bewaren we als voorbeeld (de livegangcheck toont ze).
 MAX_FOREIGN_SAMPLE = 10
 
@@ -42,6 +51,16 @@ class DiscoveryResult:
     # niet te parsen waren of door `max_sitemaps` niet meer zijn opgehaald. De gok-paden
     # (DEFAULT_SITEMAP_PATHS) tellen niet mee: een 404 daarop is normaal.
     failed_sitemaps: list[str] = field(default_factory=list)
+    # Terugval-sitemap uit het klantprofiel (`customer_websites.sitemap_url`): alleen
+    # geprobeerd als robots.txt en de standaardadressen geen sitemap opleverden.
+    # `fallback_tried`: hij is opgehaald; `used_fallback`: hij leverde een sitemap op.
+    fallback_tried: bool = False
+    used_fallback: bool = False
+
+
+def crawl_warning(discovery: DiscoveryResult) -> str:
+    """Melding als de sitemap(s) geen pagina's opleverden en de scan gaat crawlen."""
+    return CRAWL_AFTER_FALLBACK_WARNING if discovery.fallback_tried else CRAWL_WARNING
 
 
 def clean_url(raw: str, base: str | None = None) -> str | None:
@@ -143,8 +162,14 @@ def discover_from_sitemaps(
     timeout_seconds: float = 20.0,
     max_sitemaps: int = 50,
     on_progress: Callable[[], Any] | None = None,
+    fallback_sitemap_url: str | None = None,
 ) -> DiscoveryResult:
-    """`on_progress` wordt na elke opgehaalde sitemap aangeroepen (levensteken voor de scan)."""
+    """`on_progress` wordt na elke opgehaalde sitemap aangeroepen (levensteken voor de scan).
+
+    `fallback_sitemap_url` (uit het klantprofiel) wordt alleen geprobeerd als robots.txt en
+    de standaardadressen samen geen sitemap opleverden. Hij telt dan als expliciet
+    aangewezen: een fout komt in `failed_sitemaps`, een sitemapindex wordt doorlopen.
+    """
     origin = f"{urlparse(base_url).scheme}://{urlparse(base_url).netloc}"
     root_domain = root_domain_of(base_url)
     result = DiscoveryResult(urls=[])
@@ -169,83 +194,97 @@ def discover_from_sitemaps(
         queue: deque[str] = deque(candidates)
         visited: set[str] = set()
         seen_keys: set[str] = set()
-        total_found = 0
 
         def failed(url: str) -> None:
             if url in explicit and url not in result.failed_sitemaps:
                 result.failed_sitemaps.append(url)
 
-        while queue and len(visited) < max_sitemaps:
-            sitemap_url = queue.popleft()
-            if sitemap_url in visited:
-                continue
-            visited.add(sitemap_url)
+        found = {"total": 0}
 
-            response = _fetch(client, sitemap_url)
-            if on_progress is not None:
-                on_progress()
-            if response is None or response.status_code != 200:
-                failed(sitemap_url)
-                continue
-            try:
-                root = ET.fromstring(_decode_sitemap(response))
-            except ET.ParseError:
-                failed(sitemap_url)
-                continue
+        def walk() -> None:
+            while queue and len(visited) < max_sitemaps:
+                sitemap_url = queue.popleft()
+                if sitemap_url in visited:
+                    continue
+                visited.add(sitemap_url)
 
-            root_tag = _local_name(root.tag)
-            if root_tag == "sitemapindex":
+                response = _fetch(client, sitemap_url)
+                if on_progress is not None:
+                    on_progress()
+                if response is None or response.status_code != 200:
+                    failed(sitemap_url)
+                    continue
+                try:
+                    root = ET.fromstring(_decode_sitemap(response))
+                except ET.ParseError:
+                    failed(sitemap_url)
+                    continue
+
+                root_tag = _local_name(root.tag)
+                if root_tag == "sitemapindex":
+                    result.sitemaps.append(sitemap_url)
+                    for sitemap_node in root:
+                        loc = next((c for c in sitemap_node if _is_plain_loc(c.tag)), None)
+                        if loc is not None and loc.text:
+                            child = clean_url(loc.text)
+                            if child:
+                                explicit.add(child)
+                            if child and child not in visited:
+                                queue.append(child)
+                    continue
+                if root_tag != "urlset":
+                    failed(sitemap_url)
+                    continue
+
                 result.sitemaps.append(sitemap_url)
-                for sitemap_node in root:
-                    loc = next((c for c in sitemap_node if _is_plain_loc(c.tag)), None)
-                    if loc is not None and loc.text:
-                        child = clean_url(loc.text)
-                        if child:
-                            explicit.add(child)
-                        if child and child not in visited:
-                            queue.append(child)
-                continue
-            if root_tag != "urlset":
-                failed(sitemap_url)
-                continue
-
-            result.sitemaps.append(sitemap_url)
-            for url_node in root:
-                if _local_name(url_node.tag) != "url":
-                    continue
-                # Alleen de directe <loc>; <image:loc>/<video:loc> negeren.
-                loc = next(
-                    (c for c in url_node if _is_plain_loc(c.tag)),
-                    None,
-                )
-                if loc is None or not loc.text:
-                    continue
-                page_url = clean_url(loc.text)
-                if not page_url:
-                    continue
-                if root_domain and not is_internal(page_url, root_domain):
-                    result.foreign_total += 1
-                    if len(result.foreign_sample) < MAX_FOREIGN_SAMPLE:
-                        result.foreign_sample.append(page_url)
-                    continue
-                key = url_key(page_url)
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                total_found += 1
-                if len(result.urls) < max_urls:
-                    result.urls.append(page_url)
-                    lastmod = next(
-                        (c for c in url_node if _is_plain_lastmod(c.tag)),
+                for url_node in root:
+                    if _local_name(url_node.tag) != "url":
+                        continue
+                    # Alleen de directe <loc>; <image:loc>/<video:loc> negeren.
+                    loc = next(
+                        (c for c in url_node if _is_plain_loc(c.tag)),
                         None,
                     )
-                    if lastmod is not None and lastmod.text and lastmod.text.strip():
-                        result.lastmod[key] = lastmod.text.strip()
+                    if loc is None or not loc.text:
+                        continue
+                    page_url = clean_url(loc.text)
+                    if not page_url:
+                        continue
+                    if root_domain and not is_internal(page_url, root_domain):
+                        result.foreign_total += 1
+                        if len(result.foreign_sample) < MAX_FOREIGN_SAMPLE:
+                            result.foreign_sample.append(page_url)
+                        continue
+                    key = url_key(page_url)
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    found["total"] += 1
+                    if len(result.urls) < max_urls:
+                        result.urls.append(page_url)
+                        lastmod = next(
+                            (c for c in url_node if _is_plain_lastmod(c.tag)),
+                            None,
+                        )
+                        if lastmod is not None and lastmod.text and lastmod.text.strip():
+                            result.lastmod[key] = lastmod.text.strip()
+
+        walk()
+
+        # Niets gevonden via robots.txt of de standaardadressen: de sitemap uit het klantprofiel.
+        fallback = clean_url(fallback_sitemap_url or "")
+        if fallback and not result.sitemaps:
+            result.fallback_tried = True
+            explicit.add(fallback)
+            visited.discard(fallback)  # stond hij al tussen de standaardadressen: opnieuw proberen
+            queue.append(fallback)
+            walk()
+            result.used_fallback = bool(result.sitemaps)
 
         # Door max_sitemaps niet meer opgehaald: de URL's daarin ontbreken in het resultaat.
         for sitemap_url in queue:
             if sitemap_url not in visited:
                 failed(sitemap_url)
 
-    result.skipped_due_to_limit = max(0, total_found - len(result.urls))
+    result.skipped_due_to_limit = max(0, found["total"] - len(result.urls))
     return result

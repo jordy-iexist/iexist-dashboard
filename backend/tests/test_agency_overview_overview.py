@@ -21,6 +21,8 @@ from app.db.models import (
     LaunchScan,
     LaunchSitemapSnapshot,
     MonthlyReport,
+    Proposal,
+    ProposalItem,
     WorkItem,
 )
 from app.features.agency_overview.services import overview as overview_module
@@ -509,6 +511,66 @@ class GoogleUpdateSignalTest(_Base):
         with self.assertLogs(overview_module.logger, level="ERROR"):
             data = self.overview()
         self.assertEqual([s["kind"] for s in data["signals"]], ["daling"])
+        self.assertEqual(len(data["customers"]), 2)
+
+
+class ProposalSignalTest(_Base):
+    def add_proposal(self, customer, status, *, reply_by=None, items=()):
+        proposal_id = str(uuid.uuid4())
+        self.add(Proposal(id=proposal_id, customer_website_id=customer, status=status, intro="", reply_by=reply_by,
+                          share_token=f"tok{uuid.uuid4().hex}"[:43], created_by=USER,
+                          created_at=_noon(DAY3), updated_at=_noon(DAY3)))
+        for position, fields in enumerate(items, start=1):
+            self.add(ProposalItem(id=str(uuid.uuid4()), proposal_id=proposal_id, work_item_id=None,
+                                  position=position, category="content", title="Onderdeel",
+                                  created_at=_noon(DAY3), updated_at=_noon(DAY3), **fields))
+        return proposal_id
+
+    def test_reply_date_passed(self):
+        self.add_proposal(self.a, "shared", reply_by=DAY20 - timedelta(days=1))
+        self.add_proposal(self.b, "shared", reply_by=DAY20)  # vandaag: nog niet verstreken
+        [signal] = self.signals(kind="voorstel")
+        self.assertEqual((signal["customer_id"], signal["severity"], signal["text"]),
+                         (self.a, "middel", "Reactiedatum van het voorstel is verstreken"))
+        self.assertEqual(signal["link"], {"type": "proposals", "customer_id": self.a, "month": None})
+        self.assertEqual(signal["id"], f"voorstel:{self.a}")
+
+    def test_open_question(self):
+        self.add_proposal(self.a, "answered", items=[{"choice": "vraag", "comment": "Waarom?"},
+                                                     {"choice": "vraag", "comment": "En dit?"}])
+        [signal] = self.signals(kind="voorstel")
+        # Eén voorstel met twee vragen telt als één.
+        self.assertEqual(signal["text"], "Klant heeft een vraag bij het voorstel")
+
+    def test_both_one_signal_question_first(self):
+        self.add_proposal(self.a, "shared", reply_by=DAY20 - timedelta(days=3))
+        self.add_proposal(self.a, "shared", reply_by=DAY20 - timedelta(days=2))
+        self.add_proposal(self.a, "answered", items=[{"choice": "vraag"}])
+        [signal] = self.signals(kind="voorstel")
+        self.assertEqual(signal["text"], "Klant heeft een vraag bij het voorstel (en 2 andere)")
+        # Het antwoordmodel kent de nieuwe soort en het nieuwe linktype.
+        to_overview(self.overview())
+
+    def test_no_signal_for_finished_proposals(self):
+        self.add_proposal(self.a, "answered", reply_by=DAY20 - timedelta(days=5), items=[
+            {"choice": "akkoord"}, {"choice": "vraag", "resolution": "akkoord", "resolved_at": _noon(DAY3)}])
+        self.add_proposal(self.a, "concept", reply_by=DAY20 - timedelta(days=5))
+        self.add_proposal(self.b, "failed")
+        self.assertEqual(self.signals(kind="voorstel"), [])
+        self.assertEqual(self.overview()["kpis"]["customers_attention"], 0)
+
+    def test_order_after_other_medium_signals(self):
+        self.add_proposal(self.a, "shared", reply_by=DAY3 - timedelta(days=1))
+        found = [(s["kind"], s["customer_name"]) for s in self.signals(DAY3)]
+        self.assertEqual(found[-1], ("voorstel", "Advocaat A"))
+        self.assertLess(found.index(("rapport", "Advocaat A")), found.index(("voorstel", "Advocaat A")))
+
+    def test_error_does_not_break_overview(self):
+        self.add_proposal(self.a, "shared", reply_by=DAY20 - timedelta(days=1))
+        ProposalItem.__table__.drop(self.Session.kw["bind"])
+        with self.assertLogs(overview_module.logger, level="ERROR"):
+            data = self.overview()
+        self.assertEqual([s for s in data["signals"] if s["kind"] == "voorstel"], [])
         self.assertEqual(len(data["customers"]), 2)
 
 

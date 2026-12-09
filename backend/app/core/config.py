@@ -512,6 +512,10 @@ class Settings(BaseSettings):
     monthly_report_model: str = Field(
         default="claude-sonnet-5-5", validation_alias="MONTHLY_REPORT_MODEL"
     )
+    # Model van het voorstel voor de klant uit de werkvoorraad (eigen agent, één aanroep).
+    proposal_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="PROPOSAL_MODEL"
+    )
     # Model van Zoekwoorden › Concurrenten (domeinen indelen, zoekwoorden indelen, samenvatting).
     competitor_overview_model: str = Field(
         default="claude-sonnet-5-5", validation_alias="COMPETITOR_OVERVIEW_MODEL"

@@ -24,8 +24,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.db.models import CustomerWebsite, User, WorkItem
+from app.db.models import CustomerWebsite, Proposal, ProposalItem, User, WorkItem
 from app.features.launch_checklist.services.scan_recovery import as_utc
+from app.features.proposals.services.state import open_items_by_card
 from app.features.work_queue.services.cards import week_start_utc
 from app.features.work_queue.services.sources_analysis import analysis_adapter
 from app.features.work_queue.services.sources_scan import scan_adapter
@@ -94,6 +95,8 @@ class BoardData:
     users: list[tuple[str, str, int]]  # (id, e-mail, open kaarten)
     customer_names: dict[str, str] = field(default_factory=dict)
     user_emails: dict[str, str] = field(default_factory=dict)
+    # Kaart-id → (voorstel, open onderdeel) voor de kaarten in een open voorstel.
+    proposals: dict[str, tuple[Proposal, ProposalItem]] = field(default_factory=dict)
 
 
 def opportunity_order(card: WorkItem) -> tuple[int, datetime, str]:
@@ -120,7 +123,8 @@ def build_board(
     assignee_id: str | None = None,
 ) -> BoardData:
     """De kaarten op het bord, gefilterd op klant en medewerker (`UNASSIGNED` = niet
-    toegewezen). De lijsten met klanten en medewerkers zijn ongefilterd. Laadt `items` niet."""
+    toegewezen). De lijsten met klanten en medewerkers zijn ongefilterd. Laadt `items` niet.
+    Met één extra query de open voorstellen van de kaarten (veld `proposal` per kaart)."""
     week_start = week_start_utc(now)
 
     query = db.query(WorkItem).filter(
@@ -169,4 +173,6 @@ def build_board(
         users=users,
         customer_names={cid: name for cid, name, _count in customers},
         user_emails={uid: email for uid, email, _count in users},
+        # Eén query voor alle kaarten op het bord.
+        proposals=open_items_by_card(db, [card.id for cards in columns.values() for card in cards]),
     )

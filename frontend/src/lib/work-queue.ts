@@ -3,6 +3,8 @@
 // Vrij van React. Importeert bewust niets uit `active-customer.ts`, `competitor-analysis.ts` of
 // `site-changes.ts`, om importcycli te voorkomen (de klantkiezer mag dit bestand importeren).
 
+// Alleen types uit `proposals.ts` (die dit bestand wel importeert): geen cyclus tijdens het draaien.
+import type { ProposalChoice, ProposalStatus } from "@/lib/proposals"
 import { SEO_GEO_BASE_URL, seoGeoSectionHref, type SeoGeoSlug } from "@/lib/seo-geo-sections"
 
 // --- Types ----------------------------------------------------------------------------------
@@ -13,6 +15,16 @@ export type WorkKind = "ctr" | "techniek" | "content" | "links" | "update" | "ra
 export type WorkSeverity = "hoog" | "middel" | "laag"
 /** Moeite van een kaart; de backend zet een standaard per bron, zelf gekozen blijft staan. */
 export type WorkEffort = "klein" | "middel" | "groot"
+
+/** Het open voorstel waar een kaart in zit (zie `@/lib/proposals`). */
+export type WorkCardProposal = {
+  id: string
+  status: ProposalStatus
+  /** Alleen gevuld bij status `answered`. */
+  choice: ProposalChoice | null
+  /** `answered`, keuze vraag, nog niet afgehandeld. */
+  open_question: boolean
+}
 
 export type WorkCard = {
   id: string
@@ -36,6 +48,8 @@ export type WorkCard = {
   resolved_by_source: boolean
   done_at: string | null
   created_at: string
+  /** Alleen bij een open onderdeel van een voorstel, anders null. */
+  proposal: WorkCardProposal | null
 }
 
 export type WorkColumn = {
@@ -218,7 +232,7 @@ export function isWorkEffort(value: unknown): value is WorkEffort {
 
 export const SOURCE_LABELS: Record<WorkSource, string> = {
   scan: "SEO/GEO-scan",
-  analysis: "Concurrentieanalyse",
+  analysis: "Top 10-analyse",
   search_console: "Search Console",
   site_changes: "Aanpassingen",
   manual: "Eigen taak",

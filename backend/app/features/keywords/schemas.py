@@ -64,12 +64,18 @@ SectionState = Literal[
 COUNTRY = "nl"
 TOP_COMPETITORS = 5  # "de vijf": kolommen van de heatmap en basis van de KPI's
 MAX_MANUAL_COMPETITORS = 10
-MAX_EXCLUDED_SHOWN = 5
 CANDIDATE_LIMIT = 20  # rijen uit organic-competitors
 MIN_SHARED_KEYWORDS = 5  # daaronder telt een Ahrefs-kandidaat niet als bruikbaar
 TRACKED_SAMPLE_MAX = 10  # SERP's voor de aanvulling via gevolgde zoekwoorden
 TRACKED_SAMPLE_MIN = 3  # ook het minimum aan zoekwoorden met resultaten in een controle
-TRACKED_CANDIDATES_MAX = 15
+# Steekproef (basis "tracked" en "monitor"): een gevonden domein is kandidaat vanaf zoveel
+# zoekwoorden in de top 10. Wie maar op één zoekwoord opduikt, blijft buiten beeld.
+SAMPLE_MIN_SHARED = 2
+# Vangnet voor een kleine steekproef: haalt de drempel minder gevonden domeinen dan dit,
+# dan aanvullen met de vaakst voorkomende domeinen tot dit aantal.
+SAMPLE_CANDIDATES_MIN = 15
+# Claude deelt de kandidaten in porties van zoveel domeinen in (zoals Monitoring).
+CLASSIFY_BATCH = 100
 # Een geslaagde controle in Monitoring telt als steekproef tot zoveel dagen na afloop.
 MONITOR_RUN_MAX_AGE_DAYS = 45
 TRACKED_KEYWORDS_MAX = 150  # gevolgde zoekwoorden in de verzameling van de heatmap
@@ -189,11 +195,9 @@ class Raw(BaseModel):
     serps: dict[str, list[SerpHit]] | None = None
     # Herkomst van `serps`; None (oude rijen) = "tracked".
     serps_source: SampleSource | None = None
-    # Alleen bij "monitor": de gebruikte controle en de positie van de klant per zoekwoord
-    # (sleutels als in `serps`; None = buiten de top 10).
+    # Alleen bij "monitor": de gebruikte controle.
     serps_run_id: str | None = None
     serps_run_at: datetime | None = None
-    serps_customer: dict[str, int | None] | None = None
     metrics: dict[str, RawMetrics] = Field(default_factory=dict)  # stap D, per domein
     traffic_history: list[TrafficPoint] | None = None  # stap E, oplopend op datum
     top10: dict[str, RawTop10] = Field(default_factory=dict)  # stap F + nacontrole, per domein
@@ -207,14 +211,6 @@ class SharedKeyword(BaseModel):
 
     keyword: str
     position: int
-
-
-class SampleKeyword(BaseModel):
-    """Zoekwoord uit de steekproef met de positie van de klant (None = onbekend of buiten de
-    top 10; bij basis "tracked" de positie uit ProRankTracker, ook buiten de top 10)."""
-
-    keyword: str
-    customer_position: int | None = None
 
 
 class Candidate(BaseModel):
@@ -267,7 +263,12 @@ class Sources(BaseModel):
 class SnapshotCompetitor(BaseModel):
     """Concurrent in de momentopname, met het oordeel van Claude (nog zonder handmatige keuzes).
 
-    `in_top5` is berekend mét de keuzes die golden toen de run startte.
+    De momentopname bevat alle kandidaten: de vijf (`in_top5`), de overige concurrenten en de
+    uitgesloten domeinen (die toont het scherm niet, maar Monitoring leest hun oordeel). Oudere
+    momentopnamen bevatten alleen de vijf, hooguit vijf uitgesloten en de handmatige.
+    `in_top5` is berekend mét de keuzes die golden toen de run startte. Ahrefs-cijfers
+    (`organic_keywords`, `top10_keywords`, `traffic`, en `domain_rating` buiten basis "ahrefs")
+    staan er alleen bij de vijf en de handmatige concurrenten; anders None.
     """
 
     domain: str
@@ -360,8 +361,6 @@ class Snapshot(BaseModel):
     # Alleen bij basis "monitor": de gebruikte controle (afgerond, anders gestart).
     monitor_run_at: datetime | None = None
     monitor_run_id: str | None = None
-    # De zoekwoorden van de steekproef in de volgorde van de steekproef; leeg bij basis "ahrefs".
-    sample_keywords: list[SampleKeyword] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     sources: Sources
     kpis: Kpis | None = None
@@ -418,7 +417,8 @@ class CompetitorRow(BaseModel):
 class CompetitorsSection(BaseModel):
     state: SectionState
     message: str | None = None
-    # Meetellende concurrenten op overlap aflopend, daarna de uitgesloten.
+    # De vijf op overlap aflopend, dan de overige concurrenten op Gedeeld aflopend (dan overlap),
+    # dan handmatige zonder cijfers (`pending`), daarna de uitgesloten.
     rows: list[CompetitorRow] = Field(default_factory=list)
 
 
@@ -444,7 +444,6 @@ class CompetitorOverview(BaseModel):
     tracked_sample: int = 0
     monitor_run_at: datetime | None = None
     monitor_run_id: str | None = None
-    sample_keywords: list[SampleKeyword] = Field(default_factory=list)
     sources: Sources | None = None
     kpis: Kpis | None = None
     competitors: CompetitorsSection
@@ -485,18 +484,23 @@ class CompetitorOverview(BaseModel):
 #
 # services/compute.py (puur, geen I/O)
 #   def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> list[Candidate]
+#       Bij een steekproef: gevonden domeinen op minstens SAMPLE_MIN_SHARED zoekwoorden,
+#       aangevuld tot SAMPLE_CANDIDATES_MIN; handmatige domeinen altijd.
 #   def overlap_basis(raw: Raw) -> OverlapBasis
-#   def sample_keywords(raw: Raw) -> list[SampleKeyword]
 #   def select_top5(items: list[Candidate], classes: dict[str, DomainClass],
 #                   overrides: Overrides) -> list[str]
-#   def shown_excluded(items: list[Candidate], classes: dict[str, DomainClass],
-#                      overrides: Overrides) -> list[str]         # max MAX_EXCLUDED_SHOWN
+#   def excluded_candidates(items: list[Candidate], classes: dict[str, DomainClass],
+#                           overrides: Overrides) -> list[str]    # alle uitgesloten, op `shared`
+#   def metrics_domains(items: list[Candidate], classes: dict[str, DomainClass],
+#                       overrides: Overrides, top5: list[str]) -> list[str]
+#       Domeinen voor stap D: de vijf plus de niet-uitgesloten handmatige.
 #   def keyword_universe(raw: Raw, *, customer_domain: str, top5: list[str]) -> list[str]
 #   def build_snapshot(raw: Raw, *, customer_domain: str, items: list[Candidate],
 #                      classes: dict[str, DomainClass], top5: list[str], overrides: Overrides,
 #                      topics: list[str], assignment: TopicAssignment | None,
 #                      heatmap: Heatmap | None, sources: Sources,
 #                      warnings: list[str]) -> Snapshot
+#       Concurrenten: de vijf, alle overige niet-uitgesloten kandidaten en alle uitgesloten.
 #       `heatmap` meegeven = die overnemen (no_profile, not_configured, error); None = berekenen
 #       uit `topics` + `assignment`. `summary` komt terug als state "skipped"; de worker vult
 #       die na de derde Claude-aanroep.
@@ -505,6 +509,7 @@ class CompetitorOverview(BaseModel):
 # services/ai.py (Claude via `app.services.anthropic.parse_structured`)
 #   def classify_domains(items: list[Candidate], *, customer_domain: str, company_type: str,
 #                        service_area: str) -> tuple[dict[str, DomainClass], dict, str | None]
+#       Eén aanroep; de worker roept hem aan per CLASSIFY_BATCH kandidaten.
 #   def assign_keywords(keywords: list[str], topics: list[str], *, company_type: str,
 #                       service_area: str) -> tuple[TopicAssignment, dict, str | None]
 #   def summarize(snapshot: Snapshot, *, customer_name: str) -> tuple[Summary, dict, str | None]

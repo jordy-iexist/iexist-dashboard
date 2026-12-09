@@ -229,7 +229,9 @@ class RunTest(_Base):
         top5 = ["handmatig.nl", "dakwerk.nl", "dakmeester.nl", "utrechtdak.nl", "daklekkage.nl"]
         metrics_kwargs = self.metrics.call_args.kwargs
         self.assertEqual(metrics_kwargs["keyword_domains"], top5)
-        self.assertEqual(metrics_kwargs["domains"], top5 + ["werkspot.nl"])
+        # Alleen de vijf (met de handmatige): geen cijfers voor dakpro.nl (buiten de vijf) of
+        # werkspot.nl (uitgesloten).
+        self.assertEqual(metrics_kwargs["domains"], top5)
         self.assertEqual(self.classify.call_args.kwargs,
                          {"customer_domain": "klant.nl", "company_type": "Dakdekkersbedrijf",
                           "service_area": "Utrecht en omgeving"})
@@ -241,6 +243,11 @@ class RunTest(_Base):
         self.assertEqual([c.domain for c in snapshot.competitors if c.in_top5], top5)
         werkspot = next(c for c in snapshot.competitors if c.domain == "werkspot.nl")
         self.assertEqual((werkspot.ai_is_aggregator, werkspot.in_top5), (True, False))
+        # Alle kandidaten staan in de momentopname: de vijf, dan de overige, dan de uitgesloten.
+        self.assertEqual([c.domain for c in snapshot.competitors], [*top5, "dakpro.nl", "werkspot.nl"])
+        dakpro = snapshot.competitors[5]
+        self.assertEqual((dakpro.in_top5, dakpro.ai_type, dakpro.domain_rating, dakpro.organic_keywords,
+                          dakpro.traffic), (False, "regio", 28, None, None))
         self.assertEqual(snapshot.heatmap.state, "ok")
         self.assertEqual([r.topic for r in snapshot.heatmap.rows], ["Dakreparatie", "Dakisolatie", "Lokaal"])
         self.assertEqual([c.domain for c in snapshot.heatmap.columns], ["klant.nl", *top5])
@@ -382,28 +389,79 @@ class ClaudeTest(_Base):
         werkspot = next(c for c in snapshot.competitors if c.domain == "werkspot.nl")
         self.assertTrue(werkspot.ai_is_aggregator)
 
-        # Geen nieuwe domeinen: alleen wat niet in de momentopname stond (dakpro.nl viel door
-        # nieuw.nl buiten de vijf en heeft dus geen bewaard oordeel) gaat opnieuw naar Claude.
+        # dakpro.nl viel door nieuw.nl buiten de vijf, maar staat met zijn oordeel nog in de
+        # momentopname: geen nieuwe domeinen = geen aanroep.
+        dakpro = next(c for c in snapshot.competitors if c.domain == "dakpro.nl")
+        self.assertEqual((dakpro.in_top5, dakpro.ai_type), (False, "regio"))
         self.set_pending()
-        self.classify.reset_mock()
-        self.run_task("reuse")
-        self.assertEqual([i.domain for i in self.classify.call_args.args[0]], ["dakpro.nl"])
-
-        # Alles heeft een oordeel in de momentopname: geen aanroep.
-        self.set_pending()
-        snapshot = self.snapshot()
-        judged = {c.domain for c in snapshot.competitors if c.ai_type is not None}
-
-        def only_judged(**kwargs):
-            raw = candidates(**kwargs)
-            raw.competitors = [c for c in raw.competitors if c.domain in judged]
-            return raw
-
-        self.candidates.side_effect = only_judged
         self.classify.reset_mock()
         self.run_task("reuse")
         self.classify.assert_not_called()
         self.assertTrue(next(c for c in self.snapshot().competitors if c.domain == "werkspot.nl").ai_is_aggregator)
+
+    def test_reuse_after_an_old_snapshot_classifies_the_missing_domains(self):
+        """Een oude momentopname (alleen de vijf en de uitgesloten) leest nog in; bij "Bijwerken"
+        gaan alleen de domeinen zonder oordeel naar Claude."""
+        self.add_row()
+        self.run_task()
+        with self.Session() as db:
+            row = db.get(Row, self.customer_id)
+            data = dict(row.data)
+            data["competitors"] = [c for c in data["competitors"] if c["domain"] != "dakpro.nl"]
+            row.data = data
+            row.status = "pending"
+            db.commit()
+        self.classify.reset_mock()
+        self.run_task("reuse")
+        self.assertEqual([i.domain for i in self.classify.call_args.args[0]], ["dakpro.nl"])
+        self.assertIn("dakpro.nl", [c.domain for c in self.snapshot().competitors])
+
+    def test_many_candidates_are_classified_in_batches(self):
+        self.add_row()
+
+        def many(**kwargs):
+            raw = fake_candidates(**kwargs)
+            raw.competitors += [RawCompetitor(domain=f"extra{i}.nl", keywords_common=10, share=1.0)
+                                for i in range(230)]
+            return raw
+
+        self.candidates.side_effect = many
+        row = self.run_task()
+        sizes = [len(call.args[0]) for call in self.classify.call_args_list]
+        self.assertEqual(sizes, [worker.CLASSIFY_BATCH, worker.CLASSIFY_BATCH, 236 - 2 * worker.CLASSIFY_BATCH])
+        self.assertEqual(row.ai_usage["calls"], 3 + 2)  # drie porties, de heatmap en de samenvatting
+        snapshot = self.snapshot()
+        self.assertEqual(len(snapshot.competitors), 236)
+        self.assertTrue(all(c.ai_type is not None for c in snapshot.competitors))
+        # Nog steeds alleen cijfers voor de vijf.
+        self.assertEqual(len(self.metrics.call_args.kwargs["domains"]), 5)
+
+    def test_classify_error_in_a_later_batch_keeps_the_first(self):
+        self.add_row()
+
+        def many(**kwargs):
+            raw = fake_candidates(**kwargs)
+            raw.competitors += [RawCompetitor(domain=f"extra{i}.nl", keywords_common=10, share=1.0)
+                                for i in range(150)]
+            return raw
+
+        calls = []
+
+        def classify(items, **kwargs):
+            calls.append(len(items))
+            if len(calls) == 2:
+                raise AnthropicServiceError("Timeout bij wachten op Claude.", "timeout")
+            return fake_classify(items, **kwargs)
+
+        self.candidates.side_effect = many
+        self.classify.side_effect = classify
+        self.assertEqual(self.run_task().status, "completed")
+        self.assertEqual(calls, [worker.CLASSIFY_BATCH, 156 - worker.CLASSIFY_BATCH])
+        snapshot = self.snapshot()
+        judged = [c for c in snapshot.competitors if c.ai_type is not None]
+        self.assertEqual(len(judged), worker.CLASSIFY_BATCH)
+        self.assertEqual(snapshot.sources.claude.state, "error")
+        self.assertEqual(snapshot.warnings.count(worker.CLASSIFY_FAILED_WARNING), 1)
 
 
 def monitor_keyword(keyword, domains, customer_position=None):
@@ -455,8 +513,6 @@ class MonitorTest(_Base):
         self.assertEqual((snapshot.overlap_basis, snapshot.tracked_sample, snapshot.monitor_run_id),
                          ("monitor", 3, "run-1"))
         self.assertEqual(snapshot.monitor_run_at, finished)
-        self.assertEqual([(k.keyword, k.customer_position) for k in snapshot.sample_keywords],
-                         [("dakdekker utrecht", 3), ("daklekkage", None), ("dakgoot repareren", 9)])
         by_domain = {c.domain: c for c in snapshot.competitors}
         # Claude: werkspot.nl vergelijkingssite, dakwerk.nl regio; Monitoring zegt het omgekeerde.
         dakwerk, werkspot = by_domain["dakwerk.nl"], by_domain["werkspot.nl"]
@@ -486,8 +542,7 @@ class MonitorTest(_Base):
         self.run_task()
         self.assertIsNone(self.candidates.call_args.kwargs["monitor"])
         snapshot = self.snapshot()
-        self.assertEqual((snapshot.overlap_basis, snapshot.monitor_run_id, snapshot.sample_keywords),
-                         ("ahrefs", None, []))
+        self.assertEqual((snapshot.overlap_basis, snapshot.monitor_run_id), ("ahrefs", None))
 
     def test_judgment_without_monitor_run_also_wins(self):
         self.add_row()

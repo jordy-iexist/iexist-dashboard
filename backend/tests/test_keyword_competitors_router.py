@@ -168,6 +168,8 @@ class GetTest(_Base):
     def test_monitor_basis_fields(self):
         run_at = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
         data = snapshot(competitor("a.nl", 66.7, origin="monitor"), competitor("hand.nl", 0.0, origin="manual"))
+        # `sample_keywords` (klantposities) is een vervallen veld: een opgeslagen rij die het nog
+        # bevat, leest zonder fout en het antwoord noemt het niet meer.
         data.update(overlap_basis="monitor", tracked_sample=3, monitor_run_at=run_at.isoformat(),
                     monitor_run_id="run-1",
                     sample_keywords=[{"keyword": "dakdekker utrecht", "customer_position": 3},
@@ -181,8 +183,7 @@ class GetTest(_Base):
         self.assertEqual((body["overlap_basis"], body["tracked_sample"], body["monitor_run_id"]),
                          ("monitor", 3, "run-1"))
         self.assertEqual(datetime.fromisoformat(body["monitor_run_at"].replace("Z", "+00:00")), run_at)
-        self.assertEqual(body["sample_keywords"], [{"keyword": "dakdekker utrecht", "customer_position": 3},
-                                                   {"keyword": "daklekkage", "customer_position": None}])
+        self.assertNotIn("sample_keywords", body)
         rows = {r["domain"]: r for r in body["competitors"]["rows"]}
         self.assertEqual(rows["a.nl"]["origin"], "monitor")
         self.assertEqual(rows["a.nl"]["keywords"], [{"keyword": "Dakgoot", "position": 2},
@@ -192,15 +193,15 @@ class GetTest(_Base):
     def test_ahrefs_basis_and_old_snapshot_have_empty_new_fields(self):
         self.add_row(data=snapshot(competitor("a.nl")))
         body = self.client.get(self.url()).json()
-        self.assertEqual((body["overlap_basis"], body["monitor_run_at"], body["monitor_run_id"],
-                          body["sample_keywords"]), ("ahrefs", None, None, []))
+        self.assertEqual((body["overlap_basis"], body["monitor_run_at"], body["monitor_run_id"]),
+                         ("ahrefs", None, None))
         self.assertEqual(body["competitors"]["rows"][0]["keywords"], [])
         # Zonder momentopname ook aanwezig (lege waarden).
         with self.Session() as db:
             db.query(Row).delete()
             db.commit()
         body = self.client.get(self.url()).json()
-        self.assertEqual((body["monitor_run_id"], body["sample_keywords"]), (None, []))
+        self.assertIsNone(body["monitor_run_id"])
 
     def test_recovers_stale_run(self):
         self.add_row("collecting", updated_at=_now() - timedelta(minutes=16), data=snapshot(competitor("a.nl")))
@@ -497,6 +498,57 @@ class RowsTest(_Base):
                          ("manual", True, None))
         self.assertEqual((by["m.nl"].pending, by["m.nl"].in_top5, by["gids.nl"].in_top5), (False, True, False))
         self.assertNotIn("weg.nl", by)
+
+    def test_order_five_then_others_on_shared_then_pending_then_excluded(self):
+        def outside(domain, shared, overlap, **kw):
+            item = competitor(domain, overlap=overlap, in_top5=False, **kw)
+            return item.model_copy(update={"shared": shared, "domain_rating": None})
+
+        data = snapshot(
+            outside("vaak.nl", 9, 45.0, origin="monitor"),
+            competitor("top-laag.nl", overlap=10.0),
+            outside("gids.nl", 15, 75.0, aggregator=True),
+            outside("weinig.nl", 2, 10.0, origin="monitor"),
+            competitor("top-hoog.nl", overlap=30.0),
+            outside("gelijk-b.nl", 4, 20.0, origin="monitor"),
+            outside("gelijk-a.nl", 4, 20.0, origin="monitor"),
+            outside("hoger.nl", 4, 25.0, origin="monitor"),
+        )
+        self.add_row(data=data, overrides=overrides(["nieuw.nl"], {"weinig.nl": {"type": None, "excluded": True}}))
+        rows = self.get().competitors.rows
+        self.assertEqual([r.domain for r in rows], [
+            "top-hoog.nl", "top-laag.nl",  # de vijf, op overlap
+            "vaak.nl", "hoger.nl", "gelijk-a.nl", "gelijk-b.nl",  # overige: Gedeeld, overlap, domein
+            "nieuw.nl",  # handmatig zonder cijfers
+            "gids.nl", "weinig.nl",  # uitgesloten, op Gedeeld
+        ])
+        by = {r.domain: r for r in rows}
+        self.assertEqual((by["vaak.nl"].in_top5, by["vaak.nl"].excluded, by["vaak.nl"].pending,
+                          by["vaak.nl"].domain_rating, by["vaak.nl"].organic_keywords), (False, False, False, None, None))
+
+    def test_old_snapshot_with_only_five_and_excluded_still_reads(self):
+        """Een momentopname van vóór deze stap (alleen de vijf en hooguit vijf uitgesloten)."""
+        ok = {"state": "ok"}
+        old = {"overlap_basis": "monitor", "tracked_sample": 20, "monitor_run_id": "run-1",
+               "sources": {"ahrefs": ok, "prt": ok, "claude": ok, "profile": ok},
+               "competitors": [
+                   {"domain": "a.nl", "origin": "monitor", "ai_type": "regio", "in_top5": True, "shared": 8,
+                    "overlap_pct": 40.0, "domain_rating": 30.0, "keywords": [{"keyword": "kw", "position": 2}]},
+                   {"domain": "wiki.nl", "origin": "monitor", "ai_type": "landelijk", "ai_is_aggregator": True,
+                    "shared": 12, "overlap_pct": 60.0},
+               ],
+               "heatmap": {"state": "ok"}, "summary": {"state": "skipped"}}
+        self.add_row(data=old)
+        rows = self.get().competitors.rows
+        self.assertEqual([(r.domain, r.in_top5, r.excluded) for r in rows],
+                         [("a.nl", True, False), ("wiki.nl", False, True)])
+
+    def test_manually_added_domain_already_in_the_table_counts_as_manual(self):
+        data = snapshot(competitor("a.nl"), competitor("b.nl", in_top5=False, origin="monitor"))
+        self.add_row(data=data, overrides=overrides(["b.nl"]))
+        by = {r.domain: r for r in self.get().competitors.rows}
+        self.assertEqual((by["b.nl"].origin, by["b.nl"].pending, by["b.nl"].in_top5), ("manual", False, False))
+        self.assertEqual(by["a.nl"].origin, "ahrefs")
 
 
 if __name__ == "__main__":

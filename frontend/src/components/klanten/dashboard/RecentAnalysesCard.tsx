@@ -29,7 +29,7 @@ export function RecentAnalysesCard({
     >
       <div className="flex items-center justify-between gap-3">
         <h2 id="recent-analyses-title" className="text-base font-semibold">
-          Recente analyses
+          Recente top 10-analyses
         </h2>
         <Link
           href={analysesHref(customerId)}
@@ -43,7 +43,7 @@ export function RecentAnalysesCard({
         <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
           {failed
             ? "De analyses konden niet worden opgehaald. Probeer het later opnieuw."
-            : "Nog geen analyses. Vergelijk de pagina's van deze klant met de top van Google via een concurrentieanalyse."}
+            : "Nog geen analyses. Vergelijk de pagina's van deze klant met de top van Google via een top 10-analyse."}
         </p>
       ) : (
         <ul>
@@ -74,7 +74,7 @@ export function RecentAnalysesCard({
         <Button asChild variant="outline" size="sm" className="font-semibold">
           <Link href={newAnalysisHref(customerId)}>
             <Plus />
-            Nieuwe analyse
+            Nieuwe top 10-analyse
           </Link>
         </Button>
       </div>

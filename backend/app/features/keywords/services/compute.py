@@ -16,11 +16,11 @@ from app.features.keywords.schemas import (
     CANDIDATE_LIMIT,
     HEAT_LEVEL_MIN,
     LOCAL_TOPIC,
-    MAX_EXCLUDED_SHOWN,
     MIN_SHARED_KEYWORDS,
     MIN_TOPIC_KEYWORDS,
+    SAMPLE_CANDIDATES_MIN,
+    SAMPLE_MIN_SHARED,
     TOP_COMPETITORS,
-    TRACKED_CANDIDATES_MAX,
     TRACKED_KEYWORDS_MAX,
     UNITS_MIN_PER_REQUEST,
     UNITS_PER_COMPETITOR_ROW,
@@ -43,7 +43,6 @@ from app.features.keywords.schemas import (
     Overrides,
     Raw,
     RawMetrics,
-    SampleKeyword,
     SharedKeyword,
     Snapshot,
     SnapshotCompetitor,
@@ -55,12 +54,12 @@ from app.features.keywords.schemas import (
 
 MAX_TITLES = 3
 # Voor `unit_estimate`: standaardwaarde van AHREFS_COMPETITORS_KEYWORDS_PER_DOMAIN (deze
-# module leest geen instellingen) en het aantal domeinen in stap D (klant, de vijf en de
-# getoonde uitgesloten).
+# module leest geen instellingen) en het aantal domeinen in stap D (klant en de vijf; handmatige
+# concurrenten staan meestal al bij de vijf).
 ESTIMATE_KEYWORDS_PER_DOMAIN = 150
 # Nacontrole van een afgekapte lijst: gemiddeld twee aanvragen per domein, elk rond het minimum.
 ESTIMATE_CHECK_UNITS_PER_DOMAIN = 150
-ESTIMATE_METRICS_DOMAINS = 1 + TOP_COMPETITORS + MAX_EXCLUDED_SHOWN
+ESTIMATE_METRICS_DOMAINS = 1 + TOP_COMPETITORS
 
 NO_COMPETITORS_MESSAGE = "Ahrefs vond geen organische concurrenten voor dit domein."
 NO_KEYWORDS_MESSAGE = "Er konden geen zoekwoorden bij de onderwerpen worden ingedeeld."
@@ -127,24 +126,6 @@ def _shared_keywords(positions: dict[str, int]) -> list[SharedKeyword]:
     return [SharedKeyword(keyword=keyword, position=position) for keyword, position in items]
 
 
-def sample_keywords(raw: Raw) -> list[SampleKeyword]:
-    """De zoekwoorden van de steekproef (met resultaten) in volgorde, met de positie van de
-    klant: bij "monitor" uit de controle, bij "tracked" uit ProRankTracker; leeg bij "ahrefs"."""
-    basis = overlap_basis(raw)
-    if basis == "ahrefs":
-        return []
-    customer = raw.serps_customer or {}
-    ranks = {keyword_key(r.keyword): r.rank for r in _tracked_rows(raw)}
-
-    def position(keyword: str) -> int | None:
-        return customer.get(keyword) if basis == "monitor" else ranks.get(keyword_key(keyword))
-
-    return [
-        SampleKeyword(keyword=keyword, customer_position=position(keyword))
-        for keyword, hits in (raw.serps or {}).items() if hits
-    ]
-
-
 def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> list[Candidate]:
     """Kandidaat-concurrenten met Gedeeld en Overlap volgens `overlap_basis(raw)`.
 
@@ -153,6 +134,12 @@ def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> 
     Ahrefs-rijen niet (een controle in Monitoring bepaalt dan de concurrenten): eerst de
     handmatige domeinen, daarna de domeinen uit de top 10 van de controle. Nooit het
     klantdomein of een subdomein ervan.
+
+    Gevonden domeinen (basis "tracked" en "monitor"): alle domeinen die op minstens
+    `SAMPLE_MIN_SHARED` zoekwoorden in de top 10 staan, op aantal SERP's aflopend, dan
+    gemiddelde positie, dan domein. Halen minder dan `SAMPLE_CANDIDATES_MIN` domeinen die
+    drempel, dan aangevuld met de vaakst voorkomende tot dat aantal (vangnet voor een kleine
+    steekproef). Handmatige domeinen horen er altijd bij.
     """
     customer = host_of(customer_domain)
     manual = _domains(manual_domains, customer)
@@ -189,7 +176,10 @@ def candidates(raw: Raw, *, customer_domain: str, manual_domains: list[str]) -> 
     total = sample_size(raw)
     found = [d for d in stats if d not in rows and d not in manual and stats[d]["serps"] > 0]
     found.sort(key=lambda d: (-stats[d]["serps"], mean(stats[d]["positions"]), d))
-    domains = [*rows, *[d for d in manual if d not in rows], *found[:TRACKED_CANDIDATES_MAX]]
+    # Op aantal SERP's aflopend gesorteerd: wie de drempel haalt, staat vooraan.
+    qualified = sum(1 for d in found if stats[d]["serps"] >= SAMPLE_MIN_SHARED)
+    found = found[:max(qualified, SAMPLE_CANDIDATES_MIN)]
+    domains = [*rows, *[d for d in manual if d not in rows], *found]
 
     out = []
     for domain in domains:
@@ -234,16 +224,31 @@ def select_top5(
     return [i.domain for i in [*manual, *rest][:TOP_COMPETITORS]]
 
 
-def shown_excluded(
+def excluded_candidates(
     items: list[Candidate], classes: dict[str, DomainClass], overrides: Overrides
 ) -> list[str]:
-    """Uitgesloten kandidaten op `shared` aflopend (max MAX_EXCLUDED_SHOWN), plus elk
-    handmatig uitgesloten domein dat daar niet bij zat."""
+    """Alle uitgesloten kandidaten (ook handmatig uitgesloten), op `shared` aflopend, dan domein.
+
+    Het scherm toont ze niet, maar ze blijven in de momentopname: Monitoring leest er het
+    oordeel uit en de regel onder de tabel telt ze.
+    """
     excluded = [i for i in items if _excluded(i.domain, classes, overrides)]
     excluded.sort(key=lambda i: (-i.shared, i.domain))
-    shown = [i.domain for i in excluded[:MAX_EXCLUDED_SHOWN]]
-    shown += [i.domain for i in excluded if i.origin == "manual" and i.domain not in shown]
-    return shown
+    return [i.domain for i in excluded]
+
+
+def metrics_domains(
+    items: list[Candidate], classes: dict[str, DomainClass], overrides: Overrides, top5: list[str]
+) -> list[str]:
+    """Domeinen waarvoor stap D (Ahrefs-cijfers per domein) loopt: de vijf plus de handmatige
+    concurrenten die niet zijn uitgesloten. De overige concurrenten krijgen geen cijfers, zodat
+    meer rijen in de tabel geen extra units kosten."""
+    out = list(dict.fromkeys(d for d in top5 if d))
+    out += [
+        i.domain for i in items
+        if i.origin == "manual" and i.domain not in out and not _excluded(i.domain, classes, overrides)
+    ]
+    return out
 
 
 # --- zoekwoordenverzameling -------------------------------------------------------------------
@@ -343,10 +348,12 @@ def _kpis(raw: Raw, customer: str, top: list[SnapshotCompetitor]) -> Kpis:
 
 
 def _snapshot_competitor(
-    item: Candidate, raw: Raw, classes: dict[str, DomainClass], in_top5: bool
+    item: Candidate, raw: Raw, classes: dict[str, DomainClass], in_top5: bool, with_metrics: bool
 ) -> SnapshotCompetitor:
+    """`with_metrics` False = geen Ahrefs-cijfers, ook niet als `raw.metrics` (bijv. uit een
+    vorige run) ze toevallig wel heeft; de DR uit organic-competitors blijft wel."""
     cls = classes.get(item.domain)
-    metrics = raw.metrics.get(item.domain)
+    metrics = raw.metrics.get(item.domain) if with_metrics else None
     rating = metrics.domain_rating if metrics and metrics.domain_rating is not None else item.domain_rating
     return SnapshotCompetitor(
         domain=item.domain,
@@ -461,26 +468,30 @@ def build_snapshot(
     sources: Sources,
     warnings: list[str],
 ) -> Snapshot:
-    """De momentopname: concurrenten (de vijf, getoonde uitgesloten, overige handmatige),
-    KPI's en de heatmap. `heatmap` meegegeven = overnemen, anders berekenen. `summary` is
-    "skipped"; de worker vult die na de laatste Claude-aanroep."""
+    """De momentopname: concurrenten, KPI's en de heatmap.
+
+    Concurrenten: de vijf (`in_top5`), dan alle overige niet-uitgesloten kandidaten (op
+    `shared` aflopend, dan overlap, dan domein), dan alle uitgesloten. Ahrefs-cijfers alleen bij
+    de vijf en de handmatige (zoals `metrics_domains`). `heatmap` meegegeven = overnemen, anders
+    berekenen. `summary` is "skipped"; de worker vult die na de laatste Claude-aanroep."""
     customer = host_of(customer_domain)
     by_domain = {i.domain: i for i in items}
-    excluded = shown_excluded(items, classes, overrides)
-    manual_rest = [
-        i.domain for i in items
-        if i.origin == "manual" and i.domain not in top5 and i.domain not in excluded
-    ]
+    excluded = excluded_candidates(items, classes, overrides)
+    rest = [i for i in items if i.domain not in top5 and i.domain not in excluded]
+    rest.sort(key=lambda i: (-i.shared, -i.overlap_pct, i.domain))
     manual = set(_manual_order(overrides))
 
     rows: list[SnapshotCompetitor] = []
-    for domain in [*top5, *excluded, *manual_rest]:
-        if any(r.domain == domain for r in rows):
+    seen: set[str] = set()
+    for domain in [*top5, *(i.domain for i in rest), *excluded]:
+        if domain in seen:
             continue
+        seen.add(domain)
         item = by_domain.get(domain) or Candidate(
             domain=domain, origin="manual" if domain in manual else "ahrefs"
         )
-        rows.append(_snapshot_competitor(item, raw, classes, in_top5=domain in top5))
+        rows.append(_snapshot_competitor(item, raw, classes, in_top5=domain in top5,
+                                         with_metrics=domain in top5 or item.origin == "manual"))
 
     top = [r for r in rows if r.in_top5]
     basis = overlap_basis(raw)
@@ -489,7 +500,6 @@ def build_snapshot(
         tracked_sample=sample_size(raw) if basis != "ahrefs" else 0,
         monitor_run_at=raw.serps_run_at if basis == "monitor" else None,
         monitor_run_id=raw.serps_run_id if basis == "monitor" else None,
-        sample_keywords=sample_keywords(raw),
         warnings=list(warnings),
         sources=sources,
         kpis=_kpis(raw, customer, top),

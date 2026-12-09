@@ -1,9 +1,11 @@
 "use client"
 
-import { Plus, RefreshCw, X } from "lucide-react"
+import { FileText, ListChecks, Plus, RefreshCw, X } from "lucide-react"
+import Link from "next/link"
 
 import { selectClass } from "@/components/klanten/analyses/form-controls"
 import { Button } from "@/components/ui/button"
+import { proposalsHref } from "@/lib/proposals"
 import {
   KINDS,
   SOURCE_LABELS,
@@ -22,8 +24,9 @@ function plural(count: number, one: string, many: string) {
 }
 
 /**
- * Kop van het bord: titel, telling, filters, verversen en "+ Taak". Een kaart in Kans of In voorstel
- * telt als kans, een open kaart in Te doen, Bezig of Review als taak.
+ * Kop van het bord: titel, telling, filters, verversen, "Voorstellen" (de lijst, met het klantfilter
+ * van het bord), "Voorstel maken" (zet de selectiemodus aan) en "+ Taak". Een kaart in Kans of In
+ * voorstel telt als kans, een open kaart in Te doen, Bezig of Review als taak.
  */
 export function BoardHeader({
   filters,
@@ -34,9 +37,11 @@ export function BoardHeader({
   users,
   currentUserId,
   refreshing,
+  selecting,
   onFiltersChange,
   onRefresh,
   onNewTask,
+  onStartSelecting,
 }: {
   filters: BoardFilters
   opportunityCount: number | null
@@ -46,9 +51,11 @@ export function BoardHeader({
   users: WorkBoardUser[]
   currentUserId: string | null
   refreshing: boolean
+  selecting: boolean
   onFiltersChange: (patch: Partial<Pick<BoardFilters, "customerId" | "assigneeId" | "kind" | "source">>) => void
   onRefresh: () => void
   onNewTask: () => void
+  onStartSelecting: () => void
 }) {
   const otherUsers = users.filter((user) => user.id !== currentUserId)
   const unknownCustomer = filters.customerId && !customers.some((customer) => customer.id === filters.customerId)
@@ -71,7 +78,7 @@ export function BoardHeader({
               {" · "}
             </>
           )}
-          nieuwe kaarten komen automatisch als kans binnen uit de SEO/GEO-scan, concurrentieanalyses, Search
+          nieuwe kaarten komen automatisch als kans binnen uit de SEO/GEO-scan, top 10-analyses, Search
           Console en Aanpassingen
         </p>
       </div>
@@ -154,7 +161,27 @@ export function BoardHeader({
           <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden />
         </Button>
 
-        <Button type="button" size="sm" onClick={onNewTask}>
+        <Button asChild variant="outline" size="sm">
+          <Link href={proposalsHref(filters.customerId)}>
+            <ListChecks aria-hidden />
+            Voorstellen
+          </Link>
+        </Button>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onStartSelecting}
+          disabled={selecting}
+          aria-pressed={selecting}
+          title="Kies kansen van één klant; Claude schrijft er een voorstel van"
+        >
+          <FileText aria-hidden />
+          Voorstel maken
+        </Button>
+
+        <Button type="button" size="sm" onClick={onNewTask} disabled={selecting}>
           <Plus aria-hidden />
           Taak
         </Button>
