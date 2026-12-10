@@ -54,7 +54,7 @@ function initialPeriod(value: string | null): string | null {
   return value && PERIOD_PATTERN.test(value) ? value : null
 }
 
-export function QuarterlyWorkspace({ customerId, onChange }: { customerId: string; onChange: () => void }) {
+export function QuarterlyWorkspace({ customerId, onChange }: { customerId: string; onChange: (counts?: boolean) => void }) {
   const [checklist, setChecklist] = useState<QuarterlyChecklist | null>(null)
   const [latest, setLatest] = useState<LaunchScanDetail | null>(null)
   const [report, setReport] = useState<LaunchScanDetail | null>(null)
@@ -93,6 +93,12 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
     }
     return data
   }, [customerId, period])
+
+  /** Na een wijziging in de Checklist: opnieuw laden en de aantallen in de fasebalk meteen verversen. */
+  const onChecklistChanged = useCallback(async () => {
+    await loadChecklist()
+    onChange(true)
+  }, [loadChecklist, onChange])
 
   const loadLatest = useCallback(async () => {
     const result = await apiFetch<{ items: LaunchScan[] }>(
@@ -357,7 +363,7 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
                 path="quarterly-checklist"
                 period={checklist.period}
                 itemDetails={quarterlyItemDetails}
-                onChanged={loadChecklist}
+                onChanged={onChecklistChanged}
               />
             </>
           )}

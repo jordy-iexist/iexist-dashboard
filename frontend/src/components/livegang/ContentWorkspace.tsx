@@ -52,7 +52,7 @@ type TabKey = (typeof TABS)[number]["key"]
 const TAB_KEYS = TABS.map((t) => t.key)
 const ANALYSIS_STEPS: ScanStatus[] = ["analyzing"]
 
-export function ContentWorkspace({ customerId, onChange }: { customerId: string; onChange: () => void }) {
+export function ContentWorkspace({ customerId, onChange }: { customerId: string; onChange: (counts?: boolean) => void }) {
   const [checklist, setChecklist] = useState<ContentChecklist | null>(null)
   const [latest, setLatest] = useState<LaunchScanDetail | null>(null)
   const [report, setReport] = useState<LaunchScanDetail | null>(null)
@@ -87,6 +87,12 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
     }
     return data
   }, [customerId])
+
+  /** Na een wijziging in de Checklist: opnieuw laden en de aantallen in de fasebalk meteen verversen. */
+  const onChecklistChanged = useCallback(async () => {
+    await loadChecklist()
+    onChange(true)
+  }, [loadChecklist, onChange])
 
   const loadLatest = useCallback(async () => {
     const result = await apiFetch<{ items: LaunchScan[] }>(
@@ -375,7 +381,7 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
                 customerId={customerId}
                 path="content-checklist"
                 itemAction={itemAction}
-                onChanged={loadChecklist}
+                onChanged={onChecklistChanged}
               />
             </>
           )}
@@ -390,7 +396,7 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
               itemFilter={focusItem}
               onClearItemFilter={() => setFocusItem(null)}
               onStart={startAnalysis}
-              onChanged={loadChecklist}
+              onChanged={onChecklistChanged}
             />
           )}
           {tab === "new" && scan && (
@@ -401,7 +407,7 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
               refreshKey={refreshKey}
               focusKey={focusItem}
               onRun={() => startAnalysis([], true)}
-              onChanged={loadChecklist}
+              onChanged={onChecklistChanged}
             />
           )}
           {tab === "issues" && scan && <IssuesTab key={refreshKey} scanId={scan.id} customerId={customerId} />}
