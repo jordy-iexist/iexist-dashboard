@@ -1,11 +1,12 @@
 "use client"
 
+import { useState } from "react"
 import ReactMarkdown from "react-markdown"
-import { Bot, ChevronDown } from "lucide-react"
+import { Bot, ChevronDown, X } from "lucide-react"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { formatCount, type AhrefsScan, type LaunchScanDetail } from "@/lib/launch-checklist"
+import { ACTIVE_STATUSES, formatCount, type AhrefsScan, type LaunchScanDetail } from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
 
 function pct(part: number, total: number) {
@@ -109,20 +110,63 @@ function AhrefsGroup({ data }: { data: AhrefsScan }) {
   )
 }
 
+const DISMISSED_WARNINGS_PREFIX = "livegang-meldingen-gesloten:"
+
+function readDismissed(scanId: string) {
+  try {
+    return window.localStorage.getItem(DISMISSED_WARNINGS_PREFIX + scanId) === "1"
+  } catch {
+    return false
+  }
+}
+
+/** Meldingen van een afgeronde scan; met het kruisje blijven ze voor deze scan weg (onthouden in de browser). */
+function ScanWarnings({ scanId, warnings }: { scanId: string; warnings: string[] }) {
+  const [dismissed, setDismissed] = useState(() => readDismissed(scanId))
+  if (dismissed) return null
+
+  function dismiss() {
+    setDismissed(true)
+    try {
+      window.localStorage.setItem(DISMISSED_WARNINGS_PREFIX + scanId, "1")
+    } catch {
+      // Zonder opslag blijft de melding alleen tot de volgende keer laden weg.
+    }
+  }
+
+  return (
+    <Notice
+      tone="amber"
+      action={
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label="Meldingen sluiten"
+          title="Meldingen sluiten"
+          className="shrink-0 self-start rounded p-1 hover:bg-amber-200/60 dark:hover:bg-amber-500/20"
+        >
+          <X className="size-4" aria-hidden="true" />
+        </button>
+      }
+    >
+      <ul className="space-y-1">
+        {warnings.map((w) => (
+          <li key={w}>{w}</li>
+        ))}
+      </ul>
+    </Notice>
+  )
+}
+
 export function OverviewTab({ scan }: { scan: LaunchScanDetail }) {
   const stats = scan.summary_stats
   const trace = scan.agent_trace
 
   return (
     <div className="space-y-6">
-      {scan.warnings && scan.warnings.length > 0 && (
-        <Notice tone="amber">
-          <ul className="space-y-1">
-            {scan.warnings.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
-        </Notice>
+      {/* Tijdens een lopende scan staan de meldingen al onder de voortgangsbalk (ScanProgress). */}
+      {!ACTIVE_STATUSES.includes(scan.status) && scan.warnings && scan.warnings.length > 0 && (
+        <ScanWarnings key={scan.id} scanId={scan.id} warnings={scan.warnings} />
       )}
 
       <div className={cn("grid items-start gap-6", stats && "lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]")}>
