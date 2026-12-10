@@ -19,7 +19,7 @@ import httpx
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.core.url_guard import is_safe_external_url
-from app.features.launch_checklist.services.discovery import USER_AGENT, clean_url
+from app.features.launch_checklist.services.discovery import clean_url, new_sync_client
 from app.features.launch_checklist.services.golive_extract import GoLiveSite
 
 MAX_HOPS = 10
@@ -145,10 +145,11 @@ def probe_favicon(
 
 
 def new_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
-    return httpx.Client(
-        follow_redirects=False,
-        timeout=TIMEOUT_SECONDS,
-        headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+    """Client met USER_AGENT en de terugval op de tweede naam (`discovery.new_sync_client`)."""
+    return new_sync_client(
+        TIMEOUT_SECONDS,
+        False,
+        {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
         transport=transport,
     )
 

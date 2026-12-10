@@ -22,8 +22,15 @@ from app.features.launch_checklist.services.discovery import (
     crawl_warning,
     discover_from_sitemaps,
     url_key,
+    uses_fallback,
 )
-from app.features.launch_checklist.services.inventory import PageRecord, run_inventory
+from app.features.launch_checklist.services.golive_checks import blocked_warning, refused_majority
+from app.features.launch_checklist.services.inventory import (
+    BLOCKED_RETRY_WAIT_SECONDS,
+    PageRecord,
+    is_blocked_for_retry,
+    run_inventory,
+)
 from app.features.launch_checklist.services.issue_state import (
     previous_issue_state,
     with_carried_state,
@@ -39,6 +46,12 @@ from app.worker.celery_app import celery_app
 logger = get_task_logger(__name__)
 
 STOPPED_STATUSES = {"canceled", "deleted"}
+# Meldingen tijdens de scan: de scanner moest een andere naam gebruiken, of haalt
+# tegengehouden pagina's aan het eind van de inventaris rustiger opnieuw op.
+FALLBACK_USER_AGENT_WARNING = (
+    "De website verbreekt de verbinding met de scanner onder zijn gewone naam. De scan gebruikt "
+    "daarom een andere naam en loopt daarmee door."
+)
 _PAGE_FIELDS = {c.key for c in LaunchScanPage.__table__.columns} - {"id", "scan_id", "created_at"}
 
 
@@ -89,6 +102,18 @@ def _proranktracker_step(scan_id: str, base_url: str, warnings: list[str]) -> di
         logger.warning("ProRankTracker-verrijking faalde voor scan %s: %s", scan_id, exc)
         warnings.append(f"ProRankTracker-data niet opgehaald: {exc}")
         return prt_enrich.empty_snapshot("error", message="ProRankTracker-data is niet opgehaald.")
+
+
+def _blocked_retry_warning(count: int) -> str:
+    subject, them = ("1 pagina werd", "die") if count == 1 else (f"{count} pagina's werden", "ze")
+    return (
+        f"{subject} tegengehouden (403, 429, 503 of een verbroken verbinding). De scanner "
+        f"wacht {BLOCKED_RETRY_WAIT_SECONDS} seconden en probeert {them} daarna rustiger opnieuw."
+    )
+
+
+def _blocked_retry_result(recovered: int, count: int) -> str:
+    return f"{recovered} van de {count} tegengehouden pagina's zijn bij de tweede poging alsnog opgehaald."
 
 
 def _record_to_row(scan_id: str, rec: PageRecord) -> LaunchScanPage:
@@ -170,6 +195,13 @@ def run_launch_scan_task(self, scan_id: str) -> None:
         customer_name = customer.name if customer else base_url
         fallback_sitemap_url = customer.sitemap_url if customer else None
 
+    def note_fallback() -> bool:
+        """Melding (één keer) als de scanner voor deze site de tweede naam gebruikt; True als hij nieuw is."""
+        if uses_fallback(base_url) and FALLBACK_USER_AGENT_WARNING not in warnings:
+            warnings.append(FALLBACK_USER_AGENT_WARNING)
+            return True
+        return False
+
     try:
         # 1. Discovery
         _update(scan_id, status="discovering")
@@ -190,6 +222,7 @@ def run_launch_scan_task(self, scan_id: str) -> None:
         else:
             source, seeds, follow = "crawl", [base_url], True
             warnings.append(crawl_warning(discovery))
+        note_fallback()
         _update(
             scan_id,
             status="inventory",
@@ -202,12 +235,22 @@ def run_launch_scan_task(self, scan_id: str) -> None:
 
         # 2. Inventaris
         progress = {"done": 0, "failed": 0}
+        # Aantal tegengehouden pagina's in de ronde aan het eind van de inventaris (0 = geen ronde).
+        retry = {"count": 0}
 
         def on_batch(batch: list[PageRecord]) -> bool:
             progress["done"] += len(batch)
             progress["failed"] += len([r for r in batch if r.error])
-            _update(scan_id, inventoried_urls=progress["done"], failed_urls=progress["failed"])
+            extra = {"warnings": warnings} if note_fallback() else {}
+            _update(scan_id, inventoried_urls=progress["done"], failed_urls=progress["failed"], **extra)
             return not _is_stopped(scan_id)
+
+        def on_blocked_retry(count: int) -> None:
+            # Direct wegschrijven: het scherm toont de melding tijdens de scan.
+            retry["count"] = count
+            note_fallback()
+            warnings.append(_blocked_retry_warning(count))
+            _update(scan_id, warnings=warnings)
 
         records = asyncio.run(
             run_inventory(
@@ -218,16 +261,32 @@ def run_launch_scan_task(self, scan_id: str) -> None:
                 concurrency=settings.launch_scan_http_concurrency,
                 on_batch=on_batch,
                 on_progress=heartbeat(lambda: _update(scan_id)),
+                on_blocked_retry=on_blocked_retry,
             )
         )
         if _is_stopped(scan_id):
             return
-        blocked = [r for r in records if r.final_status in {401, 403, 429, 503}]
-        if records and len(blocked) / len(records) > 0.5:
-            warnings.append(
-                f"{len(blocked)} van de {len(records)} pagina's gaven 401/403/429/503: de scanner "
-                "wordt waarschijnlijk geblokkeerd door een firewall of bot-protectie."
-            )
+        note_fallback()
+        if retry["count"]:
+            # De tussenmelding ("probeert ze daarna rustiger opnieuw") vervangen door de uitkomst.
+            # Records worden alleen vervangen als ze niet meer tegengehouden zijn, dus wat nu nog
+            # tegengehouden is, hoort bij de pagina's uit de ronde.
+            recovered = retry["count"] - len([r for r in records if is_blocked_for_retry(r)])
+            notice = _blocked_retry_warning(retry["count"])
+            warnings = [
+                _blocked_retry_result(recovered, retry["count"]) if w == notice else w for w in warnings
+            ]
+        if refused_majority(records):
+            # "Geen sitemap gevonden" komt dan door de weigering; die melding klopt niet.
+            warnings = [w for w in warnings if w != crawl_warning(discovery)]
+        block_warning = blocked_warning(records)
+        if block_warning:
+            warnings.append(block_warning)
+        _update(
+            scan_id,
+            warnings=warnings,
+            failed_urls=len([r for r in records if r.error]),
+        )
 
         # 3. AI-checks (gebruikt de in-memory records van de eigen crawl)
         ai_checks = run_ai_checks(

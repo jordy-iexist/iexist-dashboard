@@ -18,7 +18,7 @@ import httpx
 
 from app.core.url_guard import is_safe_external_url
 from app.db.models import LaunchScanPage
-from app.features.launch_checklist.services.discovery import USER_AGENT, url_key
+from app.features.launch_checklist.services.discovery import USER_AGENT, get_with_fallback, url_key
 from app.features.launch_checklist.services.geo_checklist import ITEMS, PROFILE_PLATFORMS
 from app.features.launch_checklist.services.geo_extract import all_types, platform_of, types_of
 from app.features.launch_checklist.services.issues import (
@@ -98,7 +98,9 @@ def _get(url: str) -> httpx.Response | None:
     if not is_safe_external_url(url):
         return None
     try:
-        return httpx.get(url, follow_redirects=True, timeout=15.0, headers={"User-Agent": USER_AGENT})
+        return get_with_fallback(
+            httpx.get, url, follow_redirects=True, timeout=15.0, headers={"User-Agent": USER_AGENT}
+        )
     except httpx.HTTPError:
         return None
 

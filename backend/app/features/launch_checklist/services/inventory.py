@@ -12,6 +12,7 @@ import httpx
 from app.core.url_guard import is_safe_external_url
 from app.features.launch_checklist.services.discovery import (
     USER_AGENT,
+    AsyncFallbackTransport,
     clean_url,
     is_internal,
     root_domain_of,
@@ -25,6 +26,19 @@ BATCH_SIZE = 20
 MAX_BROKEN_LINK_CHECKS = 400
 BROKEN_LINK_CONCURRENCY = 4
 RATE_LIMIT_BACKOFF_SECONDS = 5
+# Ronde voor tegengehouden pagina's (403/429/503 of een verbroken verbinding) aan het eind
+# van de inventaris: eerst even wachten, dan één pagina tegelijk met een pauze ertussen.
+BLOCKED_RETRY_WAIT_SECONDS = 30
+BLOCKED_RETRY_PAUSE_SECONDS = 1
+# Stoppen na zoveel pogingen achter elkaar die nog tegengehouden zijn (dan ligt het niet
+# aan het tempo), en in elk geval na zoveel seconden.
+BLOCKED_RETRY_MAX_STREAK = 5
+BLOCKED_RETRY_MAX_SECONDS = 600
+# 401 doet niet mee: daar helpt opnieuw proberen niet.
+BLOCKED_RETRY_STATUSES = frozenset({403, 429, 503})
+# Begin van de fout bij een verbroken of geweigerde verbinding zonder HTTP-antwoord, zoals
+# `fetch_page` en `golive_probes._connect_error` hem zetten.
+REFUSED_ERROR_PREFIX = "Verbindingsfout"
 # Statussen die op blokkade/rate-limiting wijzen, niet op een kapotte link.
 _INCONCLUSIVE_STATUSES = {401, 403, 429, 503}
 _SKIP_LINK_PREFIXES = ("#", "mailto:", "tel:", "javascript:", "data:", "sms:", "whatsapp:")
@@ -84,6 +98,16 @@ class PageRecord:
     @property
     def is_html(self) -> bool:
         return "html" in (self.content_type or "").lower()
+
+
+def is_refused(rec: PageRecord) -> bool:
+    """Geen HTTP-antwoord: de site verbrak of weigerde de verbinding. Een time-out telt niet."""
+    return rec.final_status is None and (rec.error or "").startswith(REFUSED_ERROR_PREFIX)
+
+
+def is_blocked_for_retry(rec: PageRecord) -> bool:
+    """Tegengehouden zoals de ronde aan het eind van `run_inventory` het telt: 403/429/503 of verbroken."""
+    return rec.final_status in BLOCKED_RETRY_STATUSES or is_refused(rec)
 
 
 def _path_of(url: str) -> str:
@@ -210,7 +234,7 @@ async def fetch_page(
     except httpx.TimeoutException:
         rec.error = "Timeout"
     except httpx.HTTPError as exc:
-        rec.error = f"Verbindingsfout: {exc.__class__.__name__}"
+        rec.error = f"{REFUSED_ERROR_PREFIX}: {exc.__class__.__name__}"
 
     rec.response_time_ms = int((time.perf_counter() - started) * 1000)
     if response is None:
@@ -241,12 +265,17 @@ async def fetch_page(
 
 
 def _new_client(concurrency: int, timeout_seconds: float, *, http2: bool = True) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    # Met een eigen transport negeert httpx `http2=` en `limits=` op de client: die gaan
+    # naar het binnenste transport. De wrapper doet de terugval op de tweede user-agent.
+    transport = AsyncFallbackTransport(httpx.AsyncHTTPTransport(
         http2=http2,
+        limits=httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency),
+    ))
+    return httpx.AsyncClient(
         follow_redirects=False,
         timeout=timeout_seconds,
         headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
-        limits=httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency),
+        transport=transport,
     )
 
 
@@ -261,14 +290,17 @@ async def run_inventory(
     timeout_seconds: float = 20.0,
     on_progress: Callable[[], Any] | None = None,
     page_hook: PageHook | None = None,
+    on_blocked_retry: Callable[[int], Any] | None = None,
 ) -> list[PageRecord]:
     """Haal alle URL's op. Met follow_links=True wordt het een BFS-crawl.
 
     `on_batch` krijgt elke batch resultaten en geeft False terug om te stoppen
     (bijv. als de scan geannuleerd is). `on_progress` wordt aangeroepen na elk
-    verzoek in de stappen zonder batches (timeouts opnieuw, kapotte links), als
-    levensteken voor de scan. `page_hook` krijgt elke geparste HTML-pagina
-    (zonder extra verzoek); zonder hook verandert er niets.
+    verzoek in de stappen zonder batches (timeouts en tegengehouden pagina's opnieuw,
+    kapotte links), als levensteken voor de scan. `page_hook` krijgt elke geparste
+    HTML-pagina (zonder extra verzoek); zonder hook verandert er niets.
+    `on_blocked_retry` krijgt het aantal tegengehouden pagina's vlak voordat die
+    ronde begint (zie `_retry_blocked`).
     """
     if not seed_urls:
         return []
@@ -277,6 +309,7 @@ async def run_inventory(
     queued: set[str] = {url_key(u) for u in seed_urls}
     records: list[PageRecord] = []
     sem = asyncio.Semaphore(concurrency)
+    stopped = False
 
     async with _new_client(concurrency, timeout_seconds) as client, _new_client(
         concurrency, timeout_seconds, http2=False
@@ -318,6 +351,7 @@ async def run_inventory(
                         queue.append(target)
 
             if not on_batch(list(results)):
+                stopped = True
                 break
 
         # Timeouts kunnen door piekbelasting komen: één keer rustiger opnieuw.
@@ -339,9 +373,59 @@ async def run_inventory(
 
             await asyncio.gather(*(_retry(i) for i in timed_out))
 
+        if not stopped:
+            await _retry_blocked(
+                h1_client, records, root_domain=root_domain, page_hook=page_hook,
+                on_progress=on_progress, on_blocked_retry=on_blocked_retry,
+            )
+
         await _check_broken_links(h1_client, records, on_progress)
 
     return records
+
+
+async def _retry_blocked(
+    client: httpx.AsyncClient,
+    records: list[PageRecord],
+    *,
+    root_domain: str,
+    page_hook: PageHook | None,
+    on_progress: Callable[[], Any] | None,
+    on_blocked_retry: Callable[[int], Any] | None,
+) -> None:
+    """Tegengehouden pagina's één keer rustiger opnieuw ophalen (via `client`, HTTP/1.1).
+
+    Een firewall of rate-limiter houdt de scanner soms tegen door het tempo van de
+    inventaris. Eerst BLOCKED_RETRY_WAIT_SECONDS wachten, dan één pagina tegelijk met
+    BLOCKED_RETRY_PAUSE_SECONDS ertussen. Een record wordt alleen vervangen als de nieuwe
+    poging een HTTP-antwoord gaf dat niet meer tegengehouden is (een time-out vervangt
+    een 403 dus niet). Stopt na BLOCKED_RETRY_MAX_STREAK mislukte pogingen achter elkaar
+    of na BLOCKED_RETRY_MAX_SECONDS.
+    """
+    blocked = [i for i, r in enumerate(records) if is_blocked_for_retry(r)]
+    if not blocked:
+        return
+    if on_blocked_retry is not None:
+        on_blocked_retry(len(blocked))
+    await asyncio.sleep(BLOCKED_RETRY_WAIT_SECONDS)
+    deadline = time.monotonic() + BLOCKED_RETRY_MAX_SECONDS
+    streak = 0
+    for position, index in enumerate(blocked):
+        if streak >= BLOCKED_RETRY_MAX_STREAK or time.monotonic() >= deadline:
+            break
+        if position:
+            await asyncio.sleep(BLOCKED_RETRY_PAUSE_SECONDS)
+        old = records[index]
+        fresh = await fetch_page(
+            client, old.url, in_sitemap=old.in_sitemap, root_domain=root_domain, page_hook=page_hook,
+        )
+        if fresh.final_status is not None and not is_blocked_for_retry(fresh):
+            records[index] = fresh
+            streak = 0
+        else:
+            streak += 1
+        if on_progress is not None:
+            on_progress()
 
 
 def _is_broken(status: int | None) -> bool:

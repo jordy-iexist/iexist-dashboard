@@ -11,25 +11,25 @@ status, message, evidence, details). Handmatige punten krijgen niets.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Iterable
 from urllib.parse import urlparse
 
-from app.features.launch_checklist.services.discovery import DiscoveryResult, parse_robots_sitemaps
+from app.features.launch_checklist.services.discovery import USER_AGENT, DiscoveryResult, parse_robots_sitemaps
 from app.features.launch_checklist.services.golive_checklist import ITEMS
 from app.features.launch_checklist.services.golive_extract import GoLiveSite, classify_host
 from app.features.launch_checklist.services.golive_probes import BLOCKED_STATUSES, origin_of
-from app.features.launch_checklist.services.inventory import PageRecord
+# `is_refused` en REFUSED_ERROR_PREFIX staan in inventory (de ronde voor tegengehouden pagina's
+# gebruikt ze ook); hier geïmporteerd zodat bestaande imports uit deze module blijven werken.
+from app.features.launch_checklist.services.inventory import REFUSED_ERROR_PREFIX, PageRecord, is_refused
 from app.features.launch_checklist.services.robots_rules import parse_robots
 
 MAX_LIST = 25
 MAX_EVIDENCE = 10
 GOOGLEBOT = "Googlebot"
 _RANK = {"ok": 0, "nvt": 0, "info": 0, "unknown": 1, "warning": 2, "error": 3}
-# Begin van de fout bij een verbroken of geweigerde verbinding zonder HTTP-antwoord, zoals
-# `inventory.fetch_page` (inventory.py:213) en `golive_probes._connect_error` hem zetten.
-REFUSED_ERROR_PREFIX = "Verbindingsfout"
 _TRACKING_NOTE = (
     "Tags die server-side of via een tagmanager worden geladen, zijn voor deze scan onzichtbaar."
 )
@@ -601,11 +601,6 @@ CONTENT_ITEMS = (
 PROBE_ITEMS = ("gl_https", "gl_http_redirect", "gl_host_variants", "gl_404", "gl_favicon", "gl_sitemap")
 
 
-def is_refused(rec: PageRecord) -> bool:
-    """Geen HTTP-antwoord: de site verbrak of weigerde de verbinding. Een time-out telt niet."""
-    return rec.final_status is None and (rec.error or "").startswith(REFUSED_ERROR_PREFIX)
-
-
 def refused_count(records: list[PageRecord]) -> int:
     return len([r for r in records if is_refused(r)])
 
@@ -618,6 +613,43 @@ def blocked_ratio(records: list[PageRecord]) -> tuple[int, int]:
 
 def refused_majority(records: list[PageRecord]) -> bool:
     return bool(records) and refused_count(records) * 2 > len(records)
+
+
+def scanner_name(user_agent: str = USER_AGENT) -> str:
+    """Productnaam uit de User-Agent: "... (compatible; iExistLaunchScan/1.0; ...)" en ook de
+    tweede naam "iExistLaunchScan/1.0 (...)" → iExistLaunchScan."""
+    match = re.search(r"compatible;\s*([A-Za-z][\w.-]*)/", user_agent) or re.match(
+        r"(?!Mozilla/)([A-Za-z][\w.-]*)/", user_agent
+    )
+    return match.group(1) if match else user_agent
+
+
+def refused_warning(refused: int, total: int) -> str:
+    """Melding voor de scans als de website de verbinding met de meeste pagina's verbrak."""
+    return (
+        f"De website verbreekt de verbinding met de scanner ({refused} van de {total} pagina's); de punten "
+        "hieronder zijn daardoor niet te beoordelen. Opent de site wel in je browser, dan houdt een firewall bij "
+        "de hoster de scanner tegen. Vraag de hoster om de scanner toe te laten: hij meldt zich als "
+        f"\"{scanner_name()}\" (User-Agent) en komt van het IP-adres van de dashboard-server. "
+        "Start daarna de scan opnieuw."
+    )
+
+
+def blocked_warning(records: list[PageRecord]) -> str | None:
+    """Melding als meer dan de helft van de pagina's is tegengehouden (statusblokkade of
+    verbroken verbinding, zie `blocked_ratio`); None als dat niet zo is."""
+    blocked, total = blocked_ratio(records)
+    refused = refused_count(records)
+    if refused_majority(records):
+        return refused_warning(refused, total)
+    if total and blocked * 2 > total:
+        # `blocked` telt geweigerde verbindingen mee; noem alleen de statuscodes als statuscodes.
+        refused_text = f" en bij {refused} verbrak de website de verbinding" if refused else ""
+        return (
+            f"{blocked - refused} van de {total} pagina's gaven 401/403/429/503{refused_text}: de scanner "
+            "wordt waarschijnlijk geblokkeerd door een firewall of bot-protectie."
+        )
+    return None
 
 
 def _probe_refused(variant: dict[str, Any] | None) -> bool:

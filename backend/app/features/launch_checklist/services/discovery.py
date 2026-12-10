@@ -20,6 +20,10 @@ from app.core.url_guard import is_safe_external_url
 from app.features.seo_tracker.services import extract_hostname, to_root_domain
 
 USER_AGENT = "Mozilla/5.0 (compatible; iExistLaunchScan/1.0; +https://iexist.nl)"
+# Tweede naam, als de site de verbinding verbreekt bij USER_AGENT. Sommige hosters (o.a.
+# SiteGround) weigeren elke "Mozilla/5.0" die geen echte browser is. Eigen naam in plaats
+# van "python-httpx": staat minder vaak op blokkadelijsten en de hoster herkent de scanner.
+FALLBACK_USER_AGENT = "iExistLaunchScan/1.0 (+https://iexist.nl)"
 DEFAULT_SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml")
 # Meldingen voor de scans (fase 1, 4 en 5) over waar de pagina's vandaan komen.
 FALLBACK_SITEMAP_WARNING = (
@@ -98,6 +102,131 @@ def is_internal(url: str, root_domain: str) -> bool:
     return root_domain_of(url) == root_domain
 
 
+# --- terugval op FALLBACK_USER_AGENT ----------------------------------------------
+
+# Hosts waarvoor de terugval in dit proces al nodig bleek: die krijgen direct de tweede
+# naam, zodat er per host één geweigerde poging is en niet één per client of scan.
+_FALLBACK_HOSTS: set[str] = set()
+# De server verbrak de verbinding zonder antwoord (HTTP/1.1: "Server disconnected without
+# sending a response"; HTTP/2: stream-reset). Een time-out of een geweigerde verbinding
+# (ConnectError) valt erbuiten: daar verandert een andere naam niets aan.
+_FALLBACK_ERRORS = (httpx.RemoteProtocolError, httpx.ReadError)
+
+
+def _host_of(url: Any) -> str:
+    try:
+        return (httpx.URL(str(url)).host or "").lower()
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return ""
+
+
+def uses_fallback(url: str) -> bool:
+    """De scanner gebruikt voor deze host FALLBACK_USER_AGENT (de site verbrak de verbinding bij USER_AGENT)."""
+    host = _host_of(url)
+    return bool(host) and host in _FALLBACK_HOSTS
+
+
+def _send_with_fallback(
+    url: Any, send: Callable[[str | None], httpx.Response], *, retryable: bool = True
+) -> httpx.Response:
+    """`send(user_agent)` met de terugval; `user_agent` None = de gewone naam laten staan.
+
+    Staat de host al in `_FALLBACK_HOSTS`, dan meteen de tweede naam. Anders bij een
+    verbroken verbinding één nieuwe poging met de tweede naam; komt daar een HTTP-antwoord
+    op, dan wordt de host onthouden.
+    """
+    if uses_fallback(url):
+        return send(FALLBACK_USER_AGENT)
+    try:
+        return send(None)
+    except _FALLBACK_ERRORS:
+        if not retryable:
+            raise
+    response = send(FALLBACK_USER_AGENT)
+    _FALLBACK_HOSTS.add(_host_of(url))
+    return response
+
+
+def _can_resend(request: httpx.Request) -> bool:
+    """Alleen GET/HEAD zonder body: die gaan opnieuw weg zonder een al gelezen body."""
+    return (
+        request.method in {"GET", "HEAD"}
+        and "transfer-encoding" not in request.headers
+        and request.headers.get("content-length") in (None, "0")
+    )
+
+
+def _with_user_agent(request: httpx.Request, user_agent: str | None) -> httpx.Request:
+    if user_agent:
+        request.headers["User-Agent"] = user_agent  # vervangt de bestaande header
+    return request
+
+
+class FallbackTransport(httpx.BaseTransport):
+    """Transport-wrapper (sync) met de terugval op FALLBACK_USER_AGENT, zie `_send_with_fallback`."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        return _send_with_fallback(
+            request.url,
+            lambda ua: self._inner.handle_request(_with_user_agent(request, ua)),
+            retryable=_can_resend(request),
+        )
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class AsyncFallbackTransport(httpx.AsyncBaseTransport):
+    """Transport-wrapper (async) met hetzelfde gedrag als FallbackTransport."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if uses_fallback(request.url):
+            return await self._inner.handle_async_request(_with_user_agent(request, FALLBACK_USER_AGENT))
+        try:
+            return await self._inner.handle_async_request(request)
+        except _FALLBACK_ERRORS:
+            if not _can_resend(request):
+                raise
+        response = await self._inner.handle_async_request(_with_user_agent(request, FALLBACK_USER_AGENT))
+        _FALLBACK_HOSTS.add(_host_of(request.url))
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def new_sync_client(
+    timeout: float,
+    follow_redirects: bool,
+    headers: dict[str, str] | None = None,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
+    """httpx.Client met USER_AGENT en de terugval. `transport`: het binnenste transport (tests)."""
+    return httpx.Client(
+        follow_redirects=follow_redirects,
+        timeout=timeout,
+        headers={"User-Agent": USER_AGENT, **(headers or {})},
+        transport=FallbackTransport(transport or httpx.HTTPTransport()),
+    )
+
+
+def get_with_fallback(get: Callable[..., httpx.Response], url: str, **kwargs: Any) -> httpx.Response:
+    """`get(url, **kwargs)` (zoals `httpx.get` of `client.get`) met de terugval op FALLBACK_USER_AGENT."""
+    headers = dict(kwargs.pop("headers", None) or {})
+
+    def send(user_agent: str | None) -> httpx.Response:
+        return get(url, headers={**headers, "User-Agent": user_agent} if user_agent else headers, **kwargs)
+
+    return _send_with_fallback(url, send)
+
+
 _SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 
 
@@ -123,10 +252,10 @@ def _fetch(client: httpx.Client, url: str) -> httpx.Response | None:
     if not is_safe_external_url(url):
         return None
     try:
-        response = client.get(url)
+        response = get_with_fallback(client.get, url)
         if response.status_code == 429:
             time.sleep(5)
-            response = client.get(url)
+            response = get_with_fallback(client.get, url)
         return response
     except SoftTimeLimitExceeded:  # time-out van de taak: niet als 'niet bereikbaar' behandelen
         raise
@@ -174,6 +303,7 @@ def discover_from_sitemaps(
     root_domain = root_domain_of(base_url)
     result = DiscoveryResult(urls=[])
 
+    # Gewone client; de terugval op FALLBACK_USER_AGENT zit per verzoek in `_fetch`.
     with httpx.Client(
         follow_redirects=True,
         timeout=timeout_seconds,

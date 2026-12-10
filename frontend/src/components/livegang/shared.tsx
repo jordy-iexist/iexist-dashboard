@@ -1,5 +1,6 @@
 import { Loader2, WifiOff } from "lucide-react"
 
+import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import {
   ACTIVE_STATUSES,
   AUTO_STATUS_LABELS,
@@ -203,6 +204,17 @@ export function ScanProgress({
           </li>
         ))}
       </ol>
+      {/* Meldingen van de lopende scan (bijv. een andere naam voor de scanner, of pagina's die opnieuw worden
+          opgehaald); de scan wordt tijdens het lopen opnieuw opgehaald, dus ze verschijnen vanzelf. */}
+      {scan.warnings && scan.warnings.length > 0 && (
+        <Notice tone="amber">
+          <ul className="space-y-1">
+            {scan.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </Notice>
+      )}
     </div>
   )
 }

@@ -8,7 +8,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 
 from app.core.url_guard import is_safe_external_url
-from app.features.launch_checklist.services.discovery import USER_AGENT, url_key
+from app.features.launch_checklist.services.discovery import USER_AGENT, get_with_fallback, url_key
 from app.features.launch_checklist.services.inventory import PageRecord
 from app.features.launch_checklist.services.robots_rules import parse_robots
 
@@ -45,7 +45,9 @@ def _fetch_text(url: str) -> tuple[int | None, str, str]:
     if not is_safe_external_url(url):
         return None, "", ""
     try:
-        resp = httpx.get(url, follow_redirects=True, timeout=15.0, headers={"User-Agent": USER_AGENT})
+        resp = get_with_fallback(
+            httpx.get, url, follow_redirects=True, timeout=15.0, headers={"User-Agent": USER_AGENT}
+        )
     except httpx.HTTPError:
         return None, "", ""
     return resp.status_code, resp.headers.get("content-type", ""), resp.text[:100_000]
