@@ -942,6 +942,16 @@ class LaunchScan(Base):
     proranktracker: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Fase 4: de ronde (kwartaal) waar de scan bij hoort, bijv. "2026-Q4".
     period: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Fase 1 en 4: robots.txt tijdens de scan (afgekapt; "" = er was geen robots.txt) en het
+    # aantal URL's uit de sitemaps. NULL = onbekend (scan van vóór deze kolommen of niet op te halen).
+    robots_txt: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    sitemap_url_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Fase 1: browsercontrole na de nulmeting (worker/browser_check.py): {status, done, total,
+    # failed_pages, started_at, finished_at, error}. NULL voor scans van vóór deze kolom.
+    browser_check: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Fase 1: AI-beoordeling van handmatig gekozen pagina's (worker/ai_review.py): {status, done,
+    # total, failed_pages, started_at, finished_at, error} plus interne sleutels. NULL = nooit gestart.
+    ai_review: Mapped[Any] = mapped_column(JSON, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -1017,6 +1027,10 @@ class LaunchScanPage(Base):
     org_traffic: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     refdomains: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     ahrefs: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Extra gegevens per pagina uit fase 1 (dict): "heading_levels" (koppen in paginavolgorde),
+    # "placeholder_text" (fragment rond "lorem ipsum" of None) en "large_images"
+    # ([{url, bytes}], None = niet gecontroleerd). NULL voor scans van vóór deze kolom.
+    facts: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Gegenereerde JSON-LD ("Maak schema"): {jsonld, types, placeholders, notes, problems}.
     # Gaat niet mee naar een rescan.
     schema_suggestion: Mapped[Any] = mapped_column(JSON, nullable=True)

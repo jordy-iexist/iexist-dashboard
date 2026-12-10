@@ -189,10 +189,11 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
         title="Fase 2 · GEO/SEO-checklist"
         description={
           <>
-            Bouwt voort op de laatste nulmeting: controleert schema.org per paginatype, entiteit- en
-            vertrouwenssignalen (NAP, sameAs, KvK/BTW), crawlbaarheid (canonicals, klikdiepte, verweesde
-            pagina&apos;s) en AI-toegang (robots.txt, CDN/Cloudflare, llms.txt). Handmatige punten vink je hier
-            af; die status blijft per klant bewaard.
+            Bouwt voort op de laatste nulmeting: controleert de sitemaps (formaat, grootte, URL&apos;s buiten de
+            site), schema.org per paginatype, entiteit- en vertrouwenssignalen (sameAs, KvK/BTW, voorwaarden en
+            privacy), crawlbaarheid (canonicals, klikdiepte, verweesde pagina&apos;s, nofollow en niet-crawlbare
+            links) en AI-toegang (robots.txt, CDN/Cloudflare, llms.txt). Lokale vermeldingen (NAP, Bedrijfsprofiel)
+            en handmatige punten vink je hier af; die status blijft per klant bewaard.
           </>
         }
         aside={

@@ -46,6 +46,7 @@ from app.features.launch_checklist.services.inventory import (
     MAX_BODY_BYTES,
     PageRecord,
     _new_client,
+    images_unchecked_warning,
     run_inventory,
 )
 from app.features.launch_checklist.services.issue_state import (
@@ -81,6 +82,7 @@ from app.features.launch_checklist.services.quarterly_compare import (
     scan_ruleset,
 )
 from app.features.launch_checklist.services.quarterly_checklist import period_label
+from app.features.launch_checklist.services.scan_changes import changes_overview, discovery_fields
 from app.features.launch_checklist.services.scan_recovery import heartbeat
 from app.features.launch_checklist.services.schema_validate import validate_html
 from app.features.launch_checklist.services.stats import build_summary_stats
@@ -88,6 +90,7 @@ from app.features.launch_checklist.worker.launch_scan import (
     _enrich_with_ahrefs,
     _proranktracker_step,
     _record_to_row,
+    _serp_title_step,
 )
 from app.services.bing_webmaster.connection import BingSession
 from app.services.search_console import client as gsc_client
@@ -304,6 +307,7 @@ def _comparison_payload(
     rankings: dict[str, Any] | None,
     search_console: dict[str, Any] | None,
     bing_webmaster: dict[str, Any] | None,
+    page_changes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "base": base_info(base) if base is not None else None,
@@ -328,6 +332,9 @@ def _comparison_payload(
         "bing_webmaster": compare_bing_webmaster(
             bing_webmaster, base.bing_webmaster if base is not None else None
         ),
+        # Wijzigingen per veld sinds de basis (Q1.1), zoals het overzicht "Wijzigingen" van de
+        # nulmeting: `{summary, site}` uit `scan_changes.changes_overview`; None zonder basis.
+        "page_changes": page_changes,
     }
 
 
@@ -382,6 +389,8 @@ def run_quarterly_scan_task(self, scan_id: str) -> None:
             discovery_source=source,
             total_urls=len(seeds) if not follow else 0,
             warnings=warnings,
+            # Voor het overzicht "Wijzigingen" (robots.txt en aantal sitemap-URL's).
+            **discovery_fields(discovery),
         )
         if _is_stopped(scan_id):
             return
@@ -404,6 +413,11 @@ def run_quarterly_scan_task(self, scan_id: str) -> None:
                 concurrency=settings.launch_scan_http_concurrency,
                 on_batch=on_inventory,
                 on_progress=heartbeat(lambda: _update(scan_id)),
+                check_images=True,
+                on_images_unchecked=lambda count, reason: warnings.append(
+                    images_unchecked_warning(count, reason)
+                ),
+                lastmods=discovery.lastmod,
             )
         )
         if _is_stopped(scan_id):
@@ -432,6 +446,9 @@ def run_quarterly_scan_task(self, scan_id: str) -> None:
             warnings.append(f"Ahrefs-data niet opgehaald: {exc}")
         if _is_stopped(scan_id):
             return
+
+        # Titel in de zoekresultaten per pagina (opgeslagen SERP's, geen API-aanroep)
+        _serp_title_step(scan_id, customer_id, base_url, records)
 
         with SessionLocal() as db:
             db.add_all([_record_to_row(scan_id, r) for r in records])
@@ -539,6 +556,7 @@ def run_quarterly_scan_task(self, scan_id: str) -> None:
                 rankings=rankings,
                 search_console=gsc_snapshot,
                 bing_webmaster=bing_snapshot,
+                page_changes=changes_overview(base, scan, base_pages, pages) if base is not None else None,
             )
             items = {
                 "c4_ai_scan": evaluate_ai_scan(comparison["ai"], base_label),

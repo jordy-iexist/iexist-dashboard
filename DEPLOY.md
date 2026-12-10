@@ -88,7 +88,7 @@ Pas daarin minimaal aan:
 | `JWT_SECRET_KEY` | `openssl rand -hex 32` — verplicht, app start niet met placeholder |
 | `STORAGE_SIGNING_SECRET` | `openssl rand -hex 32` — verplicht |
 | `WORDPRESS_CREDENTIALS_KEY` | Fernet-key: `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `CELERY_QUEUES` | `default,blog_generation,image_generation,audit` — **let op:** het voorbeeld mist `audit`; zonder die queue draaien website-audits nooit |
+| `CELERY_QUEUES` | `default,blog_generation,image_generation,audit,browser` — **let op:** zonder `audit` draaien website-audits nooit; zonder `browser` blijft de browsercontrole na de nulmeting op "wacht" staan |
 | `SERPAPI_API_KEY` | optioneel (SEO-tracker) |
 | `GSC_CLIENT_ID`, `GSC_CLIENT_SECRET`, `GSC_REFRESH_TOKEN` | optioneel (Search Console in livegang fase 4). Neem de drie waarden over uit de lokale `backend/.env`; het refresh token is niet aan een machine gebonden. Een nieuw token maak je met `docker compose -f docker-compose.prod.yml run --rm api python scripts/gsc_authorize.py` |
 | `BING_CLIENT_ID`, `BING_CLIENT_SECRET`, `BING_WEBMASTER_REDIRECT_URI` | optioneel (Bing Webmaster in livegang fase 4). Client-ID en -secret van de OAuth-client bij Bing Webmaster → Settings → API Access. De redirect-URI is `https://app.iexist.nl/api/bing-webmaster/callback` en moet exact gelijk zijn aan die bij Bing. Daarna koppel je één keer met de knop **Koppel Bing Webmaster** bij fase 4 van een klant; het token staat versleuteld in de database (`oauth_connections`), dus elke omgeving koppelt zelf. Zet `BING_WEBMASTER_API_KEY` **niet** in productie: die is voor lokaal testen en heeft schrijfrechten |

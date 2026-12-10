@@ -33,16 +33,57 @@ type IssuesResponse = { issues: LaunchScanIssue[]; total: number; groups: IssueG
 type IssueBucket = {
   issueType: string
   label: string
+  /** Code van de controle in de scanlijst ("O3.2"); null voor "Overig". */
+  code: string | null
+  /** Hoofdregel in de scanlijst ("O3") en het label daarvan ("H1"). */
+  rule: string
+  ruleLabel: string
+  /** Plaats in de scanlijst, om op te sorteren. */
+  rank: number
   category: string
   severity: IssueSeverity
   issues: LaunchScanIssue[]
 }
+
+/** Hoofdregel in de hoofdlijst: kopregel met daaronder de soorten. */
+type RuleBlock = { rule: string; label: string; buckets: IssueBucket[]; count: number }
+
+/** Hoofdregel in de zijbalk, met de soorten van de hele scan eronder. */
+type SidebarRule = { rule: string; label: string; severity: IssueSeverity; open: number; count: number; types: IssueGroup[] }
+
+/** Blok uit de scanlijst (Techniek, On-page, …) in de zijbalk. */
+type SidebarSection = { section: string; label: string; rules: SidebarRule[] }
 
 /** Vinkje in schermvolgorde: een losse rij of een hele groep. */
 type SelectUnit = { key: string; ids: string[] }
 
 const STATUS_OPTIONS: IssueStatus[] = ["open", "doorgezet", "opgelost", "genegeerd"]
 const SEVERITY_RANK: Record<IssueSeverity, number> = { hoog: 0, middel: 1, laag: 2 }
+
+/** Types zonder plek in de scanlijst (zoals de backend: groep "X", helemaal onderaan). */
+const OTHER_RULE = "X"
+const OTHER_LABEL = "Overig"
+const OTHER_RANK = 1_000_000
+
+/** Code om te tonen; "X" (Overig) en een ontbrekende code tonen we niet. */
+function shownCode(code: string | null | undefined): string | null {
+  return code && code !== OTHER_RULE ? code : null
+}
+
+/** Code (indien aanwezig) vóór een label, bijv. "O3.2 Meerdere H1's". */
+function CodeLabel({ code, label }: { code: string | null | undefined; label: string }) {
+  const shown = shownCode(code)
+  return (
+    <>
+      {shown && <span className="mr-1.5 tabular-nums text-muted-foreground">{shown}</span>}
+      {label}
+    </>
+  )
+}
+
+function severityDot(severity: IssueSeverity) {
+  return severity === "hoog" ? "bg-red-500" : severity === "middel" ? "bg-amber-500" : "bg-muted-foreground/40"
+}
 
 /** Eén sitebreed punt (zonder URL) blijft een losse regel; de rest wordt een groep. */
 function isSingle(bucket: IssueBucket): boolean {
@@ -123,7 +164,9 @@ function IssueRow({
                   </span>
                 </Pill>
               )}
-              <span className={cn("text-sm font-medium", grouped && "min-w-0 break-all")}>{headline}</span>
+              <span className={cn("text-sm font-medium", grouped && "min-w-0 break-all")}>
+                {grouped ? headline : <CodeLabel code={issue.code} label={headline} />}
+              </span>
               <ChevronDown
                 className={cn("ml-auto size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
                 aria-hidden="true"
@@ -267,7 +310,9 @@ function IssueGroupRow({
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity={bucket.severity} />
               <Pill>{CATEGORY_LABELS[bucket.category] ?? bucket.category}</Pill>
-              <span className="text-sm font-medium">{bucket.label}</span>
+              <span className="text-sm font-medium">
+                <CodeLabel code={bucket.code} label={bucket.label} />
+              </span>
               <span className="text-xs text-muted-foreground">{pagesLabel(total)}</span>
             </div>
           </CollapsibleTrigger>
@@ -318,10 +363,21 @@ function IssueGroupRow({
   )
 }
 
-export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: string }) {
+export function IssuesTab({
+  scanId,
+  customerId,
+  refreshKey = 0,
+}: {
+  scanId: string
+  customerId: string
+  /** Bij een nieuwe waarde de lijst opnieuw ophalen (bijv. de browsercontrole is klaar). */
+  refreshKey?: number
+}) {
   const [data, setData] = useState<IssuesResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [issueType, setIssueType] = useState<string | null>(null)
+  // Gekozen hoofdregel uit de scanlijst ("O3"); sluit `issueType` uit.
+  const [issueGroup, setIssueGroup] = useState<string | null>(null)
   const [category, setCategory] = useState<string>("")
   const [severity, setSeverity] = useState<string>("")
   const [status, setStatus] = useState<string>("open")
@@ -338,6 +394,7 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ limit: "2000" })
     if (issueType) params.set("issue_type", issueType)
+    if (issueGroup) params.set("issue_group", issueGroup)
     if (category) params.set("category", category)
     if (severity) params.set("severity", severity)
     if (status) params.set("status", status)
@@ -351,11 +408,22 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
     } catch (err) {
       setError((err as Error).message)
     }
-  }, [scanId, issueType, category, severity, status])
+  }, [scanId, issueType, issueGroup, category, severity, status])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  // Nieuwe actiepunten van buitenaf (de browsercontrole is klaar): één keer verversen, met de filters van nu.
+  // Bij het openen van het tabblad laadt het effect hierboven al; dan niet nog eens.
+  const seenRefreshKey = useRef(refreshKey)
+  useEffect(() => {
+    if (refreshKey === seenRefreshKey.current) return
+    seenRefreshKey.current = refreshKey
+    void load()
+    // Alleen bij een nieuwe refreshKey, niet bij elke filterwijziging.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshKey])
 
   // In Monday verwijderde items: koppeling opruimen en de lijst verversen.
   useEffect(() => {
@@ -378,15 +446,45 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
   // Zijbalkgegevens per type (alle punten van de scan), o.a. voor het label en de Monday-link.
   const groupInfo = useMemo(() => new Map((data?.groups ?? []).map((g) => [g.issue_type, g])), [data])
 
-  // De gefilterde lijst per type gegroepeerd: zwaarste ernst eerst, dan het meeste aantal.
+  // Zijbalk: per blok de hoofdregels, daaronder de soorten, in de volgorde van de scanlijst.
+  const sidebarSections = useMemo(() => {
+    const sorted = [...visibleGroups].sort((a, b) => (a.rank ?? OTHER_RANK) - (b.rank ?? OTHER_RANK))
+    const sections = new Map<string, SidebarSection>()
+    for (const group of sorted) {
+      const sectionKey = group.section || "overig"
+      let section = sections.get(sectionKey)
+      if (!section) {
+        section = { section: sectionKey, label: group.section_label || OTHER_LABEL, rules: [] }
+        sections.set(sectionKey, section)
+      }
+      const ruleKey = group.group || OTHER_RULE
+      let rule = section.rules.find((r) => r.rule === ruleKey)
+      if (!rule) {
+        rule = { rule: ruleKey, label: group.group_label || OTHER_LABEL, severity: group.severity, open: 0, count: 0, types: [] }
+        section.rules.push(rule)
+      }
+      rule.types.push(group)
+      rule.open += group.open
+      rule.count += group.count
+      if (SEVERITY_RANK[group.severity] < SEVERITY_RANK[rule.severity]) rule.severity = group.severity
+    }
+    return [...sections.values()]
+  }, [visibleGroups])
+
+  // De gefilterde lijst per type: volgorde van de scanlijst, daarbinnen zwaarste ernst en het meeste aantal.
   const buckets = useMemo(() => {
     const map = new Map<string, IssueBucket>()
     for (const issue of data?.issues ?? []) {
       let bucket = map.get(issue.issue_type)
       if (!bucket) {
+        const info = groupInfo.get(issue.issue_type)
         bucket = {
           issueType: issue.issue_type,
-          label: issue.issue_label ?? groupInfo.get(issue.issue_type)?.label ?? issue.issue_type,
+          label: issue.issue_label ?? info?.label ?? issue.issue_type,
+          code: issue.code ?? info?.code ?? null,
+          rule: issue.issue_group || info?.group || OTHER_RULE,
+          ruleLabel: issue.issue_group_label || info?.group_label || OTHER_LABEL,
+          rank: info?.rank ?? OTHER_RANK,
           category: issue.category,
           severity: issue.severity,
           issues: [],
@@ -397,14 +495,32 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
       if (SEVERITY_RANK[issue.severity] < SEVERITY_RANK[bucket.severity]) bucket.severity = issue.severity
     }
     return [...map.values()].sort(
-      (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || b.issues.length - a.issues.length
+      (a, b) =>
+        a.rank - b.rank ||
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+        b.issues.length - a.issues.length
     )
   }, [data, groupInfo])
 
-  // Alle vinkjes in schermvolgorde; rijen van een dichte groep zijn niet zichtbaar.
+  // Hoofdlijst per hoofdregel; de volgorde van `buckets` blijft behouden.
+  const ruleBlocks = useMemo(() => {
+    const blocks = new Map<string, RuleBlock>()
+    for (const bucket of buckets) {
+      let block = blocks.get(bucket.rule)
+      if (!block) {
+        block = { rule: bucket.rule, label: bucket.ruleLabel, buckets: [], count: 0 }
+        blocks.set(bucket.rule, block)
+      }
+      block.buckets.push(bucket)
+      block.count += bucket.issues.length
+    }
+    return [...blocks.values()]
+  }, [buckets])
+
+  // Alle vinkjes in schermvolgorde (zoals de hoofdlijst); rijen van een dichte groep zijn niet zichtbaar.
   const units = useMemo(() => {
     const list: SelectUnit[] = []
-    for (const bucket of buckets) {
+    for (const bucket of ruleBlocks.flatMap((block) => block.buckets)) {
       if (isSingle(bucket)) {
         list.push({ key: bucket.issues[0].id, ids: [bucket.issues[0].id] })
         continue
@@ -415,7 +531,7 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
       }
     }
     return list
-  }, [buckets, openGroups])
+  }, [ruleBlocks, openGroups])
 
   async function updateStatus(ids: string[], next: IssueStatus) {
     if (!ids.length) return
@@ -517,8 +633,17 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
   // In "Alle types" staan groepen dicht; kies je één type, dan staat die groep open.
   function selectIssueType(next: string | null) {
     setIssueType(next)
+    setIssueGroup(null)
     setAnchor(null)
     setOpenGroups(next === null ? new Set() : new Set([next]))
+  }
+
+  // Kies je een hoofdregel, dan staan de soorten daaronder open.
+  function selectRule(rule: SidebarRule) {
+    setIssueGroup(rule.rule)
+    setIssueType(null)
+    setAnchor(null)
+    setOpenGroups(new Set(rule.types.map((t) => t.issue_type)))
   }
 
   function renderRow(issue: LaunchScanIssue, grouped: boolean) {
@@ -545,39 +670,61 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
       <aside className="space-y-0.5 self-start rounded-xl border bg-card p-2">
         <button
           type="button"
-          aria-pressed={issueType === null}
+          aria-pressed={issueType === null && issueGroup === null}
           onClick={() => selectIssueType(null)}
           className={cn(
             "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] transition-colors",
-            issueType === null ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+            issueType === null && issueGroup === null
+              ? "bg-muted font-medium text-foreground"
+              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
           )}
         >
           Alle types
           <span className="text-xs text-muted-foreground tabular-nums">{data?.groups.reduce((n, g) => n + g.open, 0) ?? 0} open</span>
         </button>
-        {visibleGroups.map((group) => (
-          <button
-            key={group.issue_type}
-            type="button"
-            aria-pressed={issueType === group.issue_type}
-            onClick={() => selectIssueType(group.issue_type)}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] transition-colors",
-              issueType === group.issue_type
-                ? "bg-muted font-medium text-foreground"
-                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "size-2 shrink-0 rounded-full",
-                group.severity === "hoog" ? "bg-red-500" : group.severity === "middel" ? "bg-amber-500" : "bg-muted-foreground/40"
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate">{group.label}</span>
-            <span className="text-xs text-muted-foreground tabular-nums">{group.open}/{group.count}</span>
-          </button>
+        {sidebarSections.map((section) => (
+          <div key={section.section} className="space-y-0.5 pt-2">
+            <p className="px-3 pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{section.label}</p>
+            {section.rules.map((rule) => (
+              <div key={rule.rule} className="space-y-0.5">
+                <button
+                  type="button"
+                  aria-pressed={issueGroup === rule.rule}
+                  onClick={() => selectRule(rule)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-colors",
+                    issueGroup === rule.rule ? "bg-muted text-foreground" : "text-foreground/80 hover:bg-muted/60 hover:text-foreground"
+                  )}
+                >
+                  <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", severityDot(rule.severity))} />
+                  <span className="min-w-0 flex-1 truncate">
+                    <CodeLabel code={rule.rule} label={rule.label} />
+                  </span>
+                  <span className="text-xs font-normal text-muted-foreground tabular-nums">{rule.open}/{rule.count}</span>
+                </button>
+                {rule.types.map((group) => (
+                  <button
+                    key={group.issue_type}
+                    type="button"
+                    aria-pressed={issueType === group.issue_type}
+                    onClick={() => selectIssueType(group.issue_type)}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-lg py-1.5 pl-7 pr-3 text-left text-[13px] transition-colors",
+                      issueType === group.issue_type
+                        ? "bg-muted font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    )}
+                  >
+                    <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", severityDot(group.severity))} />
+                    <span className="min-w-0 flex-1 truncate">
+                      <CodeLabel code={group.code} label={group.label} />
+                    </span>
+                    <span className="text-xs text-muted-foreground tabular-nums">{group.open}/{group.count}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
         ))}
       </aside>
 
@@ -682,26 +829,37 @@ export function IssuesTab({ scanId, customerId }: { scanId: string; customerId: 
         {!data && !error && <p className="text-[13px] text-muted-foreground">Laden…</p>}
 
         <ul className="divide-y overflow-hidden rounded-xl border bg-card">
-          {buckets.map((bucket) => {
-            if (isSingle(bucket)) return renderRow(bucket.issues[0], false)
-            const ids = bucket.issues.map((i) => i.id)
-            return (
-              <IssueGroupRow
-                key={bucket.issueType}
-                bucket={bucket}
-                mondayUrl={groupInfo.get(bucket.issueType)?.monday_url ?? null}
-                open={openGroups.has(bucket.issueType)}
-                onOpenChange={(open) => setGroupOpen(bucket.issueType, open)}
-                selectedCount={ids.filter((id) => selected.has(id)).length}
-                busy={busy}
-                onToggleSelected={(shift) => handleSelect(`group:${bucket.issueType}`, shift)}
-                onPush={(pushIds) => void pushIssues(pushIds, bucket.label)}
-                onStatus={(next) => void updateStatus(ids, next)}
-              >
-                {bucket.issues.map((issue) => renderRow(issue, true))}
-              </IssueGroupRow>
-            )
-          })}
+          {ruleBlocks.flatMap((block) => [
+            // Kopregel van de hoofdregel: alleen ter oriëntatie, geen vinkje en niet inklapbaar.
+            <li key={`rule:${block.rule}`} className="flex items-baseline gap-2 bg-muted/40 px-6 py-2 text-[13px]">
+              <span className="font-medium">
+                <CodeLabel code={block.rule} label={block.label} />
+              </span>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {block.count === 1 ? "1 actiepunt" : `${block.count} actiepunten`}
+              </span>
+            </li>,
+            ...block.buckets.map((bucket) => {
+              if (isSingle(bucket)) return renderRow(bucket.issues[0], false)
+              const ids = bucket.issues.map((i) => i.id)
+              return (
+                <IssueGroupRow
+                  key={bucket.issueType}
+                  bucket={bucket}
+                  mondayUrl={groupInfo.get(bucket.issueType)?.monday_url ?? null}
+                  open={openGroups.has(bucket.issueType)}
+                  onOpenChange={(open) => setGroupOpen(bucket.issueType, open)}
+                  selectedCount={ids.filter((id) => selected.has(id)).length}
+                  busy={busy}
+                  onToggleSelected={(shift) => handleSelect(`group:${bucket.issueType}`, shift)}
+                  onPush={(pushIds) => void pushIssues(pushIds, bucket.label)}
+                  onStatus={(next) => void updateStatus(ids, next)}
+                >
+                  {bucket.issues.map((issue) => renderRow(issue, true))}
+                </IssueGroupRow>
+              )
+            }),
+          ])}
           {data && issues.length === 0 && (
             <li className="px-6 py-8 text-center text-[13px] text-muted-foreground">Geen actiepunten voor deze filters.</li>
           )}

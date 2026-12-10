@@ -28,21 +28,26 @@ class ChecklistItem:
     f1_issue_types: tuple[str, ...] = ()
 
 
+# Volgorde en namen volgen de blokken van fase 2 in het document Scanlijst (scan_catalog).
+# Sectiesleutels worden niet opgeslagen (handmatige status en scanresultaten hangen aan de
+# puntsleutel), dus een andere sleutel of indeling vraagt geen migratie.
 SECTIONS: list[tuple[str, str]] = [
-    ("algemeen", "Algemeen"),
+    ("sitemaps", "Sitemaps"),
     ("schema", "Schema.org / gestructureerde data"),
     ("entiteit", "Entiteit & merkvertrouwen"),
     ("crawl", "Crawlbaarheid & indexatie"),
     ("ai", "AI-bots & crawlers"),
+    ("lokaal", "Lokaal & extern"),
 ]
 SECTION_LABELS = dict(SECTIONS)
 # Issue-categorie per sectie (sluit aan op de bestaande categorieën in de UI).
 SECTION_ISSUE_CATEGORY = {
-    "algemeen": "techniek",
+    "sitemaps": "techniek",
     "schema": "schema",
     "entiteit": "entiteit",
     "crawl": "techniek",
     "ai": "ai",
+    "lokaal": "entiteit",
 }
 
 PROFILE_PLATFORMS: list[tuple[str, str]] = [
@@ -56,9 +61,19 @@ PROFILE_PLATFORMS: list[tuple[str, str]] = [
 ]
 
 _ITEMS: list[ChecklistItem] = [
-    # --- Algemeen ---------------------------------------------------------
-    ChecklistItem("sitemap_xml", "algemeen", "XML-sitemap (sitemap_index.xml) aanwezig en bereikbaar"),
-    ChecklistItem("sitemap_html", "algemeen", "HTML-sitemap aanwezig en bereikbaar"),
+    # --- Sitemaps -----------------------------------------------------------
+    ChecklistItem("sitemap_xml", "sitemaps", "XML-sitemap (sitemap_index.xml) aanwezig en bereikbaar"),
+    ChecklistItem("sitemap_syntax", "sitemaps", "Sitemap zonder syntaxfout en in het juiste formaat (XML met urlset of sitemapindex)",
+                  description="Een sitemap die niet als XML te lezen is, wordt door zoekmachines genegeerd."),
+    ChecklistItem("sitemap_html", "sitemaps", "HTML-sitemap aanwezig en bereikbaar"),
+    ChecklistItem("sitemap_size", "sitemaps", "Elke sitemap kleiner dan 50 MB en met hoogstens 50.000 URL's",
+                  description="Splits een te grote sitemap op en verwijs ernaar vanuit een sitemapindex."),
+    ChecklistItem("sitemap_scope", "sitemaps", "Sitemap bevat alleen URL's van de site zelf (zelfde domein, subdomein en protocol)",
+                  description="Zet alleen URL's op het eigen adres (protocol en host) van de site in de sitemap; andere worden genegeerd."),
+    ChecklistItem("sitemap_duplicates", "sitemaps", "Elke pagina staat in maar één sitemap",
+                  description="Laat elke URL in precies één sitemap staan, zodat het overzicht per sitemap klopt."),
+    ChecklistItem("sitemap_missing_pages", "sitemaps", "Indexeerbare pagina's staan in de sitemap",
+                  description="Zet indexeerbare pagina's die verkeer moeten krijgen in de sitemap (of maak ze noindex als ze er niet in horen)."),
     # --- Schema -----------------------------------------------------------
     ChecklistItem("schema_organization", "schema", "Organization / LocalBusiness (websitebreed)", priority="hoog"),
     ChecklistItem("schema_org_nap", "schema", "NAP in Organization-markup (naam, adres, telefoon, KvK, openingstijden)", priority="hoog"),
@@ -75,51 +90,73 @@ _ITEMS: list[ChecklistItem] = [
     ChecklistItem("schema_rating", "schema", "AggregateRating op pagina's met beoordelingen", applies_to="webshop",
                   description="'AggregateReview' bestaat niet als schema-type; Google gebruikt AggregateRating."),
     # --- Entiteit & merkvertrouwen -----------------------------------------
-    ChecklistItem("gmb_claimed", "entiteit", "Google Bedrijfsprofiel geclaimd en gecontroleerd", mode="manual", priority="hoog"),
-    ChecklistItem("bing_places_claimed", "entiteit", "Bing Places geclaimd en gecontroleerd", mode="manual"),
-    ChecklistItem("directories_consistent", "entiteit", "Bedrijvengidsen en branchevermeldingen gecontroleerd op gelijke gegevens", mode="manual"),
     *[
         ChecklistItem(f"sameas_{key}", "entiteit", f"sameAs-link in Organization-markup naar {label}")
         for key, label in PROFILE_PLATFORMS
     ],
     ChecklistItem("sameas_other", "entiteit", "sameAs-links naar overige profielen (wanneer relevant)", mode="hybrid", priority="laag"),
-    *[
-        ChecklistItem(f"nap_{key}", "entiteit", f"NAP-controle: gegevens gelijk op {label}", mode="manual")
-        for key, label in PROFILE_PLATFORMS
-    ],
     ChecklistItem("about_page", "entiteit", "Over ons-pagina aanwezig"),
     ChecklistItem("trust_kvk", "entiteit", "Vertrouwenssignaal zichtbaar: KvK-nummer"),
     ChecklistItem("trust_btw", "entiteit", "Vertrouwenssignaal zichtbaar: BTW-nummer"),
-    ChecklistItem("trust_terms", "entiteit", "Vertrouwenssignaal zichtbaar: algemene voorwaarden"),
-    ChecklistItem("trust_privacy", "entiteit", "Vertrouwenssignaal zichtbaar: privacyverklaring"),
-    ChecklistItem("trust_contact", "entiteit", "Vertrouwenssignaal zichtbaar: contactgegevens"),
+    ChecklistItem("trust_terms", "entiteit", "Vertrouwenssignaal zichtbaar: algemene voorwaarden (pagina geeft status 200)"),
+    ChecklistItem("trust_privacy", "entiteit", "Vertrouwenssignaal zichtbaar: privacyverklaring (pagina geeft status 200)"),
+    ChecklistItem("trust_contact", "entiteit", "Vertrouwenssignaal zichtbaar: contactgegevens (contactpagina bereikbaar)"),
     ChecklistItem("authors_bio", "entiteit", "Auteurs en teamleden met bio en foto op de website", mode="hybrid"),
     # --- Crawlbaarheid & indexatie ------------------------------------------
-    ChecklistItem("canonicals", "crawl", "Canonicals gecontroleerd op alle belangrijke pagina's", f1_issue_types=("canonical_mismatch",)),
-    ChecklistItem("sitemap_exclusions", "crawl", "Uitsluitingen uit de sitemap (noindex, parameter-URL's, tag-/auteursarchieven, verlopen vacatures)",
+    ChecklistItem("canonicals", "crawl", "Canonicals gecontroleerd op alle belangrijke pagina's", f1_issue_types=("canonical_mismatch", "canonical_missing", "canonical_multiple", "canonical_protocol",
+                                  "canonical_target_broken", "canonical_target_not_canonical")),
+    # K2.1–K2.3 hebben geen fase 1-actiepunt en krijgen daarom elk een eigen punt; K2.4 (noindex,
+    # redirect, fout, robots.txt) staat al per pagina in fase 1.
+    ChecklistItem("sitemap_parameter_urls", "crawl", "Geen parameter-URL's in de sitemap",
+                  description="Haal URL's met parameters (?…) uit de sitemap; zet alleen de canonieke URL erin."),
+    ChecklistItem("sitemap_archive_urls", "crawl", "Geen tag-, auteurs- of paginatie-URL's in de sitemap",
+                  description="Sluit tag- en auteursarchieven en paginatiepagina's (page/2 enz.) uit van de sitemap, bijvoorbeeld in de SEO-plugin."),
+    ChecklistItem("sitemap_expired_jobs", "crawl", "Geen verlopen vacatures in de sitemap",
+                  description="Haal vacatures waarvan validThrough verstreken is uit de sitemap (en zet ze op noindex of verwijder ze)."),
+    ChecklistItem("sitemap_exclusions", "crawl", "Geen noindex-, redirect- of foutpagina's in de sitemap",
                   f1_issue_types=("noindex_in_sitemap", "redirect_in_sitemap", "robots_blocked_in_sitemap")),
     ChecklistItem("redirects_404", "crawl", "Redirectketens en 404's opgelost", priority="hoog",
-                  f1_issue_types=("redirect_chain", "status_4xx", "status_5xx")),
-    ChecklistItem("internal_404_links", "crawl", "Interne links naar 404's gecorrigeerd", f1_issue_types=("broken_links",)),
+                  f1_issue_types=("redirect_chain", "status_4xx", "status_5xx", "redirect_to_broken", "redirect_loop")),
+    ChecklistItem("internal_404_links", "crawl", "Interne links naar 404's gecorrigeerd", f1_issue_types=("broken_links", "broken_links_5xx", "links_to_redirect")),
     ChecklistItem("core_web_vitals", "crawl", "Paginasnelheid en Core Web Vitals gecontroleerd",
-                  f1_issue_types=("cwv_lcp", "cwv_cls", "cwv_inp", "slow_response", "cwv_page_weight")),
+                  f1_issue_types=("cwv_lcp", "cwv_cls", "cwv_inp", "cwv_tbt", "slow_response", "cwv_page_weight")),
     ChecklistItem("click_depth", "crawl", "Elke dienst- of productpagina binnen drie klikken vanaf de homepage"),
-    ChecklistItem("pagination", "crawl", "Paginatie (page/2, page/3) gecontroleerd op indexatie en canonicals"),
+    ChecklistItem("pagination", "crawl", "Paginatie (page/2, page/3) gecontroleerd op links, fouten, indexatie en canonicals",
+                  description="Zorg dat elke paginatiepagina een gewone <a href>-link naar de volgende pagina heeft, dat elke pagina status 200 geeft en een canonical naar zichzelf heeft."),
     ChecklistItem("orphan_pages", "crawl", "Verweesde pagina's (zonder interne links) gevonden en gekoppeld"),
     ChecklistItem("thin_duplicate", "crawl", "Dunne en dubbele pagina's samengevoegd of verwijderd",
-                  f1_issue_types=("thin_content", "title_duplicate", "meta_duplicate", "h1_duplicate")),
+                  f1_issue_types=("thin_content", "title_duplicate", "meta_duplicate", "h1_duplicate",
+                                  "duplicate_content", "near_duplicate_content", "raw_html_few_words", "soft_404")),
+    ChecklistItem("single_inlink", "crawl", "Pagina's met maar één dofollow interne link"),
+    ChecklistItem("nofollow_inlinks", "crawl", "Pagina's met alleen nofollow interne links",
+                  description="Zet minstens één gewone (dofollow) interne link naar deze pagina's, bijvoorbeeld vanuit het menu of de lopende tekst."),
+    ChecklistItem("nonindexable_inlinks", "crawl", "Pagina's met alleen inlinks van niet-indexeerbare pagina's",
+                  description="Link naar deze pagina's vanaf indexeerbare pagina's; links vanaf noindex- of gecanonicaliseerde pagina's tellen minder mee."),
+    ChecklistItem("uncrawlable_links", "crawl", "Interne links crawlbaar (gewone <a href>, geen javascript: of onclick)",
+                  description="Maak van navigatie via JavaScript (onclick, href=\"javascript:…\", href=\"#\" of <a> zonder href) een gewone <a href=\"/pagina/\">-link."),
     # --- AI-bots & crawlers -------------------------------------------------
-    ChecklistItem("robots_txt", "ai", "robots.txt aanwezig en bereikbaar", f1_issue_types=("ai_robots_txt",)),
+    ChecklistItem("robots_txt", "ai", "robots.txt aanwezig en bereikbaar", f1_issue_types=("ai_robots_txt", "ai_robots_unreachable", "ai_robots_syntax", "ai_robots_redirects")),
     ChecklistItem("ai_access_robots", "ai", "AI-bots (GPTBot, ClaudeBot, PerplexityBot, Google-Extended) niet geblokkeerd in robots.txt",
-                  priority="hoog", f1_issue_types=("ai_ai_bots_blocked",)),
+                  priority="hoog", f1_issue_types=("ai_ai_bots_blocked", "ai_bots_inconsistent")),
     ChecklistItem("ai_access_cdn", "ai", "AI-toegang niet geblokkeerd door CDN/hosting (o.a. Cloudflare)", priority="hoog"),
-    ChecklistItem("llms_txt", "ai", "llms.txt aanwezig en bereikbaar", priority="laag",
-                  description="Lage prioriteit: het effect van llms.txt is nog niet bewezen.", f1_issue_types=("ai_llms_txt",)),
-    ChecklistItem("ssr_content", "ai", "Belangrijkste content server-side in de HTML (niet achter JavaScript of klik-om-te-openen)",
+    ChecklistItem("ssr_content", "ai", "Belangrijkste content server-side in de HTML (homepage)",
                   f1_issue_types=("ai_ssr_content",)),
-    ChecklistItem("bing_webmaster", "ai", "Bing Webmaster Tools gekoppeld en sitemap ingediend", mode="manual",
+    # B3.1: de subpagina's krijgen een eigen punt; de homepage blijft bij fase 1 (ai_ssr_content).
+    ChecklistItem("ssr_subpages", "ai", "Dienst-, product-, blog- en over-ons-pagina's met genoeg tekst in de ruwe HTML (niet achter JavaScript of klik-om-te-openen)",
+                  description="Zorg dat de tekst server-side in de HTML staat; veel AI-crawlers voeren geen JavaScript uit."),
+    ChecklistItem("llms_txt", "ai", "llms.txt aanwezig en bereikbaar", priority="laag",
+                  description="Lage prioriteit: het effect van llms.txt is nog niet bewezen.", f1_issue_types=("ai_llms_txt", "ai_llms_txt_content")),
+    # --- Lokaal & extern ----------------------------------------------------
+    *[
+        ChecklistItem(f"nap_{key}", "lokaal", f"NAP-controle: gegevens gelijk op {label}", mode="manual")
+        for key, label in PROFILE_PLATFORMS
+    ],
+    ChecklistItem("gmb_claimed", "lokaal", "Google Bedrijfsprofiel geclaimd en gecontroleerd", mode="manual", priority="hoog"),
+    ChecklistItem("bing_places_claimed", "lokaal", "Bing Places geclaimd en gecontroleerd", mode="manual"),
+    ChecklistItem("directories_consistent", "lokaal", "Bedrijvengidsen en branchevermeldingen gecontroleerd op gelijke gegevens", mode="manual"),
+    ChecklistItem("bing_webmaster", "lokaal", "Bing Webmaster Tools gekoppeld en sitemap ingediend", mode="manual",
                   description="ChatGPT Search leunt sterk op de Bing-index."),
-    ChecklistItem("indexnow", "ai", "IndexNow ingesteld", mode="hybrid"),
+    ChecklistItem("indexnow", "lokaal", "IndexNow ingesteld", mode="hybrid"),
 ]
 
 ITEMS: dict[str, ChecklistItem] = {i.key: i for i in _ITEMS}

@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+import httpx
+
 from app.db.models import LaunchScanPage
 from app.features.launch_checklist.services import schema_markup
 from app.features.launch_checklist.services.content_extract import extract_content
@@ -25,6 +27,7 @@ from app.features.launch_checklist.services.inventory import (
     PageRecord,
     _determine_indexability,
     _path_of,
+    _response_facts,
     fill_from_html,
 )
 from app.features.launch_checklist.services.issues import generate_page_issues
@@ -38,21 +41,71 @@ CHECKABLE_SUGGESTION_TOPICS = frozenset({
 
 # Actiepunten die PAGE_RULES (services/issues.py) voor één losse pagina kan opleveren.
 # Niet: slow_response (één ongecachte fetch is geen eerlijke meting), dubbele titels/meta/H1
-# (sitebreed), hreflang, robots.txt, Core Web Vitals, Ahrefs-backlinks, AI- en fase 3/4-punten.
+# (sitebreed), hreflang, robots.txt, Core Web Vitals, Ahrefs-backlinks, AI- en fase 3/4-punten,
+# image_too_large (de live controle meet geen afbeeldingen; `facts["large_images"]` blijft leeg).
 CHECKABLE_ISSUE_TYPES = frozenset({
     "fetch_error", "status_4xx", "status_5xx",
     "redirect_in_sitemap", "redirect_chain",
-    "noindex_in_sitemap", "canonical_mismatch",
+    "noindex_in_sitemap", "canonical_mismatch", "canonical_missing",
     "title_missing", "title_too_long", "title_too_short",
     "meta_missing", "meta_too_long", "meta_too_short",
-    "h1_missing", "h1_multiple",
-    "thin_content", "images_missing_alt",
+    "h1_missing", "h1_multiple", "h1_not_first",
+    "thin_content", "images_missing_alt", "placeholder_text",
     "broken_links", "lang_missing", "og_incomplete",
+    # Ronde 2: uit de URL, de keten, de HTML (`fill_from_html` vult `facts`) en de response-headers.
+    # Niet: noindex_page (de live pagina telt als sitemap-pagina), redirect_loop (een redirect die
+    # alleen de cache-buster weghaalt, lijkt een lus), redirect_with_traffic en noindex_with_traffic
+    # (Ahrefs), content_stale (de sitemap-lastmod ontbreekt live), html_too_large (de live HTML is
+    # afgekapt) en fetch_timeout (een time-out geeft geen live pagina).
+    "redirect_temporary", "redirect_to_broken", "meta_refresh", "dev_host",
+    "canonical_multiple", "canonical_protocol", "no_outlinks", "internal_nofollow",
+    "lang_invalid", "lang_hreflang_mismatch",
+    "header_hsts_missing", "header_xcto_missing", "header_xfo_missing", "header_csp_missing",
+    "header_referrer_policy", "unsafe_blank_links", "insecure_form",
+    "nofollow_page", "noindex_nofollow",
+    "url_double_slash", "url_many_params", "url_characters", "url_too_long", "url_search_tracking",
+    "viewport_missing", "article_no_date", "article_no_modified",
+    # Ronde 3: alleen wat uit de HTML van de pagina zelf volgt, en alleen als `fill_from_html` het
+    # gegeven ook live vult (zie FACT_CHECKABLE_TYPES en `determinable_types`).
+    "broken_anchor", "mixed_content",
 })
-# Stuurt de pagina door, dan zijn alleen deze types op déze URL te beoordelen.
+# Ronde 3, niet controleerbaar op één live pagina:
+# - broken_links_5xx: de live controle krijgt alleen de eerder gemelde links van broken_links mee
+#   (router `_broken_candidates`); zonder eigen kandidaten zou het punt altijd 'opgelost' lijken.
+# - links_to_redirect, canonical_target_broken, js_broken, css_broken, image_broken: daarvoor
+#   moeten de doelen (links, canonical, bestanden) opnieuw opgevraagd worden; de live controle
+#   haalt alleen de pagina zelf op.
+# - canonical_target_not_canonical, hreflang_not_crawled: hebben de andere pagina's van de scan nodig.
+# - cwv_tbt (PageSpeed), psi_* (PageSpeed), serp_title_mismatch (zoekresultaten),
+#   image_wrong_size (afmetingen van de afbeeldingsbestanden), schema_invalid en
+#   schema_parse_error (volledige validatie van de structured data), ai_* (sitebreed).
+# Ronde 4: geen van de nieuwe fase 2-punten (geo_sitemap_*, geo_nofollow_inlinks,
+# geo_nonindexable_inlinks, geo_uncrawlable_links, geo_ssr_subpages). Ze gaan over de hele site
+# (sitemaps, linkgraaf) en hebben geen eigen pagina-URL; de fase 2-scan beoordeelt ze opnieuw.
+# Browsercontrole (regelset 7, rules_rendered.py): geen van de types. Ze vergelijken de pagina na het
+# uitvoeren van JavaScript in een mobiele browser met de ruwe HTML (H1, content, canonical/noindex,
+# consolefouten, mislukte scripts en verzoeken, achtergrondafbeeldingen, tekstgrootte, tikdoelen,
+# breedte); de live controle haalt alleen de ruwe HTML op en draait geen browser. Een nieuwe
+# browsercontrole beoordeelt ze opnieuw. Niet controleerbaar dus: h1_rendered_only,
+# h1_multiple_rendered, js_only_content, js_changes_indexing, js_errors, page_js_broken,
+# background_image_no_alt, mobile_small_text, mobile_tap_targets, mobile_content_width.
+# AI-beoordeling per pagina (regelset 8, rules_ai_review.py): geen van de types. spelling_errors,
+# ai_content_likely en low_relevance zijn een oordeel van Claude over de tekst; de live controle doet
+# geen Claude-aanroep. Een nieuwe AI-beoordeling van de pagina beoordeelt ze opnieuw.
+# Types die alleen te beoordelen zijn als de live pagina dit gegeven in `facts` heeft. Ontbreekt het
+# (de crawl vult het buiten `fill_from_html`), dan is het punt voor die pagina niet te beoordelen:
+# de regel zou anders niets vinden en het punt ten onrechte 'opgelost' noemen.
+FACT_CHECKABLE_TYPES: dict[str, str] = {
+    "broken_anchor": "broken_anchors",
+    "mixed_content": "mixed_content",
+}
+# Stuurt de pagina door, dan zijn alleen deze types op déze URL te beoordelen. Een 301 naar een
+# nette URL lost ook de URL-structuurpunten van de oude URL op.
 REDIRECT_DETERMINABLE_TYPES = frozenset({
     "fetch_error", "status_4xx", "status_5xx", "redirect_in_sitemap", "redirect_chain",
     "noindex_in_sitemap", "canonical_mismatch",
+    "redirect_temporary", "redirect_to_broken",
+    "url_double_slash", "url_many_params", "url_characters", "url_too_long", "url_search_tracking",
 })
 
 LIVE_VALUE_MAX = 300
@@ -150,6 +203,9 @@ def parse_live(url: str, fetched: schema_markup.FetchedPage) -> LivePage:
         rec.redirect_chain = chain
     else:
         fill_from_html(rec, fetched.html, root_domain)
+        # Zoals `inventory.fetch_page`: headers en header-canonical van de respons in `facts`.
+        # Zonder dit zet `fill_from_html` lege headers en lijken alle beveiligingsheaders te ontbreken.
+        rec.facts.update(_response_facts(httpx.Response(200, headers=fetched.headers)))
     _determine_indexability(rec, fetched.headers.get("x-robots-tag", ""))
 
     link_keys = {url_key(link["url"]) for link in content.links if link.get("url")}
@@ -181,11 +237,20 @@ def scan_page_of(live: LivePage, broken_candidates: list[dict[str, Any]]) -> Lau
 def live_issue_types(live: LivePage, broken_candidates: list[dict[str, Any]]) -> set[str]:
     """issue_types die PAGE_RULES nu op de live pagina geven."""
     page = scan_page_of(live, broken_candidates)
-    return {issue["issue_type"] for issue in generate_page_issues([page])}
+    types = {issue["issue_type"] for issue in generate_page_issues([page], keep_superseded=True)}
+    # Sinds regelset 5 gaan links naar een 5xx naar broken_links_5xx. De kandidaten komen van een
+    # (ouder) punt broken_links: zo'n link is dat punt, dus het is nog niet opgelost.
+    if "broken_links_5xx" in types:
+        types.add("broken_links")
+    return types
 
 
 def determinable_types(live: LivePage) -> frozenset[str]:
-    return REDIRECT_DETERMINABLE_TYPES if live.redirected else CHECKABLE_ISSUE_TYPES
+    if live.redirected:
+        return REDIRECT_DETERMINABLE_TYPES
+    facts = live.record.facts if isinstance(live.record.facts, dict) else {}
+    missing = {t for t, key in FACT_CHECKABLE_TYPES.items() if facts.get(key) is None}
+    return CHECKABLE_ISSUE_TYPES - missing if missing else CHECKABLE_ISSUE_TYPES
 
 
 # --- controleerbaar? ----------------------------------------------------------------

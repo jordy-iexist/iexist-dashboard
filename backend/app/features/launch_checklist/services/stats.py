@@ -6,7 +6,7 @@ from typing import Any
 
 from app.db.models import LaunchScanPage
 from app.features.launch_checklist.services.ahrefs_enrich import is_lost
-from app.features.launch_checklist.services.issues import RULESET_VERSION, final_status
+from app.features.launch_checklist.services.issues import RULESET_VERSION, fact, final_status
 
 
 def build_summary_stats(pages: list[LaunchScanPage], issues: list[dict[str, Any]]) -> dict[str, Any]:
@@ -34,6 +34,14 @@ def build_summary_stats(pages: list[LaunchScanPage], issues: list[dict[str, Any]
         if (p.cwv or {}).get("lab", {}).get("performance_score") is not None
     ]
 
+    # Unieke afbeeldingen boven 100 kB (één logo op 80 pagina's telt één keer).
+    large_images = {
+        row["url"]
+        for p in pages
+        for row in (fact(p, "large_images") or [])
+        if isinstance(row, dict) and row.get("url")
+    }
+
     by_severity: Counter[str] = Counter(i["severity"] for i in issues)
     by_category: Counter[str] = Counter(i["category"] for i in issues)
     by_type: Counter[str] = Counter(i["issue_type"] for i in issues)
@@ -52,6 +60,8 @@ def build_summary_stats(pages: list[LaunchScanPage], issues: list[dict[str, Any]
         "multiple_h1": len([p for p in indexable if (p.h1_count or 0) > 1]),
         "broken_link_pages": len([p for p in pages if p.broken_links]),
         "images_missing_alt": sum(p.images_missing_alt or 0 for p in pages),
+        "large_images": len(large_images),
+        "placeholder_pages": len([p for p in indexable if fact(p, "placeholder_text")]),
         "avg_response_ms": round(sum(response_times) / len(response_times)) if response_times else None,
         "avg_word_count": round(sum(p.word_count or 0 for p in indexable) / len(indexable)) if indexable else None,
         "redirects": len([p for p in pages if p.redirect_chain]),

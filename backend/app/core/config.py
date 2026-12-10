@@ -253,6 +253,28 @@ class Settings(BaseSettings):
         validation_alias="LAUNCH_CONTENT_MAX_IMAGES_PER_PAGE",
     )
 
+    # SEO/GEO-scan: browsercontrole na de nulmeting (eigen taak op de wachtrij `browser`). Laadt
+    # elke indexeerbare pagina in Chromium (mobiel) en kijkt wat er pas ná JavaScript staat.
+    # Uit = de nulmeting zet de controle op 'skipped'.
+    launch_scan_browser_check_enabled: bool = Field(
+        default=True,
+        validation_alias="LAUNCH_SCAN_BROWSER_CHECK_ENABLED",
+    )
+    # Pagina's per taak; daarna plant de taak zichzelf opnieuw in voor het volgende stuk. Met
+    # hooguit ~20 s per pagina blijft een stuk van 40 ruim binnen de tijdslimiet (1500 s).
+    launch_scan_browser_chunk: int = Field(
+        default=40,
+        ge=1,
+        le=60,
+        validation_alias="LAUNCH_SCAN_BROWSER_CHUNK",
+    )
+    launch_scan_browser_max_pages: int = Field(
+        default=2000,
+        ge=1,
+        le=20000,
+        validation_alias="LAUNCH_SCAN_BROWSER_MAX_PAGES",
+    )
+
     # Livegang: dagelijkse sitemap-monitor (Celery beat). Vergelijkt per klant de sitemap
     # met de vorige stand en scant alleen nieuwe en gewijzigde pagina's.
     # Globale noodrem; per klant staat er daarnaast een eigen schakelaar.
@@ -543,6 +565,11 @@ class Settings(BaseSettings):
     # Model van het advies bij een wijziging op het scherm Monitoring (één aanroep per wijziging).
     competitor_monitor_model: str = Field(
         default="claude-sonnet-5-5", validation_alias="COMPETITOR_MONITOR_MODEL"
+    )
+    # Model van de AI-beoordeling per pagina in de nulmeting (spelling, AI-gehalte, relevantie;
+    # één aanroep per pagina, handmatig gestart).
+    launch_scan_ai_review_model: str = Field(
+        default="claude-sonnet-5-5", validation_alias="LAUNCH_SCAN_AI_REVIEW_MODEL"
     )
     # Grens per aanroep (de aanroepen streamen niet: dit is de hele generatietijd).
     anthropic_timeout_seconds: float = Field(

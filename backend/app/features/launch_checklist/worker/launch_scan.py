@@ -28,6 +28,7 @@ from app.features.launch_checklist.services.golive_checks import blocked_warning
 from app.features.launch_checklist.services.inventory import (
     BLOCKED_RETRY_WAIT_SECONDS,
     PageRecord,
+    images_unchecked_warning,
     is_blocked_for_retry,
     run_inventory,
 )
@@ -37,13 +38,25 @@ from app.features.launch_checklist.services.issue_state import (
 )
 from app.features.launch_checklist.services.issues import generate_issues
 from app.features.launch_checklist.services.pagespeed import measure_vitals
+from app.features.launch_checklist.services.scan_changes import discovery_fields
 from app.features.launch_checklist.services.scan_recovery import heartbeat
+from app.features.launch_checklist.services.serp_titles import apply_serp_titles, load_serp_titles
 from app.features.launch_checklist.services.sitemap_monitor import enable_after_first_nulmeting
 from app.features.launch_checklist.services.stats import build_summary_stats
 from app.services.ahrefs import is_configured as ahrefs_is_configured
 from app.worker.celery_app import celery_app
 
 logger = get_task_logger(__name__)
+
+
+def queue_browser_check(scan_id: str) -> None:
+    """Browsercontrole klaarzetten en inplannen (`worker/browser_check.py`); gooit nooit een fout."""
+    try:
+        from app.features.launch_checklist.worker.browser_check import queue_after_nulmeting
+
+        queue_after_nulmeting(scan_id)
+    except Exception as exc:  # ook een importfout mag de voltooide nulmeting niet raken
+        logger.warning("Browsercontrole na scan %s niet gestart: %s", scan_id, exc)
 
 STOPPED_STATUSES = {"canceled", "deleted"}
 # Meldingen tijdens de scan: de scanner moest een andere naam gebruiken, of haalt
@@ -114,6 +127,22 @@ def _blocked_retry_warning(count: int) -> str:
 
 def _blocked_retry_result(recovered: int, count: int) -> str:
     return f"{recovered} van de {count} tegengehouden pagina's zijn bij de tweede poging alsnog opgehaald."
+
+
+def _serp_title_step(scan_id: str, customer_id: str | None, base_url: str, records: list[PageRecord]) -> None:
+    """`facts["serp_title"]` uit opgeslagen zoekresultaten van de klant (`serp_titles`: alleen
+    lezen, geen kosten). Een verrijking: een fout laat de scan nooit mislukken. Gebruikt door
+    fase 1, fase 4 en de sitemap-monitor."""
+    if not customer_id:
+        return
+    try:
+        with SessionLocal() as db:
+            titles = load_serp_titles(db, customer_id, base_url)
+        apply_serp_titles(records, titles)
+    except SoftTimeLimitExceeded:  # time-out niet inslikken: de buitenste handler rondt af
+        raise
+    except Exception as exc:
+        logger.warning("Titels uit de zoekresultaten niet geladen voor scan %s: %s", scan_id, exc)
 
 
 def _record_to_row(scan_id: str, rec: PageRecord) -> LaunchScanPage:
@@ -188,6 +217,7 @@ def run_launch_scan_task(self, scan_id: str) -> None:
             logger.info("Launch scan %s niet gevonden of geannuleerd.", scan_id)
             return
         customer = db.get(CustomerWebsite, scan.customer_website_id)
+        customer_id = scan.customer_website_id
         base_url = scan.base_url
         max_pages = int(scan.max_pages or 500)
         vitals_max = int(scan.vitals_max_pages or 0)
@@ -229,6 +259,8 @@ def run_launch_scan_task(self, scan_id: str) -> None:
             discovery_source=source,
             total_urls=len(seeds) if not follow else 0,
             warnings=warnings,
+            # Voor het overzicht "Wijzigingen" (robots.txt en aantal sitemap-URL's).
+            **discovery_fields(discovery),
         )
         if _is_stopped(scan_id):
             return
@@ -237,6 +269,8 @@ def run_launch_scan_task(self, scan_id: str) -> None:
         progress = {"done": 0, "failed": 0}
         # Aantal tegengehouden pagina's in de ronde aan het eind van de inventaris (0 = geen ronde).
         retry = {"count": 0}
+        # Afbeeldingen die door een grens van de afbeeldingsronde niet op grootte gecontroleerd zijn.
+        unchecked_images: list[str] = []
 
         def on_batch(batch: list[PageRecord]) -> bool:
             progress["done"] += len(batch)
@@ -262,6 +296,12 @@ def run_launch_scan_task(self, scan_id: str) -> None:
                 on_batch=on_batch,
                 on_progress=heartbeat(lambda: _update(scan_id)),
                 on_blocked_retry=on_blocked_retry,
+                # Afbeeldingen (grootte) en scripts/stylesheets (status, grootte CSS): zie _check_images.
+                check_images=True,
+                on_images_unchecked=lambda count, reason: unchecked_images.append(
+                    images_unchecked_warning(count, reason)
+                ),
+                lastmods=discovery.lastmod,
             )
         )
         if _is_stopped(scan_id):
@@ -282,6 +322,7 @@ def run_launch_scan_task(self, scan_id: str) -> None:
         block_warning = blocked_warning(records)
         if block_warning:
             warnings.append(block_warning)
+        warnings.extend(unchecked_images)
         _update(
             scan_id,
             warnings=warnings,
@@ -314,6 +355,9 @@ def run_launch_scan_task(self, scan_id: str) -> None:
         prt_snapshot = _proranktracker_step(scan_id, base_url, warnings)
         if _is_stopped(scan_id):
             return
+
+        # 3d. Titel in de zoekresultaten per pagina (opgeslagen SERP's, geen API-aanroep)
+        _serp_title_step(scan_id, customer_id, base_url, records)
 
         with SessionLocal() as db:
             db.add_all([_record_to_row(scan_id, r) for r in records])
@@ -420,6 +464,10 @@ def run_launch_scan_task(self, scan_id: str) -> None:
             warnings=warnings,
             completed_at=_now(),
         )
+
+        # 6b. Browsercontrole (eigen taak op de wachtrij `browser`): pas nu, zodat de nulmeting zelf
+        # klaar is. Vangt zelf elke fout af: de voltooide scan blijft voltooid.
+        queue_browser_check(scan_id)
 
         # 7. Eerste voltooide nulmeting: dagelijkse sitemapcontrole aanzetten. Eigen
         # try/except: een fout hier mag de voltooide scan niet alsnog op 'failed' zetten.

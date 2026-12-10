@@ -11,16 +11,27 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from typing import Any, Iterable
-from urllib.parse import urlparse
+from typing import Any, Callable, Iterable
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import httpx
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.core.url_guard import is_safe_external_url
 from app.db.models import LaunchScanPage
-from app.features.launch_checklist.services.discovery import USER_AGENT, get_with_fallback, url_key
+from app.features.launch_checklist.services.discovery import (
+    SITEMAP_MAX_BYTES,
+    SITEMAP_MAX_ENTRIES,
+    USER_AGENT,
+    DiscoveryResult,
+    discover_from_sitemaps,
+    get_with_fallback,
+    root_domain_of,
+    url_key,
+)
 from app.features.launch_checklist.services.geo_checklist import ITEMS, PROFILE_PLATFORMS
 from app.features.launch_checklist.services.geo_extract import all_types, platform_of, types_of
+from app.features.launch_checklist.services.link_graph import GraphNode, GraphResult, build_link_graph
 from app.features.launch_checklist.services.issues import (
     PAGE_WEIGHT_POOR_BYTES,
     PAGE_WEIGHT_WARN_BYTES,
@@ -29,6 +40,7 @@ from app.features.launch_checklist.services.issues import (
     _is_indexable_html,
     _is_ok_html,
     final_status,
+    is_valuable,
     redirect_hops,
     robots_blocked_in_sitemap,
     thin_content_check,
@@ -65,9 +77,25 @@ def is_home_page(p: LaunchScanPage) -> bool:
     return False
 
 
-def find_home(pages: list[LaunchScanPage]) -> LaunchScanPage | None:
+def _host(url: str | None) -> str:
+    host = (urlparse(url or "").hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def find_home(pages: list[LaunchScanPage], base_url: str | None = None) -> LaunchScanPage | None:
+    """Homepage van de scan.
+
+    `base_url`: adres van de scan. Een pagina op die host gaat voor, zodat een extra URL
+    met pad '/' op een subdomein (bijv. app.klant.nl uit Ahrefs) niet de homepage wordt.
+    www en zonder www gelden als dezelfde host.
+    """
     homes = [p for p in pages if is_home_page(p)]
-    homes.sort(key=lambda p: (not _is_ok_html(p), bool(p.redirect_chain)))
+    scan_host = _host(base_url)
+
+    def other_host(p: LaunchScanPage) -> bool:
+        return bool(scan_host) and scan_host not in {_host(p.url), _host(p.final_url)}
+
+    homes.sort(key=lambda p: (other_host(p), not _is_ok_html(p), bool(p.redirect_chain)))
     return homes[0] if homes else None
 
 
@@ -90,6 +118,34 @@ def _sig(p: LaunchScanPage) -> dict[str, Any]:
 def _thin_words(p: LaunchScanPage) -> str:
     _, words, measure = thin_content_check(p)
     return f"{words} w hoofdinhoud" if measure == "main" else f"{words} w totaal"
+
+
+def _value_note(p: LaunchScanPage) -> str:
+    parts = []
+    if getattr(p, "org_traffic", None):
+        parts.append(f"{p.org_traffic} bezoeken/maand")
+    if getattr(p, "refdomains", None):
+        parts.append(f"{p.refdomains} verwijzende domeinen")
+    return ", ".join(parts)
+
+
+def _orphans_result(orphans: list[LaunchScanPage]) -> dict[str, Any]:
+    """K8.1/K8.2: weespagina's; die met verkeer of backlinks volgens Ahrefs (`is_valuable`, zelfde
+    grens als de prioriteitsverhoging van fase 1-actiepunten) eerst en als fout."""
+    if not orphans:
+        return _r("ok", "Geen verweesde pagina's gevonden.")
+    valuable = [p for p in orphans if is_valuable(p)]
+    rest = [p for p in orphans if not is_valuable(p)]
+    message = f"{len(orphans)} pagina's staan in de sitemap maar krijgen geen enkele interne link."
+    if valuable:
+        message = (
+            f"{len(valuable)} weespagina('s) met verkeer of backlinks volgens Ahrefs. " + message
+        )
+    evidence = [f"{p.url} ({_value_note(p)})" for p in valuable] + [p.url for p in rest]
+    status = "error" if valuable or len(orphans) >= 10 else "warning"
+    return _r(status, message, evidence[:MAX_EVIDENCE_URLS],
+              {"pages": len(orphans), "valuable": len(valuable),
+               "valuable_urls": [p.url for p in valuable[:MAX_EVIDENCE_URLS]]})
 
 
 # --- extras (worker haalt dit één keer op) ---------------------------------
@@ -144,6 +200,67 @@ def check_html_sitemap(origin: str, linked: str | None) -> dict[str, Any]:
     return {"found": False, "tried": tried}
 
 
+MAX_AUDIT_FILES = 60
+MAX_AUDIT_ORIGINS = 30
+
+
+def sitemap_audit_of(discovery: DiscoveryResult) -> dict[str, Any]:
+    """Kengetallen van de sitemaps voor S1.2, S3.1–S3.3 (geen URL-lijst: past in `extras`)."""
+    top = sorted(discovery.origins.items(), key=lambda kv: -kv[1])[:MAX_AUDIT_ORIGINS]
+    return {
+        "files": discovery.sitemap_files[:MAX_AUDIT_FILES],
+        "origins": dict(top),
+        "origin_samples": {origin: discovery.origin_samples.get(origin, []) for origin, _ in top},
+        "multi_total": discovery.multi_sitemap_total,
+        "multi_sample": discovery.multi_sitemap_sample,
+    }
+
+
+def audit_sitemaps(base_url: str, fallback_sitemap_url: str | None = None) -> dict[str, Any] | None:
+    """Sitemaps opnieuw doorlopen (zelfde route als de nulmeting); None als dat misgaat."""
+    try:
+        discovery = discover_from_sitemaps(base_url, max_urls=0, fallback_sitemap_url=fallback_sitemap_url)
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception:  # de rest van de checklist kan zonder
+        return None
+    return sitemap_audit_of(discovery)
+
+
+TRUST_LINK_KINDS = ("terms", "privacy", "contact")
+
+
+def link_status(url: str, get: Callable[..., httpx.Response] | None = None) -> dict[str, Any]:
+    """Status van één gelinkte pagina (E4/E5), redirects gevolgd. `get`: voor tests."""
+    if not is_safe_external_url(url):
+        return {"url": url, "status": None, "error": "adres niet toegestaan"}
+    try:
+        resp = get_with_fallback(
+            get or httpx.get, url, follow_redirects=True, timeout=15.0, headers={"User-Agent": USER_AGENT}
+        )
+    except httpx.HTTPError as exc:
+        return {"url": url, "status": None, "error": (str(exc) or type(exc).__name__)[:200]}
+    return {"url": url, "status": resp.status_code, "final_url": str(resp.url), "redirected": bool(resp.history)}
+
+
+def check_trust_links(
+    pages: list[LaunchScanPage], get: Callable[..., httpx.Response] | None = None
+) -> dict[str, dict[str, Any]]:
+    """E4.1/E4.2/E5.1: status van de gelinkte voorwaarden-, privacy- en contactpagina.
+
+    Staat de pagina al in de scan, dan leest de evaluatie de status daar; anders hier één
+    verzoek per pagina. Resultaat per soort (terms/privacy/contact).
+    """
+    fetched = [p for p in pages if _is_ok_html(p) and p.signals is not None]
+    by_key = _pages_by_key(pages)
+    out: dict[str, dict[str, Any]] = {}
+    for kind in TRUST_LINK_KINDS:
+        link = _first_link(fetched, kind)
+        if link and url_key(link) not in by_key:
+            out[kind] = link_status(link, get)
+    return out
+
+
 def detect_webshop(pages: list[LaunchScanPage]) -> dict[str, Any]:
     plugins: Counter[str] = Counter()
     product_pages = 0
@@ -164,6 +281,349 @@ def detect_webshop(pages: list[LaunchScanPage]) -> dict[str, Any]:
     if product_schema >= 3:
         reasons.append(f"{product_schema} pagina's met Product-schema")
     return {"detected": bool(reasons), "reasons": reasons, "plugins": sorted(plugins)}
+
+
+# --- sitemaps (S1.2, S3.1–S3.3, S3.5) ----------------------------------------
+
+_SITEMAP_KEYS = ("sitemap_syntax", "sitemap_size", "sitemap_scope", "sitemap_duplicates")
+_TAG_AUTHOR_RE = re.compile(r"/(tag|tags|author|auteur)/")
+
+
+def _origin_of(url: str | None) -> str:
+    parsed = urlparse(url or "")
+    return f"{parsed.scheme}://{(parsed.netloc or '').lower()}"
+
+
+def _sitemap_error_text(error: str) -> str:
+    if error == "html":
+        return "HTML in plaats van XML"
+    if error.startswith("syntax:"):
+        return f"syntaxfout ({error[len('syntax:'):].strip()})"
+    if error.startswith("root:"):
+        return f"verkeerd root-element <{error[len('root:'):].strip()}> (verwacht urlset of sitemapindex)"
+    return error
+
+
+def _scope_reason(origin: str, site_origin: str) -> str | None:
+    """Waarom een sitemap-URL buiten de site valt; None als hij erbinnen valt."""
+    o, s = urlparse(origin), urlparse(site_origin)
+    if root_domain_of(origin) != root_domain_of(site_origin):
+        return "ander domein"
+    if (o.hostname or "") != (s.hostname or ""):
+        return "ander subdomein"
+    if o.scheme != s.scheme:
+        return "ander protocol"
+    return None
+
+
+def _sitemap_audit_results(audit: dict[str, Any] | None, site_origin: str) -> dict[str, dict[str, Any]]:
+    """S1.2, S3.1, S3.2 en S3.3 uit `extras["sitemap_audit"]` (fase 2 haalt de sitemaps zelf op)."""
+    if not isinstance(audit, dict):
+        return {key: _r("unknown", "Niet gecontroleerd: de sitemaps zijn bij deze scan niet doorgelopen. Draai fase 2 opnieuw.")
+                for key in _SITEMAP_KEYS}
+    out: dict[str, dict[str, Any]] = {}
+    files = [f for f in audit.get("files") or [] if isinstance(f, dict)]
+    answered = [f for f in files if f.get("status") == 200]
+    parsed = [f for f in answered if f.get("kind")]
+
+    # S1.2: alleen aangewezen sitemaps (robots.txt, sitemapindex, klantprofiel) of iets dat op XML
+    # lijkt; een gok-adres als /sitemap.xml dat de homepage teruggeeft, is geen sitemap.
+    broken = [f for f in answered if f.get("error") and (f.get("explicit") or f.get("looks_xml"))]
+    if broken:
+        rows = [{"url": f.get("url"), "error": _sitemap_error_text(str(f["error"]))} for f in broken]
+        out["sitemap_syntax"] = _r("error", f"{len(broken)} sitemap(s) niet te lezen als XML-sitemap.",
+                                   [f"{r['url']}: {r['error']}" for r in rows][:MAX_EVIDENCE_URLS],
+                                   {"sitemaps": rows[:MAX_EVIDENCE_URLS]})
+    elif not parsed:
+        out["sitemap_syntax"] = _r("nvt", "Geen sitemap gevonden om te controleren.")
+    else:
+        out["sitemap_syntax"] = _r("ok", f"Alle {len(parsed)} sitemap(s) zijn geldige XML met urlset of sitemapindex.")
+
+    # S3.1
+    too_big = [f for f in parsed if (f.get("bytes") or 0) > SITEMAP_MAX_BYTES or (f.get("entries") or 0) > SITEMAP_MAX_ENTRIES]
+    if too_big:
+        rows = [{"url": f.get("url"), "bytes": f.get("bytes"), "entries": f.get("entries")} for f in too_big]
+        out["sitemap_size"] = _r("error", f"{len(too_big)} sitemap(s) groter dan 50 MB of met meer dan 50.000 URL's.",
+                                 [f"{r['url']} ({r['entries']} URL's, {round((r['bytes'] or 0) / 1024 / 1024, 1)} MB)" for r in rows][:MAX_EVIDENCE_URLS],
+                                 {"sitemaps": rows[:MAX_EVIDENCE_URLS]})
+    elif not parsed:
+        out["sitemap_size"] = _r("nvt", "Geen sitemap gevonden om te controleren.")
+    else:
+        largest = max(parsed, key=lambda f: f.get("entries") or 0)
+        out["sitemap_size"] = _r("ok", f"Alle {len(parsed)} sitemap(s) blijven onder 50 MB en 50.000 URL's "
+                                       f"(grootste: {largest.get('entries') or 0} URL's).")
+
+    # S3.2
+    origins = {o: n for o, n in (audit.get("origins") or {}).items() if isinstance(n, int)}
+    samples = audit.get("origin_samples") or {}
+    outside = []
+    for origin, count in sorted(origins.items(), key=lambda kv: -kv[1]):
+        reason = _scope_reason(origin, site_origin)
+        if reason:
+            outside.append({"origin": origin, "reason": reason, "count": count, "examples": (samples.get(origin) or [])[:5]})
+    if not origins:
+        out["sitemap_scope"] = _r("nvt", "Geen URL's in de sitemap gevonden.")
+    elif not outside:
+        out["sitemap_scope"] = _r("ok", f"Alle sitemap-URL's staan op {site_origin}.")
+    else:
+        total = sum(o["count"] for o in outside)
+        summary = ", ".join(f"{o['count']}× {o['reason']} ({o['origin']})" for o in outside[:5])
+        out["sitemap_scope"] = _r("error" if total > 10 else "warning",
+                                  f"{total} sitemap-URL('s) staan buiten {site_origin}: {summary}.",
+                                  [u for o in outside for u in o["examples"]][:MAX_EVIDENCE_URLS],
+                                  {"outside": total, "site": site_origin, "origins": outside[:10]})
+
+    # S3.3
+    multi_total = audit.get("multi_total") or 0
+    multi_sample = [m for m in audit.get("multi_sample") or [] if isinstance(m, dict)]
+    if not parsed:
+        out["sitemap_duplicates"] = _r("nvt", "Geen sitemap gevonden om te controleren.")
+    elif multi_total:
+        out["sitemap_duplicates"] = _r("warning", f"{multi_total} pagina('s) staan in meer dan één sitemap.",
+                                       [f"{m.get('url')} (in {len(m.get('sitemaps') or [])} sitemaps)" for m in multi_sample][:MAX_EVIDENCE_URLS],
+                                       {"pages": multi_total, "examples": multi_sample[:MAX_EVIDENCE_URLS]})
+    else:
+        out["sitemap_duplicates"] = _r("ok", "Geen pagina's die in meer dan één sitemap staan.")
+    return out
+
+
+def _not_for_sitemap(p: LaunchScanPage) -> bool:
+    """Pagina's die niet in de sitemap horen (K2.1/K2.2): parameter-URL, tag-/auteursarchief, paginatie."""
+    return "?" in p.url or bool(_TAG_AUTHOR_RE.search((p.path or "").lower())) or is_pagination(p.url)
+
+
+def _missing_from_sitemap(
+    ok_html: list[LaunchScanPage], indexable: list[LaunchScanPage], site_origin: str, discovery_source: str | None,
+) -> dict[str, Any]:
+    """S3.5: indexeerbare pagina's in de scan die niet in de sitemap staan.
+
+    De nulmeting volgt bij een sitemap geen links; pagina's buiten de sitemap komen dan alleen
+    uit Ahrefs. Zonder sitemap (gecrawld) is er niets om mee te vergelijken.
+    """
+    if discovery_source != "sitemap":
+        return _r("nvt", "Pagina's zijn gevonden door te crawlen; er is geen sitemap om mee te vergelijken.")
+    if all(p.in_sitemap for p in ok_html):
+        return _r("info", "De scan bevat alleen pagina's uit de sitemap (geen extra pagina's uit Ahrefs); "
+                          "ontbrekende pagina's zijn zo niet te vinden.")
+    site_host = _host(site_origin)
+    missing = [p for p in indexable if not p.in_sitemap and _host(p.final_url or p.url) == site_host
+               and not _not_for_sitemap(p)]
+    if not missing:
+        return _r("ok", "Alle indexeerbare pagina's in de scan staan in de sitemap.")
+    valuable = [p for p in missing if is_valuable(p)]
+    rest = [p for p in missing if not is_valuable(p)]
+    evidence = [f"{p.url} ({_value_note(p)})" for p in valuable] + [p.url for p in rest]
+    return _r("warning", f"{len(missing)} indexeerbare pagina('s) staan niet in de sitemap"
+                         + (f", waarvan {len(valuable)} met verkeer of backlinks volgens Ahrefs." if valuable else "."),
+              evidence[:MAX_EVIDENCE_URLS],
+              {"pages": len(missing), "valuable": len(valuable), "urls": [p.url for p in (valuable + rest)[:50]]})
+
+
+# --- paginatie (K7.1) ---------------------------------------------------------
+
+_SERIES_PATH_RE = re.compile(r"^(.*?)/page/(\d+)/?$", re.IGNORECASE)
+# Alleen page/paged: ?p=123 is in WordPress een bericht-ID, geen paginanummer.
+_SERIES_PARAMS = {"page", "paged"}
+
+
+def pagination_parts(url: str) -> tuple[str, int] | None:
+    """(url_key van pagina 1, paginanummer) voor /…/page/N/ en ?page=N / ?paged=N; anders None."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    match = _SERIES_PATH_RE.match(parsed.path or "")
+    if match:
+        return url_key(parsed._replace(path=(match.group(1) or "") + "/", fragment="").geturl()), int(match.group(2))
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    for i, (name, value) in enumerate(pairs):
+        if name.lower() in _SERIES_PARAMS and value.isdigit():
+            rest = pairs[:i] + pairs[i + 1:]
+            return url_key(parsed._replace(query=urlencode(rest), fragment="").geturl()), int(value)
+    return None
+
+
+def _pages_by_key(pages: list[LaunchScanPage]) -> dict[str, tuple[LaunchScanPage, bool]]:
+    """url_key → (pagina, gevonden via de eindbestemming?). De opgevraagde URL gaat voor."""
+    out: dict[str, tuple[LaunchScanPage, bool]] = {}
+    for p in pages:
+        out.setdefault(url_key(p.url), (p, False))
+    for p in pages:
+        if p.final_url:
+            out.setdefault(url_key(p.final_url), (p, True))
+    return out
+
+
+def _pagination_result(
+    pages: list[LaunchScanPage], ok_html: list[LaunchScanPage], fetched: list[LaunchScanPage],
+) -> dict[str, Any]:
+    paginated = [p for p in ok_html if is_pagination(p.url)]
+    linked_pagination = sorted({link for p in fetched for link in (p.outlinks or []) if is_pagination(link)})
+    scanned_pagination = [p for p in pages if is_pagination(p.url)]
+    if not scanned_pagination and not linked_pagination:
+        return _r("nvt", "Geen paginatie-URL's gevonden.")
+
+    # Fouten: gescande paginatie-URL's met 4xx/5xx of zonder antwoord, en gelinkte die de
+    # linkcontrole van fase 1 als kapot meldde.
+    broken: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in scanned_pagination:
+        status = final_status(p)
+        if (status or 0) >= 400 or p.status_code is None:
+            broken.append({"url": p.url, "status": status})
+            seen.add(url_key(p.url))
+    for p in pages:
+        for link in p.broken_links or []:
+            if isinstance(link, dict) and link.get("url") and is_pagination(link["url"]) and url_key(link["url"]) not in seen:
+                seen.add(url_key(link["url"]))
+                broken.append({"url": link["url"], "status": link.get("status")})
+
+    # Reeksen: elke opgehaalde pagina k waarna nog een hoger nummer bekend is, moet naar k+1 linken.
+    # Zo vallen zowel 'pagina 2 niet bereikbaar' (k = 1) als een gat in de reeks op.
+    series: dict[str, dict[int, str]] = defaultdict(dict)
+    for url in [p.url for p in pages] + linked_pagination:
+        parts = pagination_parts(url)
+        if parts:
+            series[parts[0]].setdefault(parts[1], url)
+    by_key = _pages_by_key(pages)
+    missing_links: list[dict[str, Any]] = []
+    for base, numbers in series.items():
+        top = max(numbers)
+        if top < 2:
+            continue
+        for k in sorted(set(numbers) | {1}):
+            if k >= top:
+                continue
+            hit = by_key.get(base if k == 1 else url_key(numbers[k]))
+            p = hit[0] if hit else None
+            if p is None or p.signals is None or p.outlinks is None or not _is_ok_html(p):
+                continue
+            linked = {pagination_parts(link) for link in p.outlinks}
+            if (base, k + 1) not in linked:
+                missing_links.append({"url": p.url, "next_page": k + 1})
+
+    bad_pag = [p for p in paginated if p.indexability_reason == "Canonical naar andere URL"]
+    problems: list[str] = []
+    evidence: list[str] = []
+    if broken:
+        problems.append(f"{len(broken)} paginatie-URL('s) geven een fout")
+        evidence += [f"fout: {b['url']} (status {b['status'] or 'onbereikbaar'})" for b in broken]
+    if missing_links:
+        problems.append(f"{len(missing_links)} paginatiepagina('s) linken niet naar de volgende pagina "
+                        "(volgende pagina niet bereikbaar of gat in de reeks)")
+        evidence += [f"geen link naar pagina {m['next_page']}: {m['url']}" for m in missing_links]
+    if bad_pag:
+        problems.append(f"{len(bad_pag)} paginatiepagina's hebben een canonical naar een andere URL (meestal pagina 1); "
+                        "gebruik een canonical naar zichzelf")
+        evidence += [f"canonical elders: {p.url}" for p in bad_pag]
+    if problems:
+        details: dict[str, Any] = {}
+        if broken:
+            details["broken"] = broken[:MAX_EVIDENCE_URLS]
+        if missing_links:
+            details["missing_links"] = missing_links[:MAX_EVIDENCE_URLS]
+        if bad_pag:
+            details["canonical_elsewhere"] = len(bad_pag)
+        return _r("error" if broken else "warning", "; ".join(problems) + ".", evidence[:MAX_EVIDENCE_URLS], details)
+    if paginated:
+        noindex_pag = [p for p in paginated if "noindex" in (p.indexability_reason or "")]
+        msg = f"{len(paginated)} paginatiepagina's gecontroleerd; canonicals verwijzen naar zichzelf en de reeksen zijn doorlopend gelinkt."
+        if noindex_pag:
+            msg += f" {len(noindex_pag)} staan op noindex (bewuste keuze?)."
+        return _r("ok", msg, _urls(paginated))
+    return _r("info", f"{len(linked_pagination)} paginatie-URL's gelinkt, maar niet gescand (niet in sitemap). Controleer canonical en indexatie handmatig.",
+              linked_pagination[:MAX_EVIDENCE_URLS])
+
+
+# --- interne links (K10–K13) ----------------------------------------------------
+
+UNCRAWLABLE_KIND_LABELS = {
+    "no_href": "<a> zonder href",
+    "javascript": 'href="javascript:…"',
+    "hash_onclick": 'href="#" met onclick',
+    "onclick_element": "klikbaar element zonder <a>",
+}
+
+
+def _nofollow_list(p: LaunchScanPage) -> list[str] | None:
+    value = _sig(p).get("nofollow_outlinks")
+    return value if isinstance(value, list) else None
+
+
+def _page_graph(pages: list[LaunchScanPage], home: LaunchScanPage | None) -> GraphResult:
+    """Linkgraaf uit de opgeslagen outlinks, met nofollow per link en de indexeerbaarheid van de bron."""
+    return build_link_graph(
+        [GraphNode(p.id, p.url, p.final_url, p.outlinks if p.signals is not None else None,
+                   nofollow=_nofollow_list(p), indexable=_is_indexable_html(p))
+         for p in pages],
+        home.id if home is not None else None,
+    )
+
+
+def _uncrawlable_result(fetched: list[LaunchScanPage]) -> dict[str, Any]:
+    """K13.1: pagina's met interne links die een crawler niet kan volgen."""
+    if not any("uncrawlable_links_count" in _sig(p) for p in fetched):
+        return _r("unknown", "Niet-crawlbare links zijn bij deze scan niet vastgelegd. Draai fase 2 opnieuw.")
+    hits = [p for p in fetched if (_sig(p).get("uncrawlable_links_count") or 0) > 0]
+    if not hits:
+        return _r("ok", "Alle interne links zijn gewone <a href>-links.")
+    total = sum(_sig(p)["uncrawlable_links_count"] for p in hits)
+    examples: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for p in hits:
+        for link in _sig(p).get("uncrawlable_links") or []:
+            if not isinstance(link, dict):
+                continue
+            marker = (str(link.get("kind")), str(link.get("snippet")))
+            if marker in seen or len(examples) >= 10:
+                continue
+            seen.add(marker)
+            examples.append({"url": p.url, "kind": UNCRAWLABLE_KIND_LABELS.get(link.get("kind"), link.get("kind")),
+                             "tag": link.get("tag"), "target": link.get("target"), "snippet": link.get("snippet")})
+    hits.sort(key=lambda p: -_sig(p)["uncrawlable_links_count"])
+    return _r("warning", f"{len(hits)} pagina's hebben samen {total} interne link(s) die crawlers niet kunnen volgen "
+                         "(JavaScript, onclick of <a> zonder href).",
+              [f"{p.url} ({_sig(p)['uncrawlable_links_count']}×)" for p in hits][:MAX_EVIDENCE_URLS],
+              {"pages": len(hits), "links": total, "examples": examples})
+
+
+# --- vertrouwen (E4.1, E4.2, E5.1) ------------------------------------------------
+
+def _link_target(link: str, by_key: dict[str, tuple[LaunchScanPage, bool]], checked: Any) -> dict[str, Any] | None:
+    """Status van de pagina achter een link: uit de scan, anders uit `extras["trust_links"]`; None = onbekend."""
+    hit = by_key.get(url_key(link))
+    if hit:
+        p, via_final = hit
+        return {"url": link, "status": final_status(p), "redirected": bool(p.redirect_chain) and not via_final,
+                "final_url": p.final_url or p.url}
+    if isinstance(checked, dict) and checked.get("url") and url_key(checked["url"]) == url_key(link):
+        return checked
+    return None
+
+
+def _link_problem(target: dict[str, Any] | None, label: str) -> tuple[str, str] | None:
+    """(status, melding) als de gelinkte pagina kapot is of doorverwijst; None bij 200 of onbekend."""
+    if target is None:
+        return None
+    status = target.get("status")
+    if status is None or status >= 400:
+        shown = f"status {status}" if status else "niet bereikbaar"
+        return "error", f"De link naar {label} wijst naar een kapotte pagina ({shown})."
+    if target.get("redirected"):
+        return "warning", (f"De link naar {label} wijst naar een redirect (naar {target.get('final_url')}); "
+                           "link direct naar de pagina zelf.")
+    if status != 200:
+        return "warning", f"De pagina met {label} geeft status {status} in plaats van 200."
+    return None
+
+
+def _link_details(target: dict[str, Any] | None) -> dict[str, Any] | None:
+    if target is None:
+        return None
+    details = {"url": target.get("url"), "status": target.get("status")}
+    if target.get("redirected"):
+        details["final_url"] = target.get("final_url")
+    return details
 
 
 # --- evaluatie -------------------------------------------------------------
@@ -311,10 +771,10 @@ def evaluate_checklist(
     by_type: dict[str, list[LaunchScanPage]] = defaultdict(list)
     for p in indexable:
         by_type[p.page_type or "overig"].append(p)
-    home = find_home(ok_html)
+    home = find_home(ok_html, base_url)
     ai_by_key = {c.get("key"): c for c in (ai_checks or {}).get("checks", [])}
 
-    # ---------------- Algemeen ----------------
+    # ---------------- Sitemaps ----------------
     sm = extras.get("sitemap_index") or {}
     if sm.get("status") == 200 and sm.get("is_xml"):
         msg = f"{sm.get('url')} is bereikbaar"
@@ -341,6 +801,10 @@ def evaluate_checklist(
         out["sitemap_html"] = _r("ok", f"HTML-sitemap gevonden ({hs.get('links', 0)} links)" + (", gelinkt vanaf de site." if hs.get("linked") else ", maar niet gelinkt vanaf de site."), [hs.get("url")], hs)
     else:
         out["sitemap_html"] = _r("warning", "Geen HTML-sitemappagina gevonden voor bezoekers.", details=hs)
+
+    site_origin = _origin_of((home.final_url or home.url) if home is not None else base_url)
+    out.update(_sitemap_audit_results(extras.get("sitemap_audit"), site_origin))
+    out["sitemap_missing_pages"] = _missing_from_sitemap(ok_html, indexable, site_origin, discovery_source)
 
     # ---------------- Schema ----------------
     if not fetched:
@@ -485,21 +949,36 @@ def evaluate_checklist(
 
     out["trust_kvk"] = _found_signal(site_nap, "kvk", "KvK-nummer", fetched, schema_hint=bool(any(_org_nap(n)["kvk_or_id"] for _, n in org_nodes)))
     out["trust_btw"] = _found_signal(site_nap, "btw", "BTW-nummer", fetched, schema_hint=bool(any(_org_nap(n)["vat"] for _, n in org_nodes)))
+    # E4.1/E4.2/E5.1: de gelinkte pagina moet status 200 geven (uit de scan of `extras["trust_links"]`).
+    pages_by_key = _pages_by_key(pages)
+    checked_links = extras.get("trust_links") or {}
     for key, kind, label, path_needles in (
         ("trust_terms", "terms", "algemene voorwaarden", ("voorwaarden", "terms")),
         ("trust_privacy", "privacy", "privacyverklaring", ("privacy",)),
     ):
         link = _first_link(fetched, kind)
         legal = [p for p in by_type.get("juridisch", []) if any(n in p.path.lower() for n in path_needles)]
-        if link or legal:
-            out[key] = _r("ok", f"Link naar {label} gevonden.", [link] if link else _urls(legal))
+        target = _link_target(link, pages_by_key, checked_links.get(kind)) if link else None
+        problem = _link_problem(target, label)
+        if problem:
+            out[key] = _r(problem[0], problem[1], [link], _link_details(target))
+        elif link or legal:
+            out[key] = _r("ok", f"Link naar {label} gevonden" + (" (pagina geeft status 200)." if target else "."),
+                          [link] if link else _urls(legal), _link_details(target))
         elif fetched:
             out[key] = _r("error" if kind == "privacy" else "warning", f"Geen {label} gevonden op de site.")
         else:
             out[key] = _r("unknown", "Geen pagina's opgehaald.")
-    contact_link = _first_link(fetched, "contact") or next((p.url for p in by_type.get("contact", [])), None)
+    linked_contact = _first_link(fetched, "contact")
+    contact_link = linked_contact or next((p.url for p in by_type.get("contact", [])), None)
+    contact_target = (_link_target(linked_contact, pages_by_key, checked_links.get("contact"))
+                      if linked_contact else None)
+    contact_problem = _link_problem(contact_target, "de contactpagina")
     has_phone_or_mail = bool(site_nap.get("telefoon") or site_nap.get("e-mail"))
-    if contact_link and has_phone_or_mail:
+    if contact_problem:
+        out["trust_contact"] = _r(contact_problem[0], contact_problem[1], [contact_link] + nap_evidence,
+                                  _link_details(contact_target))
+    elif contact_link and has_phone_or_mail:
         out["trust_contact"] = _r("ok", "Contactpagina en telefoon/e-mail gevonden.", [contact_link] + nap_evidence)
     elif contact_link or has_phone_or_mail:
         out["trust_contact"] = _r("warning", "Contactgegevens maar deels gevonden" + (" (geen telefoon of e-mail in de HTML)." if contact_link else " (geen contactpagina)."),
@@ -542,23 +1021,40 @@ def evaluate_checklist(
 
     sitemap_pages = [p for p in pages if p.in_sitemap]
     if not sitemap_pages:
-        out["sitemap_exclusions"] = _r("unknown", "Geen sitemap-URL's in de scan (pagina's zijn gecrawld).")
+        for key in ("sitemap_exclusions", "sitemap_parameter_urls", "sitemap_archive_urls", "sitemap_expired_jobs"):
+            out[key] = _r("unknown", "Geen sitemap-URL's in de scan (pagina's zijn gecrawld).")
     else:
         now = _now()
+        # K2.1–K2.3: elk een eigen punt (en actiepunt) met de URL's in de details.
+        parameter_urls = [p for p in sitemap_pages if "?" in p.url]
+        archives = [p for p in sitemap_pages if _TAG_AUTHOR_RE.search((p.path or "").lower())]
+        paginated_in_sitemap = [p for p in sitemap_pages if is_pagination(p.url) and p not in archives]
+        expired = [p for p in sitemap_pages if _expired_job(p, now)]
+        for key, label, none_label, members, extra in (
+            ("sitemap_parameter_urls", "parameter-URL('s)", "parameter-URL's", parameter_urls, {}),
+            ("sitemap_archive_urls", "tag-, auteurs- of paginatie-URL('s)", "tag-, auteurs- of paginatie-URL's",
+             archives + paginated_in_sitemap, {"archives": len(archives), "pagination": len(paginated_in_sitemap)}),
+            ("sitemap_expired_jobs", "verlopen vacature(s)", "verlopen vacatures", expired, {}),
+        ):
+            if not members:
+                out[key] = _r("ok", f"Geen {none_label} in de sitemap.")
+                continue
+            out[key] = _r("error" if len(members) > 10 else "warning",
+                          f"De sitemap bevat {len(members)} {label}.", _urls(members),
+                          {"pages": len(members), **{k: v for k, v in extra.items() if v},
+                           "urls": [p.url for p in members[:50]]})
+
+        # K2.4: noindex, canonical elders, redirect/fout en robots.txt (fase 1 heeft hier actiepunten voor).
         groups: dict[str, list[LaunchScanPage]] = {
             "noindex": [p for p in sitemap_pages if "noindex" in (p.indexability_reason or "")],
             "canonical elders": [p for p in sitemap_pages if p.indexability_reason == "Canonical naar andere URL"],
             "redirect/fout": [p for p in sitemap_pages if p.redirect_chain or (final_status(p) or 0) >= 400 or p.status_code is None],
-            "parameter-URL": [p for p in sitemap_pages if "?" in p.url],
-            "tag-/auteursarchief": [p for p in sitemap_pages if re.search(r"/(tag|tags|author|auteur)/", p.path.lower())],
-            "paginatie": [p for p in sitemap_pages if is_pagination(p.url)],
-            "verlopen vacature": [p for p in sitemap_pages if _expired_job(p, now)],
             # Zelfde selectie als het fase 1-actiepunt robots_blocked_in_sitemap.
             "geblokkeerd door robots.txt": [p for p, _ in robots_blocked_in_sitemap(pages, ai_checks)],
         }
         bad = {k: v for k, v in groups.items() if v}
         if not bad:
-            out["sitemap_exclusions"] = _r("ok", f"De sitemap ({len(sitemap_pages)} URL's) bevat geen URL's die eruit horen.")
+            out["sitemap_exclusions"] = _r("ok", f"De sitemap ({len(sitemap_pages)} URL's) bevat geen noindex-, redirect- of foutpagina's.")
         else:
             summary = ", ".join(f"{len(v)}× {k}" for k, v in bad.items())
             evidence = [f"{k}: {p.url}" for k, v in bad.items() for p in v[:5]]
@@ -629,35 +1125,58 @@ def evaluate_checklist(
             out["click_depth"] = _r("error" if unreachable else "warning", f"Van de {len(targets)} {scope}: " + "; ".join(parts) + ".",
                                     [f"{p.url} (diepte {p.click_depth if p.click_depth is not None else '∞'})" for p in (deep + unreachable)][:MAX_EVIDENCE_URLS])
 
-    paginated = [p for p in ok_html if is_pagination(p.url)]
-    linked_pagination = sorted({link for p in fetched for link in (p.outlinks or []) if is_pagination(link)})
-    if not paginated and not linked_pagination:
-        out["pagination"] = _r("nvt", "Geen paginatie-URL's gevonden.")
-    elif paginated:
-        bad_pag = [p for p in paginated if p.indexability_reason == "Canonical naar andere URL"]
-        noindex_pag = [p for p in paginated if "noindex" in (p.indexability_reason or "")]
-        if bad_pag:
-            out["pagination"] = _r("warning", f"{len(bad_pag)} paginatiepagina's hebben een canonical naar een andere URL (meestal pagina 1); gebruik een canonical naar zichzelf.", _urls(bad_pag))
-        else:
-            msg = f"{len(paginated)} paginatiepagina's gecontroleerd; canonicals verwijzen naar zichzelf."
-            if noindex_pag:
-                msg += f" {len(noindex_pag)} staan op noindex (bewuste keuze?)."
-            out["pagination"] = _r("ok", msg, _urls(paginated))
-    else:
-        out["pagination"] = _r("info", f"{len(linked_pagination)} paginatie-URL's gelinkt, maar niet gescand (niet in sitemap). Controleer canonical en indexatie handmatig.",
-                               linked_pagination[:MAX_EVIDENCE_URLS])
+    out["pagination"] = _pagination_result(pages, ok_html, fetched)
 
+    # K10–K12 tellen linkende pagina's uit de opgeslagen outlinks. Nofollow per link staat er
+    # pas sinds ronde 4 in (`signals["nofollow_outlinks"]`); zonder die gegevens telt K10 alle
+    # links (zoals voorheen) en is K11 niet te beoordelen.
+    nofollow_known = any(_nofollow_list(p) is not None for p in fetched)
+    link_keys = ("orphan_pages", "single_inlink", "nofollow_inlinks", "nonindexable_inlinks")
     if not has_graph:
-        out["orphan_pages"] = _r("unknown", "Linkgraaf niet beschikbaar.")
+        for key in link_keys:
+            out[key] = _r("unknown", "Linkgraaf niet beschikbaar.")
     elif discovery_source != "sitemap":
         out["orphan_pages"] = _r("nvt", "Pagina's zijn gevonden door te crawlen, dus elke pagina heeft per definitie een interne link.")
+        for key in link_keys[1:]:
+            out[key] = _r("nvt", "Pagina's zijn gevonden door te crawlen; het aantal interne links per pagina is dan niet volledig.")
     else:
         orphans = [p for p in indexable if p.in_sitemap and (p.inlinks or 0) == 0
                    and not is_home_page(p) and p.page_type != "archief"]
-        out["orphan_pages"] = (
-            _r("warning" if len(orphans) < 10 else "error", f"{len(orphans)} pagina's staan in de sitemap maar krijgen geen enkele interne link.", _urls(orphans))
-            if orphans else _r("ok", "Geen verweesde pagina's gevonden.")
+        out["orphan_pages"] = _orphans_result(orphans)
+        graph = _page_graph(pages, home)
+        candidates = [p for p in indexable if not is_home_page(p)]
+        if nofollow_known:
+            single = [p for p in candidates if graph.dofollow_inlinks.get(p.id) == 1]
+            label = "dofollow interne link"
+        else:
+            single = [p for p in candidates if p.inlinks == 1]
+            label = "interne link (nofollow niet vastgelegd in deze scan: alle links geteld)"
+        out["single_inlink"] = (
+            _r("warning", f"{len(single)} pagina's krijgen maar één {label}.", _urls(single),
+               {"pages": len(single), "nofollow_known": nofollow_known})
+            if single else _r("ok", f"Geen pagina's met maar één {label}.")
         )
+        if nofollow_known:
+            nofollow_only = [p for p in candidates if graph.inlinks.get(p.id, 0) > 0 and graph.dofollow_inlinks.get(p.id, 0) == 0]
+            out["nofollow_inlinks"] = (
+                _r("warning", f"{len(nofollow_only)} pagina's krijgen alleen interne links met rel=\"nofollow\".",
+                   [f"{p.url} ({graph.inlinks[p.id]} nofollow-link(s))" for p in nofollow_only][:MAX_EVIDENCE_URLS],
+                   {"pages": len(nofollow_only), "urls": [p.url for p in nofollow_only[:50]]})
+                if nofollow_only else _r("ok", "Geen pagina's met alleen nofollow interne links.")
+            )
+        else:
+            out["nofollow_inlinks"] = _r("unknown", "Nofollow per link is bij deze scan niet vastgelegd. Draai fase 2 opnieuw.")
+        from_nonindexable = [p for p in candidates
+                             if graph.inlinks.get(p.id, 0) > 0 and graph.indexable_inlinks.get(p.id, 0) == 0]
+        out["nonindexable_inlinks"] = (
+            _r("warning", f"{len(from_nonindexable)} pagina's krijgen alleen links vanaf niet-indexeerbare pagina's "
+                          "(noindex, canonical elders of foutpagina).",
+               [f"{p.url} ({graph.inlinks[p.id]} linkende pagina('s))" for p in from_nonindexable][:MAX_EVIDENCE_URLS],
+               {"pages": len(from_nonindexable), "urls": [p.url for p in from_nonindexable[:50]]})
+            if from_nonindexable else _r("ok", "Geen pagina's die alleen links van niet-indexeerbare pagina's krijgen.")
+        )
+
+    out["uncrawlable_links"] = _uncrawlable_result(fetched)
 
     thin = [p for p in indexable if thin_content_check(p)[0] and p.page_type not in EXCLUDED_THIN_TYPES
             and not is_home_page(p)]
@@ -728,27 +1247,40 @@ def evaluate_checklist(
         else:
             out["ai_access_cdn"] = _r("ok", f"Geen user-agent-blokkade gevonden{cdn}. Let op: IP-blokkades zijn zo niet te zien.", evidence, ba)
 
+    # B3: de homepage komt uit de fase 1-check (actiepunt ai_ssr_content); de subpagina's (B3.1)
+    # hebben een eigen punt.
     ssr = ai_by_key.get("ssr_content")
-    low_text = [p for p in indexable if (p.word_count or 0) < 150 and p.page_type in {"dienst", "product", "blog", "over_ons"}]
-    hidden_heavy = [p for p in fetched if (_sig(p).get("hidden_blocks") or 0) >= 8]
-    # Accordions/tabs zijn alleen een probleem als de tekst er niet in de HTML staat.
-    hidden_thin = [p for p in hidden_heavy if (p.word_count or 0) < THIN_CONTENT_WORDS]
-    problems = []
     if ssr and ssr.get("status") != "ok":
-        problems.append(ssr.get("message") or "Homepage heeft weinig tekst in de server-HTML.")
+        out["ssr_content"] = _r("warning", ssr.get("message") or "Homepage heeft weinig tekst in de server-HTML.",
+                                details=ssr.get("details"))
+    elif ssr:
+        out["ssr_content"] = _r("ok", ssr.get("message") or "Content van de homepage staat in de server-HTML.")
+    elif fetched:
+        out["ssr_content"] = _r("ok", "Content staat in de server-HTML.")
+    else:
+        out["ssr_content"] = _r("unknown", "Niet gecontroleerd.")
+
+    low_text = [p for p in indexable if (p.word_count or 0) < 150 and p.page_type in {"dienst", "product", "blog", "over_ons"}]
+    hidden_heavy = [p for p in fetched if (_sig(p).get("hidden_blocks") or 0) >= 8 and not is_home_page(p)]
+    # Accordions/tabs zijn alleen een probleem als de tekst er niet in de HTML staat.
+    hidden_thin = [p for p in hidden_heavy if (p.word_count or 0) < THIN_CONTENT_WORDS and p not in low_text]
+    problems = []
     if low_text:
-        problems.append(f"{len(low_text)} belangrijke pagina's hebben < 150 woorden in de ruwe HTML.")
+        problems.append(f"{len(low_text)} dienst-, product-, blog- of over-ons-pagina's hebben < 150 woorden in de ruwe HTML.")
     if hidden_thin:
         problems.append(f"{len(hidden_thin)} pagina's hebben veel klik-om-te-openen-blokken én weinig tekst in de HTML; content wordt mogelijk pas na een klik geladen.")
     if problems:
-        out["ssr_content"] = _r("warning", " ".join(problems), _urls(low_text + hidden_thin))
-    elif ssr or fetched:
-        msg = (ssr or {}).get("message") or "Content staat in de server-HTML."
+        out["ssr_subpages"] = _r("warning", " ".join(problems),
+                                 [f"{p.url} ({p.word_count or 0} woorden)" for p in low_text + hidden_thin][:MAX_EVIDENCE_URLS],
+                                 {"pages": len(low_text) + len(hidden_thin), "few_words": len(low_text),
+                                  "behind_click": len(hidden_thin)})
+    elif indexable or fetched:
+        msg = "Dienst-, product-, blog- en over-ons-pagina's hebben genoeg tekst in de server-HTML."
         if hidden_heavy:
             msg += f" {len(hidden_heavy)} pagina's gebruiken accordions/tabs; de tekst staat wel in de HTML."
-        out["ssr_content"] = _r("ok", msg, _urls(hidden_heavy))
+        out["ssr_subpages"] = _r("ok", msg, _urls(hidden_heavy))
     else:
-        out["ssr_content"] = _r("unknown", "Niet gecontroleerd.")
+        out["ssr_subpages"] = _r("unknown", "Niet gecontroleerd.")
 
     out["bing_webmaster"] = _r("info", "Controleer in Bing Webmaster Tools of de site geverifieerd is en de sitemap is ingediend (of importeer vanuit Google Search Console).")
     plugins = sorted({pl for p in fetched for pl in (_sig(p).get("plugins") or [])})

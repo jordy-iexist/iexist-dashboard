@@ -1,6 +1,6 @@
 "use client"
 
-import { ChevronLeft, ChevronRight, ExternalLink, Search } from "lucide-react"
+import { ChevronLeft, ChevronRight, ExternalLink, Loader2, Search, Sparkles } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -8,7 +8,17 @@ import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { CwvBadge, HttpStatusBadge, Pill, SEGMENTED } from "@/components/livegang/shared"
-import { apiFetch, formatCount, type LaunchScanIssue, type LaunchScanPage } from "@/lib/launch-checklist"
+import {
+  AI_REVIEW_MAX_PAGES,
+  apiFetch,
+  ApiError,
+  canAiReview,
+  formatCount,
+  formatDateTime,
+  type LaunchScanIssue,
+  type LaunchScanPage,
+  type PageAiReview,
+} from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
 
 const FILTERS: { value: string; label: string }[] = [
@@ -43,7 +53,74 @@ function lengthTone(length: number | null, min: number, max: number) {
   return "text-muted-foreground"
 }
 
-export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; hasAhrefs?: boolean }) {
+function pagesLabel(count: number): string {
+  return count === 1 ? "1 pagina" : `${formatCount(count)} pagina's`
+}
+
+const AI_REVIEW_EXPLAINER =
+  "Claude leest de tekst van de gekozen pagina's en controleert spelling, AI-gehalte (een inschatting) en relevantie. De uitkomst komt bij de actiepunten."
+const AI_REVIEW_UNAVAILABLE = "AI-beoordeling is niet beschikbaar: er is geen Claude-sleutel ingesteld op de server."
+const AI_REVIEW_RUNNING = "Er loopt al een AI-beoordeling."
+
+/** Waarom een rij geen vinkje voor de AI-beoordeling heeft (alleen HTML-pagina's met status 200). */
+function notReviewableReason(page: LaunchScanPage): string {
+  if (page.status_code !== 200) {
+    const status = page.status_code === null ? "Pagina niet geladen" : `Status ${page.status_code}`
+    return `${status}: alleen pagina's met status 200 kunnen worden beoordeeld.`
+  }
+  return "Geen HTML-pagina: alleen HTML-pagina's met status 200 kunnen worden beoordeeld."
+}
+
+/** Label bij een al beoordeelde pagina, met alleen de uitkomsten die opvallen. */
+function AiReviewLabels({ review }: { review: PageAiReview }) {
+  const when = formatDateTime(review.reviewed_at)
+  if (review.status === "failed") {
+    return (
+      <div className="mt-1 flex flex-wrap gap-1" title={`AI-beoordeling mislukt op ${when}`}>
+        <Pill tone="red">Beoordeling mislukt</Pill>
+      </div>
+    )
+  }
+  const findings: { tone: "amber" | "red"; text: string }[] = []
+  if (review.spelling_count > 0) {
+    findings.push({ tone: "amber", text: review.spelling_count === 1 ? "1 taalfout" : `${formatCount(review.spelling_count)} taalfouten` })
+  }
+  if (review.ai_likelihood === "hoog") findings.push({ tone: "amber", text: "AI-gehalte hoog" })
+  if (review.relevance === "laag") findings.push({ tone: "red", text: "relevantie laag" })
+  else if (review.relevance === "matig") findings.push({ tone: "amber", text: "relevantie matig" })
+  return (
+    <div className="mt-1 flex flex-wrap gap-1" title={`AI-beoordeeld op ${when}`}>
+      <Pill>AI-beoordeeld</Pill>
+      {findings.map((f) => (
+        <Pill key={f.text} tone={f.tone}>{f.text}</Pill>
+      ))}
+    </div>
+  )
+}
+
+/** Bediening van de AI-beoordeling; de nulmeting start hem en houdt de voortgang bij. */
+export type InventoryAiReview = {
+  /** Op de server is een Claude-sleutel ingesteld. */
+  available: boolean
+  /** Er loopt al een beoordeling: geen tweede starten. */
+  active: boolean
+  /** Start de beoordeling; gooit bij een fout (ApiError met de HTTP-status). */
+  onStart: (pageIds: string[]) => Promise<void>
+}
+
+export function InventoryTab({
+  scanId,
+  hasAhrefs = false,
+  refreshKey = 0,
+  aiReview,
+}: {
+  scanId: string
+  hasAhrefs?: boolean
+  /** Bij een nieuwe waarde de bladzijde opnieuw ophalen (bijv. de AI-beoordeling is klaar). */
+  refreshKey?: number
+  /** Ontbreekt bij een backend zonder AI-beoordeling (of een scan die nog loopt): dan geen vinkjes. */
+  aiReview?: InventoryAiReview
+}) {
   const [filter, setFilter] = useState("")
   const [search, setSearch] = useState("")
   const [debounced, setDebounced] = useState("")
@@ -51,6 +128,18 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
   const [data, setData] = useState<{ pages: LaunchScanPage[]; total: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchScanPage | null>(null)
+  // Gekozen pagina's voor de AI-beoordeling; blijft staan bij bladeren en filteren.
+  const [chosen, setChosen] = useState<Set<string>>(new Set())
+  // Laatst gewoon aangeklikte rij; Shift+klik kiest vanaf hier (binnen deze bladzijde).
+  const [anchor, setAnchor] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [startMessage, setStartMessage] = useState<{ tone: "neutral" | "amber" | "red"; text: string } | null>(null)
+  // Is de beoordeling klaar (nieuwe refreshKey), dan klopt "gestart …" niet meer: melding weg.
+  const [seenRefreshKey, setSeenRefreshKey] = useState(refreshKey)
+  if (refreshKey !== seenRefreshKey) {
+    setSeenRefreshKey(refreshKey)
+    setStartMessage(null)
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -72,7 +161,87 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
     return () => {
       cancelled = true
     }
-  }, [scanId, filter, debounced, offset])
+  }, [scanId, filter, debounced, offset, refreshKey])
+
+  const reviewable = (data?.pages ?? []).filter(canAiReview)
+  const pageChosenCount = reviewable.filter((p) => chosen.has(p.id)).length
+  const allPageChosen = reviewable.length > 0 && pageChosenCount === reviewable.length
+  const tooMany = chosen.size > AI_REVIEW_MAX_PAGES
+
+  /**
+   * Vinkje aangeklikt (zoals bij de actiepunten). Zonder Shift (of zonder anker op deze bladzijde) één rij
+   * aan/uit en wordt dit het anker. Met Shift krijgen alle beoordeelbare rijen tussen anker en klik de nieuwe
+   * stand van de aangeklikte rij; het anker blijft.
+   */
+  function toggleChosen(id: string, shift: boolean) {
+    const ids = reviewable.map((p) => p.id)
+    const target = ids.indexOf(id)
+    if (target < 0) return
+    const from = shift && anchor ? ids.indexOf(anchor) : -1
+    const range = from < 0 ? [id] : ids.slice(Math.min(from, target), Math.max(from, target) + 1)
+    setChosen((prev) => {
+      const next = new Set(prev)
+      const deselect = prev.has(id)
+      for (const rangeId of range) {
+        if (deselect) next.delete(rangeId)
+        else next.add(rangeId)
+      }
+      return next
+    })
+    if (from < 0) setAnchor(id)
+  }
+
+  /** Vinkje in de kop: alle beoordeelbare rijen op deze bladzijde aan of uit. */
+  function togglePageChosen() {
+    setChosen((prev) => {
+      const next = new Set(prev)
+      for (const page of reviewable) {
+        if (allPageChosen) next.delete(page.id)
+        else next.add(page.id)
+      }
+      return next
+    })
+  }
+
+  function clearChosen() {
+    setChosen(new Set())
+    setAnchor(null)
+    setStartMessage(null)
+  }
+
+  async function startReview() {
+    if (!aiReview || chosen.size === 0) return
+    const ids = [...chosen]
+    setStarting(true)
+    setStartMessage(null)
+    try {
+      await aiReview.onStart(ids)
+      setChosen(new Set())
+      setAnchor(null)
+      setStartMessage({
+        tone: "neutral",
+        text: `AI-beoordeling gestart voor ${pagesLabel(ids.length)}. De voortgang staat bovenaan bij de scan.`,
+      })
+    } catch (err) {
+      setStartMessage(
+        err instanceof ApiError && err.status === 409
+          ? { tone: "amber", text: AI_REVIEW_RUNNING }
+          : { tone: "red", text: (err as Error).message }
+      )
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const startDisabledReason = !aiReview
+    ? null
+    : !aiReview.available
+      ? AI_REVIEW_UNAVAILABLE
+      : aiReview.active
+        ? AI_REVIEW_RUNNING
+        : tooMany
+          ? `Je hebt ${pagesLabel(chosen.size)} gekozen; maximaal ${AI_REVIEW_MAX_PAGES} per keer.`
+          : null
 
   return (
     <div className="space-y-4">
@@ -101,10 +270,54 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
 
       {error && <Notice tone="red">{error}</Notice>}
 
+      {aiReview && chosen.size > 0 && (
+        <div className="space-y-1.5 rounded-xl border bg-[#f9fafb] px-4 py-2 text-sm dark:bg-muted/50">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-medium">{pagesLabel(chosen.size)} gekozen</span>
+            <Button
+              size="sm"
+              className="font-semibold"
+              disabled={starting || startDisabledReason !== null}
+              title={startDisabledReason ?? undefined}
+              onClick={() => void startReview()}
+            >
+              {starting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
+              {tooMany ? `Maximaal ${AI_REVIEW_MAX_PAGES} pagina's per keer` : "AI-beoordeling"}
+            </Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2" onClick={clearChosen}>
+              Selectie wissen
+            </Button>
+            {chosen.size <= 1 && <span className="text-xs text-muted-foreground">Tip: Shift+klik kiest een reeks</span>}
+          </div>
+          <p className="text-xs text-muted-foreground">{AI_REVIEW_EXPLAINER}</p>
+          {!aiReview.available ? (
+            <p className="text-xs text-amber-700 dark:text-amber-400">{AI_REVIEW_UNAVAILABLE}</p>
+          ) : aiReview.active ? (
+            <p className="text-xs text-muted-foreground">{AI_REVIEW_RUNNING} Wacht tot die klaar is.</p>
+          ) : null}
+        </div>
+      )}
+      {aiReview && startMessage && <Notice tone={startMessage.tone}>{startMessage.text}</Notice>}
+
       <div className="overflow-x-auto rounded-xl border bg-card p-2">
         <table className={cn("w-full text-[13px]", hasAhrefs ? "min-w-[1040px]" : "min-w-[900px]")}>
           <thead>
             <tr>
+              {aiReview && (
+                <th scope="col" className={cn(th, "w-8")}>
+                  <input
+                    type="checkbox"
+                    checked={allPageChosen}
+                    ref={(el) => {
+                      if (el) el.indeterminate = pageChosenCount > 0 && !allPageChosen
+                    }}
+                    disabled={reviewable.length === 0}
+                    onChange={togglePageChosen}
+                    aria-label="Kies alle beoordeelbare pagina's op deze bladzijde voor AI-beoordeling"
+                    title="Kies alle beoordeelbare pagina's op deze bladzijde"
+                  />
+                </th>
+              )}
               <th scope="col" className={th}>URL</th>
               <th scope="col" className={th}>Status</th>
               {hasAhrefs && (
@@ -124,13 +337,48 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
           </thead>
           <tbody>
             {data?.pages.map((page) => (
-              <tr key={page.id} onClick={() => setSelected(page)} className="cursor-pointer hover:bg-muted/40">
+              <tr
+                key={page.id}
+                onClick={() => setSelected(page)}
+                className={cn("cursor-pointer hover:bg-muted/40", chosen.has(page.id) && "bg-primary/5")}
+              >
+                {aiReview && (
+                  // Klikken in deze cel opent het detailpaneel niet.
+                  <td className={cn(td, "w-8")} onClick={(e) => e.stopPropagation()}>
+                    {canAiReview(page) ? (
+                      <input
+                        type="checkbox"
+                        checked={chosen.has(page.id)}
+                        onClick={(e) => toggleChosen(page.id, e.shiftKey)}
+                        onChange={() => {}}
+                        // Shift+klik mag geen tekst tussen de rijen selecteren.
+                        onMouseDown={(e) => {
+                          if (e.shiftKey) e.preventDefault()
+                        }}
+                        aria-label={`Kies ${page.path} voor AI-beoordeling`}
+                      />
+                    ) : (
+                      // Een uitgeschakeld element toont in sommige browsers geen title: ook op de omhullende span.
+                      <span title={notReviewableReason(page)} className="inline-flex">
+                        <input
+                          type="checkbox"
+                          disabled
+                          checked={false}
+                          onChange={() => {}}
+                          title={notReviewableReason(page)}
+                          aria-label={`${page.path} kan niet worden beoordeeld: ${notReviewableReason(page)}`}
+                        />
+                      </span>
+                    )}
+                  </td>
+                )}
                 <td className={cn(td, "max-w-[280px]")}>
                   <p className="truncate font-medium" title={page.url}>{page.path}</p>
                   {page.final_url && page.redirect_chain?.length ? (
                     <p className="truncate text-xs text-muted-foreground">→ {page.final_url}</p>
                   ) : null}
                   {page.ahrefs?.source === "ahrefs" && <Pill tone="blue">Niet in crawl</Pill>}
+                  {page.ai_review && <AiReviewLabels review={page.ai_review} />}
                 </td>
                 <td className={td}><HttpStatusBadge status={page.status_code} error={page.error} /></td>
                 {hasAhrefs && (
@@ -169,7 +417,7 @@ export function InventoryTab({ scanId, hasAhrefs = false }: { scanId: string; ha
             ))}
             {data && data.pages.length === 0 && (
               <tr>
-                <td colSpan={hasAhrefs ? 11 : 9} className="px-2 py-8 text-center text-[13px] text-muted-foreground">Geen URL&apos;s voor dit filter.</td>
+                <td colSpan={(hasAhrefs ? 11 : 9) + (aiReview ? 1 : 0)} className="px-2 py-8 text-center text-[13px] text-muted-foreground">Geen URL&apos;s voor dit filter.</td>
               </tr>
             )}
           </tbody>

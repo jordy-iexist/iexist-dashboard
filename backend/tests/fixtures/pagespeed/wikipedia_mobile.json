@@ -1,0 +1,741 @@
+{
+ "_note": "Ingekort echt antwoord van de PageSpeed Insights API v5 (mobile, category=performance) voor https://www.wikipedia.org/, opgehaald 2026-12-10. Alleen de audits die pagespeed.py gebruikt; descriptions weggelaten.",
+ "loadingExperience": {
+  "id": "https://www.wikipedia.org/",
+  "metrics": {
+   "CUMULATIVE_LAYOUT_SHIFT_SCORE": {
+    "percentile": 0,
+    "distributions": [
+     {
+      "min": 0,
+      "max": 10,
+      "proportion": 0.9874
+     },
+     {
+      "min": 10,
+      "max": 25,
+      "proportion": 0.0103
+     },
+     {
+      "min": 25,
+      "proportion": 0.0023
+     }
+    ],
+    "category": "FAST"
+   },
+   "EXPERIMENTAL_TIME_TO_FIRST_BYTE": {
+    "percentile": 541,
+    "distributions": [
+     {
+      "min": 0,
+      "max": 800,
+      "proportion": 0.8494
+     },
+     {
+      "min": 800,
+      "max": 1800,
+      "proportion": 0.1066
+     },
+     {
+      "min": 1800,
+      "proportion": 0.044
+     }
+    ],
+    "category": "FAST"
+   },
+   "FIRST_CONTENTFUL_PAINT_MS": {
+    "percentile": 1141,
+    "distributions": [
+     {
+      "min": 0,
+      "max": 1800,
+      "proportion": 0.8757
+     },
+     {
+      "min": 1800,
+      "max": 3000,
+      "proportion": 0.0808
+     },
+     {
+      "min": 3000,
+      "proportion": 0.0435
+     }
+    ],
+    "category": "FAST"
+   },
+   "INTERACTION_TO_NEXT_PAINT": {
+    "percentile": 97,
+    "distributions": [
+     {
+      "min": 0,
+      "max": 200,
+      "proportion": 0.9373
+     },
+     {
+      "min": 200,
+      "max": 500,
+      "proportion": 0.0498
+     },
+     {
+      "min": 500,
+      "proportion": 0.013
+     }
+    ],
+    "category": "FAST"
+   },
+   "LARGEST_CONTENTFUL_PAINT_MS": {
+    "percentile": 1262,
+    "distributions": [
+     {
+      "min": 0,
+      "max": 2500,
+      "proportion": 0.9157
+     },
+     {
+      "min": 2500,
+      "max": 4000,
+      "proportion": 0.0536
+     },
+     {
+      "min": 4000,
+      "proportion": 0.0307
+     }
+    ],
+    "category": "FAST"
+   }
+  },
+  "overall_category": "FAST",
+  "initial_url": "https://www.wikipedia.org/"
+ },
+ "lighthouseResult": {
+  "lighthouseVersion": "13.7.0",
+  "requestedUrl": "https://www.wikipedia.org/",
+  "finalDisplayedUrl": "https://www.wikipedia.org/",
+  "categories": {
+   "performance": {
+    "id": "performance",
+    "score": 0.99,
+    "auditRefs": [
+     {
+      "id": "first-contentful-paint",
+      "weight": 10,
+      "group": "metrics",
+      "acronym": "FCP"
+     },
+     {
+      "id": "largest-contentful-paint",
+      "weight": 25,
+      "group": "metrics",
+      "acronym": "LCP"
+     },
+     {
+      "id": "total-blocking-time",
+      "weight": 30,
+      "group": "metrics",
+      "acronym": "TBT"
+     },
+     {
+      "id": "cumulative-layout-shift",
+      "weight": 25,
+      "group": "metrics",
+      "acronym": "CLS"
+     },
+     {
+      "id": "speed-index",
+      "weight": 10,
+      "group": "metrics",
+      "acronym": "SI"
+     },
+     {
+      "id": "cache-insight",
+      "weight": 0,
+      "group": "insights"
+     },
+     {
+      "id": "document-latency-insight",
+      "weight": 0,
+      "group": "insights"
+     },
+     {
+      "id": "image-delivery-insight",
+      "weight": 0,
+      "group": "insights"
+     },
+     {
+      "id": "lcp-discovery-insight",
+      "weight": 0,
+      "group": "insights"
+     },
+     {
+      "id": "network-dependency-tree-insight",
+      "weight": 0,
+      "group": "insights"
+     },
+     {
+      "id": "render-blocking-insight",
+      "weight": 0,
+      "group": "insights"
+     },
+     {
+      "id": "interactive",
+      "weight": 0,
+      "group": "hidden",
+      "acronym": "TTI"
+     },
+     {
+      "id": "max-potential-fid",
+      "weight": 0,
+      "group": "hidden"
+     },
+     {
+      "id": "unused-css-rules",
+      "weight": 0,
+      "group": "diagnostics"
+     },
+     {
+      "id": "unused-javascript",
+      "weight": 0,
+      "group": "diagnostics"
+     },
+     {
+      "id": "total-byte-weight",
+      "weight": 0,
+      "group": "diagnostics"
+     },
+     {
+      "id": "unsized-images",
+      "weight": 0,
+      "group": "diagnostics"
+     },
+     {
+      "id": "server-response-time",
+      "weight": 0,
+      "group": "hidden"
+     }
+    ]
+   }
+  },
+  "audits": {
+   "largest-contentful-paint": {
+    "id": "largest-contentful-paint",
+    "title": "Largest Contentful Paint",
+    "score": 1,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "1.2 s",
+    "numericValue": 1206,
+    "numericUnit": "millisecond"
+   },
+   "cumulative-layout-shift": {
+    "id": "cumulative-layout-shift",
+    "title": "Cumulative Layout Shift",
+    "score": 1,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "0.001",
+    "details": {
+     "items": [
+      {
+       "cumulativeLayoutShiftMainFrame": 0.0005049244901665216,
+       "newEngineResultDiffered": false,
+       "newEngineResult": {
+        "cumulativeLayoutShiftMainFrame": 0.0005049244901665216,
+        "cumulativeLayoutShift": 0.0005049244901665216
+       }
+      }
+     ],
+     "type": "debugdata"
+    },
+    "numericValue": 0.0005049244901665216,
+    "numericUnit": "unitless"
+   },
+   "total-blocking-time": {
+    "id": "total-blocking-time",
+    "title": "Total Blocking Time",
+    "score": 0.98,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "110 ms",
+    "numericValue": 107,
+    "numericUnit": "millisecond"
+   },
+   "first-contentful-paint": {
+    "id": "first-contentful-paint",
+    "title": "First Contentful Paint",
+    "score": 1,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "0.9 s",
+    "numericValue": 936,
+    "numericUnit": "millisecond"
+   },
+   "speed-index": {
+    "id": "speed-index",
+    "title": "Speed Index",
+    "score": 1,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "1.9 s",
+    "numericValue": 1874.3983746521296,
+    "numericUnit": "millisecond"
+   },
+   "server-response-time": {
+    "id": "server-response-time",
+    "title": "Initial server response time was short",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "displayValue": "Root document took 120 ms",
+    "metricSavings": {
+     "LCP": 0,
+     "FCP": 0
+    },
+    "details": {
+     "headings": [
+      {
+       "valueType": "url",
+       "key": "url",
+       "label": "URL"
+      },
+      {
+       "valueType": "timespanMs",
+       "key": "responseTime",
+       "label": "Time Spent"
+      }
+     ],
+     "overallSavingsMs": 17,
+     "items": [
+      {
+       "responseTime": 117,
+       "url": "https://www.wikipedia.org/"
+      }
+     ],
+     "type": "opportunity"
+    },
+    "numericValue": 117,
+    "numericUnit": "millisecond"
+   },
+   "total-byte-weight": {
+    "id": "total-byte-weight",
+    "title": "Avoids enormous network payloads",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "displayValue": "Total size was 98 KiB",
+    "details": {
+     "type": "table",
+     "sortedBy": [
+      "totalBytes"
+     ],
+     "headings": [
+      {
+       "valueType": "url",
+       "key": "url",
+       "label": "URL"
+      },
+      {
+       "valueType": "bytes",
+       "label": "Transfer Size",
+       "key": "totalBytes"
+      }
+     ],
+     "items": [
+      {
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/img/Wikipedia-logo-v2@2x.png",
+       "totalBytes": 38670
+      },
+      {
+       "url": "https://www.wikipedia.org/",
+       "totalBytes": 30390
+      },
+      {
+       "totalBytes": 19500,
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/img/sprite-e49fbf32.svg"
+      },
+      {
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/js/index-7ecb9c7f8e.js",
+       "totalBytes": 10440
+      },
+      {
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/js/gt-ie9-507b16b6be.js",
+       "totalBytes": 1776
+      }
+     ]
+    },
+    "numericValue": 100776,
+    "numericUnit": "byte"
+   },
+   "interactive": {
+    "id": "interactive",
+    "title": "Time to Interactive",
+    "score": 1,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "1.2 s",
+    "numericValue": 1206,
+    "numericUnit": "millisecond"
+   },
+   "max-potential-fid": {
+    "id": "max-potential-fid",
+    "title": "Max Potential First Input Delay",
+    "score": 0.81,
+    "scoreDisplayMode": "numeric",
+    "displayValue": "160 ms",
+    "numericValue": 157,
+    "numericUnit": "millisecond"
+   },
+   "cache-insight": {
+    "id": "cache-insight",
+    "title": "Use efficient cache lifetimes",
+    "score": 0,
+    "scoreDisplayMode": "metricSavings",
+    "displayValue": "Est savings of 27 KiB",
+    "metricSavings": {
+     "LCP": 150,
+     "FCP": 0
+    },
+    "details": {
+     "headings": [
+      {
+       "label": "Request",
+       "valueType": "url",
+       "key": "url"
+      },
+      {
+       "key": "cacheLifetimeMs",
+       "displayUnit": "duration",
+       "label": "Cache TTL",
+       "valueType": "ms"
+      },
+      {
+       "granularity": 1,
+       "label": "Transfer Size",
+       "valueType": "bytes",
+       "displayUnit": "kb",
+       "key": "totalBytes"
+      }
+     ],
+     "type": "table",
+     "sortedBy": [
+      "wastedBytes"
+     ],
+     "items": [
+      {
+       "totalBytes": 38670,
+       "cacheLifetimeMs": 86400000,
+       "wastedBytes": 15468,
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/img/Wikipedia-logo-v2@2x.png"
+      },
+      {
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/img/sprite-e49fbf32.svg",
+       "cacheLifetimeMs": 86400000,
+       "wastedBytes": 7800,
+       "totalBytes": 19500
+      },
+      {
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/js/index-7ecb9c7f8e.js",
+       "wastedBytes": 4176,
+       "totalBytes": 10440,
+       "cacheLifetimeMs": 86400000
+      },
+      {
+       "totalBytes": 1776,
+       "wastedBytes": 710.4000000000001,
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/js/gt-ie9-507b16b6be.js",
+       "cacheLifetimeMs": 86400000
+      }
+     ],
+     "debugData": {
+      "type": "debugdata",
+      "wastedBytes": 28154.4
+     },
+     "skipSumming": [
+      "cacheLifetimeMs"
+     ]
+    },
+    "numericValue": 28154.4,
+    "numericUnit": "byte"
+   },
+   "image-delivery-insight": {
+    "id": "image-delivery-insight",
+    "title": "Improve image delivery",
+    "score": 0.5,
+    "scoreDisplayMode": "metricSavings",
+    "displayValue": "Est savings of 35 KiB",
+    "metricSavings": {
+     "LCP": 0,
+     "FCP": 0
+    },
+    "details": {
+     "items": [
+      {
+       "wastedBytes": 35962,
+       "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/img/Wikipedia-logo-v2@2x.png",
+       "node": {
+        "type": "node",
+        "lhId": "page-15-IMG",
+        "boundingRect": {
+         "width": 57,
+         "left": 95,
+         "height": 52,
+         "top": 44,
+         "right": 152,
+         "bottom": 96
+        },
+        "nodeLabel": "body#www-wikipedia-org > main > div.central-textlogo > img.central-featured-logo",
+        "snippet": "<img class=\"central-featured-logo\" src=\"https://www.wikipedia.org/portal/wikipedia.org/assets/img/Wikipedia-logo-v…\" srcset=\"portal/wikipedia.org/assets/img/Wikipedia-logo-v2@2x.png 2x\" width=\"200\" height=\"183\" alt=\"\">",
+        "path": "1,HTML,1,BODY,0,MAIN,0,DIV,0,IMG",
+        "selector": "body#www-wikipedia-org > main > div.central-textlogo > img.central-featured-logo"
+       },
+       "subItems": {
+        "type": "subitems",
+        "items": [
+         {
+          "wastedBytes": 13079,
+          "reason": "Using a modern image format (WebP, AVIF) or increasing the image compression could improve this image’s download size"
+         },
+         {
+          "reason": "This image file is larger than it needs to be (400x366) for its displayed dimensions (100x91). Use responsive images to reduce the image download size.",
+          "wastedBytes": 35149
+         }
+        ]
+       },
+       "totalBytes": 37479
+      }
+     ],
+     "headings": [
+      {
+       "valueType": "node",
+       "key": "node"
+      },
+      {
+       "valueType": "url",
+       "subItemsHeading": {
+        "key": "reason",
+        "valueType": "text"
+       },
+       "label": "URL",
+       "key": "url"
+      },
+      {
+       "key": "totalBytes",
+       "valueType": "bytes",
+       "label": "Resource Size"
+      },
+      {
+       "valueType": "bytes",
+       "subItemsHeading": {
+        "valueType": "bytes",
+        "key": "wastedBytes"
+       },
+       "label": "Est Savings",
+       "key": "wastedBytes"
+      }
+     ],
+     "debugData": {
+      "type": "debugdata",
+      "wastedBytes": 35962
+     },
+     "type": "table"
+    },
+    "numericValue": 35962,
+    "numericUnit": "byte"
+   },
+   "document-latency-insight": {
+    "id": "document-latency-insight",
+    "title": "Document request latency",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "metricSavings": {
+     "LCP": 0,
+     "FCP": 0
+    },
+    "details": {
+     "debugData": {
+      "serverResponseTime": 117,
+      "type": "debugdata",
+      "uncompressedResponseBytes": 0,
+      "wastedBytes": 0,
+      "redirectDuration": 0
+     },
+     "type": "checklist",
+     "items": {
+      "serverResponseIsFast": {
+       "label": "Server responds quickly (observed 117 ms)",
+       "value": true
+      },
+      "noRedirects": {
+       "label": "Avoids redirects",
+       "value": true
+      },
+      "usesCompression": {
+       "value": true,
+       "label": "Applies text compression"
+      }
+     }
+    },
+    "numericValue": 0,
+    "numericUnit": "millisecond"
+   },
+   "network-dependency-tree-insight": {
+    "id": "network-dependency-tree-insight",
+    "title": "Network dependency tree",
+    "score": 0,
+    "scoreDisplayMode": "numeric",
+    "metricSavings": {
+     "LCP": 0
+    },
+    "details": {
+     "type": "list",
+     "items": [
+      {
+       "type": "list-section",
+       "value": {
+        "chains": {
+         "F1DDF3D4FFDAFBA32379D546EC9316D7": {
+          "navStartToEndTime": 536,
+          "children": {
+           "26159.4": {
+            "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/js/gt-ie9-507b16b6be.js",
+            "children": {},
+            "transferSize": 1776,
+            "navStartToEndTime": 882
+           },
+           "26159.3": {
+            "isLongest": true,
+            "url": "https://www.wikipedia.org/portal/wikipedia.org/assets/js/index-7ecb9c7f8e.js",
+            "children": {},
+            "transferSize": 10440,
+            "navStartToEndTime": 890
+           }
+          },
+          "isLongest": true,
+          "url": "https://www.wikipedia.org/",
+          "transferSize": 30390
+         }
+        },
+        "longestChain": {
+         "duration": 890
+        },
+        "type": "network-tree"
+       }
+      }
+     ]
+    }
+   },
+   "unsized-images": {
+    "id": "unsized-images",
+    "title": "Image elements have explicit `width` and `height`",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "metricSavings": {
+     "CLS": 0
+    },
+    "details": {
+     "items": [],
+     "type": "table",
+     "headings": [
+      {
+       "key": "node",
+       "valueType": "node"
+      },
+      {
+       "key": "url",
+       "label": "URL",
+       "valueType": "url"
+      }
+     ]
+    }
+   },
+   "render-blocking-insight": {
+    "id": "render-blocking-insight",
+    "title": "Render-blocking requests",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "metricSavings": {
+     "LCP": 0,
+     "FCP": 0
+    },
+    "details": {
+     "items": [],
+     "type": "table",
+     "headings": [
+      {
+       "label": "URL",
+       "valueType": "url",
+       "key": "url"
+      },
+      {
+       "label": "Transfer Size",
+       "valueType": "bytes",
+       "key": "totalBytes"
+      },
+      {
+       "label": "Duration",
+       "key": "wastedMs",
+       "valueType": "timespanMs"
+      }
+     ]
+    },
+    "numericValue": 0,
+    "numericUnit": "millisecond"
+   },
+   "unused-javascript": {
+    "id": "unused-javascript",
+    "title": "Reduce unused JavaScript",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "metricSavings": {
+     "LCP": 0,
+     "FCP": 0
+    },
+    "details": {
+     "items": [],
+     "headings": [],
+     "overallSavingsBytes": 0,
+     "sortedBy": [
+      "wastedBytes"
+     ],
+     "overallSavingsMs": 0,
+     "type": "opportunity",
+     "debugData": {
+      "type": "debugdata",
+      "metricSavings": {
+       "LCP": 0,
+       "FCP": 0
+      }
+     }
+    },
+    "numericValue": 0,
+    "numericUnit": "millisecond"
+   },
+   "unused-css-rules": {
+    "id": "unused-css-rules",
+    "title": "Reduce unused CSS",
+    "score": 1,
+    "scoreDisplayMode": "metricSavings",
+    "metricSavings": {
+     "LCP": 0,
+     "FCP": 0
+    },
+    "details": {
+     "type": "opportunity",
+     "overallSavingsMs": 0,
+     "debugData": {
+      "type": "debugdata",
+      "metricSavings": {
+       "FCP": 0,
+       "LCP": 0
+      }
+     },
+     "overallSavingsBytes": 0,
+     "items": [],
+     "headings": [],
+     "sortedBy": [
+      "wastedBytes"
+     ]
+    },
+    "numericValue": 0,
+    "numericUnit": "millisecond"
+   },
+   "lcp-discovery-insight": {
+    "id": "lcp-discovery-insight",
+    "title": "LCP request discovery",
+    "score": null,
+    "scoreDisplayMode": "notApplicable"
+   }
+  }
+ }
+}

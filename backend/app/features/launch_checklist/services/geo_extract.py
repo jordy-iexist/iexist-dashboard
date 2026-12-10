@@ -61,9 +61,29 @@ _PLUGIN_MARKERS: dict[str, tuple[str, ...]] = {
     "magento": ("mage/cookies", "/static/frontend/", "magento_theme"),
 }
 
-_HIDDEN_CLASS_RE = re.compile(r"\b(accordion|collapse|tab-pane|e-n-accordion|elementor-tab-content|toggle-content|read-more|readmore)\b", re.IGNORECASE)
+# K13.1: niet-crawlbare links. Navigatie in onclick (location/window.open) of een data-attribuut.
+_JS_NAV_RE = re.compile(
+    r"""(?:location(?:\.href)?\s*=|location\.(?:assign|replace)\s*\(|window\.open\s*\()\s*['"]([^'"]+)['"]""",
+    re.IGNORECASE,
+)
+_NAV_DATA_ATTRS = ("data-href", "data-url", "data-link")
+_VOID_JS = {"", "void(0)", "void 0", "void(0);", ";"}
+MAX_UNCRAWLABLE = 10
+MAX_UNCRAWLABLE_CANDIDATES = 200
+
+_HIDDEN_CLASS_RE =re.compile(r"\b(accordion|collapse|tab-pane|e-n-accordion|elementor-tab-content|toggle-content|read-more|readmore)\b", re.IGNORECASE)
 _AUTHOR_CLASS_RE = re.compile(r"\b(author|auteur|byline|team-member|teamlid|team__member|bio)\b", re.IGNORECASE)
 _RATING_CLASS_RE = re.compile(r"\b(star-rating|stars|rating|woocommerce-product-rating|trustpilot-widget|kiyoh-widget)\b", re.IGNORECASE)
+
+
+def _nav_target(a: dict[str, str]) -> str | None:
+    """Doel van een navigatie buiten href om: data-href/-url/-link of location/window.open in onclick."""
+    for attr in _NAV_DATA_ATTRS:
+        value = a.get(attr, "").strip()
+        if value and not value.startswith("#"):
+            return value
+    match = _JS_NAV_RE.search(a.get("onclick", ""))
+    return match.group(1).strip() if match else None
 
 
 def platform_of(url: str) -> str | None:
@@ -179,9 +199,13 @@ class _GeoParser(_SeoParser):
     def __init__(self) -> None:
         super().__init__()
         self.jsonld_nodes: list[dict[str, Any]] = []
-        self.anchors: list[tuple[str, str]] = []
+        # (href, ankertekst, nofollow)
+        self.anchors: list[tuple[str, str, bool]] = []
         self._anchor_href: str | None = None
+        self._anchor_nofollow = False
         self._anchor_parts: list[str] = []
+        # K13.1: kandidaten voor niet-crawlbare links {kind, tag, target (ruw of None), snippet}.
+        self.uncrawlable: list[dict[str, Any]] = []
         self.text_parts: list[str] = []
         self._text_len = 0
         self.body_classes = ""
@@ -209,7 +233,9 @@ class _GeoParser(_SeoParser):
             href = a.get("href", "").strip()
             if href:
                 self._anchor_href = href
+                self._anchor_nofollow = "nofollow" in a.get("rel", "").lower().split()
                 self._anchor_parts = [a.get("aria-label", ""), a.get("title", "")]
+            self._note_uncrawlable_anchor(a, href)
             if "author" in a.get("rel", "").lower().split() and href:
                 self.rel_author.append(href)
         elif tag == "link" and "author" in a.get("rel", "").lower().split() and a.get("href"):
@@ -231,11 +257,40 @@ class _GeoParser(_SeoParser):
             if _RATING_CLASS_RE.search(cls):
                 self.rating_markers += 1
 
+        if tag not in {"a", "area", "link", "script", "form", "iframe", "meta", "base"}:
+            self._note_uncrawlable_element(tag, a)
+
+    def _add_uncrawlable(self, kind: str, tag: str, target: str | None, snippet: str) -> None:
+        if len(self.uncrawlable) < MAX_UNCRAWLABLE_CANDIDATES:
+            self.uncrawlable.append({"kind": kind, "tag": tag, "target": target, "snippet": snippet[:120]})
+
+    def _note_uncrawlable_anchor(self, a: dict[str, str], href: str) -> None:
+        """K13.1: <a> zonder href (met navigatie-aanwijzing), href="javascript:…" of href="#" met onclick."""
+        onclick = a.get("onclick", "").strip()
+        target = _nav_target(a)
+        if "href" not in a:
+            if onclick or target or a.get("role", "").lower() == "link":
+                self._add_uncrawlable("no_href", "a", target, onclick or target or '<a role="link">')
+            return
+        low = href.lower()
+        if low.startswith("javascript:"):
+            code = href[len("javascript:"):].strip()
+            if code.lower() not in _VOID_JS or onclick:
+                self._add_uncrawlable("javascript", "a", target, href)
+        elif href in {"", "#", "#!"} and onclick:
+            self._add_uncrawlable("hash_onclick", "a", target, onclick)
+
+    def _note_uncrawlable_element(self, tag: str, a: dict[str, str]) -> None:
+        """K13.1: een klikbaar element dat geen <a> is en wel naar een pagina navigeert."""
+        target = _nav_target(a)
+        if target:
+            self._add_uncrawlable("onclick_element", tag, target, a.get("onclick") or target)
+
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
         tag = tag.lower()
         if tag == "a" and self._anchor_href is not None:
-            self.anchors.append((self._anchor_href, _clean(" ".join(self._anchor_parts))[:200]))
+            self.anchors.append((self._anchor_href, _clean(" ".join(self._anchor_parts))[:200], self._anchor_nofollow))
             self._anchor_href = None
         elif tag in {"h2", "h3", "h4", "button", "summary", "dt"} and self._h3:
             text = _clean("".join(self._h3_parts))
@@ -305,12 +360,14 @@ def extract_geo(html: str, page_url: str, root_domain: str) -> GeoExtract:
 
     outlinks: list[str] = []
     seen: set[str] = set()
+    # url_key's van interne links die minstens één keer zonder rel="nofollow" voorkomen.
+    dofollow_keys: set[str] = set()
     link_kinds: dict[str, str] = {}
     profiles: dict[str, list[str]] = {}
     phones_from_links: list[str] = []
     emails: list[str] = []
 
-    for href, anchor_text in parser.anchors:
+    for href, anchor_text, nofollow in parser.anchors:
         low = href.lower()
         if low.startswith("tel:"):
             phones_from_links.append(href[4:])
@@ -325,6 +382,8 @@ def extract_geo(html: str, page_url: str, root_domain: str) -> GeoExtract:
             continue
         if is_internal(absolute, root_domain):
             key = url_key(absolute)
+            if not nofollow:
+                dofollow_keys.add(key)
             if key not in seen and len(outlinks) < MAX_OUTLINKS:
                 seen.add(key)
                 outlinks.append(absolute)
@@ -359,6 +418,15 @@ def extract_geo(html: str, page_url: str, root_domain: str) -> GeoExtract:
                 "author", "brand", "aggregateRating", "validThrough", "itemListElement", "description"}
         jsonld_raw = [{k: v for k, v in n.items() if k in keep} for n in jsonld_raw if isinstance(n, dict)]
 
+    # K13.1: alleen interne doelen (of doelen die niet te bepalen zijn).
+    uncrawlable: list[dict[str, Any]] = []
+    for candidate in parser.uncrawlable:
+        target = candidate.get("target")
+        absolute = clean_url(target, page_url) if target else None
+        if target and absolute and not is_internal(absolute, root_domain):
+            continue
+        uncrawlable.append({**candidate, "target": absolute or target})
+
     normalized_text = re.sub(r"\W+", " ", text.lower()).strip()
     text_hash = hashlib.md5(normalized_text.encode("utf-8")).hexdigest() if len(normalized_text) > 200 else None
 
@@ -386,5 +454,10 @@ def extract_geo(html: str, page_url: str, root_domain: str) -> GeoExtract:
         "body_classes": parser.body_classes,
         "plugins": plugins,
         "text_hash": text_hash,
+        # Interne outlinks die op deze pagina alleen met rel="nofollow" voorkomen (K10–K11).
+        "nofollow_outlinks": [link for link in outlinks if url_key(link) not in dofollow_keys],
+        # Niet-crawlbare interne links (K13.1): aantal en voorbeelden {kind, tag, target, snippet}.
+        "uncrawlable_links_count": len(uncrawlable),
+        "uncrawlable_links": uncrawlable[:MAX_UNCRAWLABLE],
     }
     return GeoExtract(jsonld=jsonld_raw, outlinks=outlinks, signals=signals)

@@ -173,6 +173,80 @@ export type LaunchScanDetail = LaunchScan & {
   proranktracker?: ProRankTrackerSnapshot | null
   ai_summary: string | null
   agent_trace: AgentTrace | null
+  /**
+   * Browsercontrole (alleen fase 1): na de nulmeting laadt de backend elke pagina ook in een echte browser.
+   * `null` = oudere nulmeting waarvoor de controle nooit is gestart; ontbreekt bij een backend zonder browsercontrole.
+   */
+  browser_check?: BrowserCheck | null
+  /**
+   * AI-beoordeling per pagina (alleen fase 1): de laatste handmatig gestarte beoordeling. `null` = nooit
+   * gestart; ontbreekt bij een backend zonder AI-beoordeling.
+   */
+  ai_review?: AiReview | null
+  /** Op de server is een Claude-sleutel ingesteld; ontbreekt bij een backend zonder AI-beoordeling. */
+  ai_review_available?: boolean
+}
+
+export type AiReviewStatus = "pending" | "running" | "completed" | "failed"
+
+/** Voortgang van een AI-beoordeling over de gekozen pagina's. */
+export type AiReview = {
+  status: AiReviewStatus
+  /** Pagina's die al beoordeeld zijn (ook de mislukte). */
+  done: number
+  total: number
+  /** Pagina's waarvan de beoordeling mislukte. */
+  failed_pages: number
+  started_at: string | null
+  finished_at: string | null
+  error: string | null
+}
+
+/** Uitkomst van de AI-beoordeling van één pagina, voor het label in de inventaris. */
+export type PageAiReview = {
+  status: "ok" | "failed"
+  reviewed_at: string
+  /** Aantal gevonden spel- en grammaticafouten. */
+  spelling_count: number
+  /** Inschatting van het AI-gehalte van de tekst. */
+  ai_likelihood: "laag" | "middel" | "hoog" | null
+  relevance: "goed" | "matig" | "laag" | null
+}
+
+/** Zoveel pagina's mag één AI-beoordeling hebben. */
+export const AI_REVIEW_MAX_PAGES = 50
+
+/** Alleen HTML-pagina's met status 200 kunnen worden beoordeeld (zoals de backend). */
+export function canAiReview(page: Pick<LaunchScanPage, "status_code" | "content_type">): boolean {
+  return page.status_code === 200 && (page.content_type ?? "").toLowerCase().includes("html")
+}
+
+/** AI-beoordeling starten voor 1 t/m 50 pagina's; 409 als er al een loopt, 400 met een leesbare melding. */
+export function startAiReview(scanId: string, pageIds: string[]) {
+  return apiFetch<{ ai_review: AiReview }>(`/scans/${scanId}/ai-review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ page_ids: pageIds }),
+  })
+}
+
+export type BrowserCheckStatus = "pending" | "running" | "completed" | "failed" | "skipped"
+
+export type BrowserCheck = {
+  status: BrowserCheckStatus
+  /** Pagina's die al in de browser geladen zijn (ook de mislukte). */
+  done: number
+  total: number
+  /** Pagina's die de browser niet kon laden. */
+  failed_pages: number
+  started_at: string | null
+  finished_at: string | null
+  error: string | null
+}
+
+/** Browsercontrole (opnieuw) starten; 409 als hij al loopt. */
+export function startBrowserCheck(scanId: string) {
+  return apiFetch<{ browser_check: BrowserCheck }>(`/scans/${scanId}/browser-check`, { method: "POST" })
 }
 
 // --- ProRankTracker: AI-zichtbaarheid ------------------------------------------
@@ -375,6 +449,8 @@ export type LaunchScanPage = {
   schema_review_status?: "approved" | "rejected" | null
   /** Eigen keuze van schema-types voor deze pagina; null = automatisch op paginatype. Ontbreekt bij een oude backend. */
   schema_target_types?: string[] | null
+  /** Laatste AI-beoordeling van deze pagina; null = nooit beoordeeld. Ontbreekt bij een oude backend. */
+  ai_review?: PageAiReview | null
 }
 
 export type IssueStatus = "open" | "doorgezet" | "opgelost" | "genegeerd"
@@ -402,6 +478,14 @@ export type LaunchScanIssue = {
   fix_prompt_at: string | null
   created_at: string
   updated_at: string
+  /** Code van de controle in de scanlijst, bijv. "O3.2" (of de hoofdregel zelf, "T5"). Ontbreekt bij oudere backends. */
+  code?: string | null
+  /** Hoofdregel in de scanlijst, bijv. "O3" met label "H1"; onbekende types vallen onder "X" / "Overig". */
+  issue_group?: string | null
+  issue_group_label?: string | null
+  /** Blok in de scanlijst, bijv. "on-page" / "On-page". */
+  section?: string | null
+  section_label?: string | null
 }
 
 export type IssueGroup = {
@@ -413,15 +497,94 @@ export type IssueGroup = {
   open: number
   /** Monday-hoofditem voor dit type (bestaat pas na de eerste keer doorzetten). */
   monday_url: string | null
+  /** Plek in de scanlijst; zie LaunchScanIssue. `group` is de hoofdregel ("O3"), `rank` de documentvolgorde. */
+  code?: string | null
+  group?: string | null
+  group_label?: string | null
+  section?: string | null
+  section_label?: string | null
+  rank?: number | null
+}
+
+/** Velden die per pagina met de vorige nulmeting worden vergeleken (`GET /scans/{id}/changes`). */
+export type ScanChangeField =
+  | "title"
+  | "meta_description"
+  | "h1"
+  | "canonical"
+  | "redirect_target"
+  | "indexable"
+  | "word_count"
+
+/** Waarde van `field` op het changes-endpoint: een veld, of alleen nieuwe/verdwenen pagina's. */
+export type ScanChangeFilter = ScanChangeField | "new" | "removed"
+
+export type ScanChangeValue = string | number | boolean | null
+
+export type ScanPageChange = {
+  field: ScanChangeField
+  code: string | null
+  label: string
+  old: ScanChangeValue
+  new: ScanChangeValue
+  /** Alleen bij `indexable`: waarom de pagina niet indexeerbaar is. */
+  reason?: string | null
+}
+
+export type ScanChangedPage = {
+  url: string
+  path: string
+  /** `new`: alleen in deze scan; `removed`: alleen in de vorige. Bij beide is `changes` leeg. */
+  kind: "changed" | "new" | "removed"
+  changes: ScanPageChange[]
+}
+
+/** Sitebreed onderdeel; alleen aanwezig als beide scans een waarde hebben. */
+export type ScanSiteChange = {
+  field: "robots_txt" | "sitemap_urls"
+  code: string | null
+  label: string
+  changed: boolean
+  /** robots_txt: toegevoegde en verwijderde regels. */
+  added?: string[]
+  removed?: string[]
+  /** sitemap_urls: aantal URL's in de vorige en deze scan. */
+  old?: number | null
+  new?: number | null
+  diff?: number | null
+}
+
+export type ScanChanges = {
+  /** `null` als er geen eerdere voltooide nulmeting is; dan zijn `site` en `pages` leeg. */
+  previous_scan: { id: string; completed_at: string | null; pages: number } | null
+  summary: {
+    pages_changed: number
+    pages_new: number
+    pages_removed: number
+    /** Alle velden in vaste volgorde, ook met `count` 0. */
+    by_field: { field: ScanChangeField; code: string | null; label: string; count: number }[]
+  }
+  site: ScanSiteChange[]
+  /** Aantal pagina's dat aan het filter voldoet; `pages` is de gevraagde bladzijde. */
+  total: number
+  pages: ScanChangedPage[]
 }
 
 export const API_BASE = "/api/launch-checklist"
+
+/** Fout van de backend, met de HTTP-status (bijv. 409: loopt al). */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = "ApiError"
+  }
+}
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init })
   const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null
   if (!response.ok) {
-    throw new Error(payload?.error?.trim() || "Er ging iets mis.")
+    throw new ApiError(payload?.error?.trim() || "Er ging iets mis.", response.status)
   }
   return payload as T
 }
@@ -772,7 +935,11 @@ export type ImageProblem = {
   generic_filename: boolean
 }
 
-export type InternalLinkDetails = { generic?: { url: string; text: string }[] }
+export type InternalLinkDetails = {
+  generic?: { url: string; text: string }[]
+  /** F12.2: links in de tekst zonder ankertekst (sinds ronde 4). */
+  without_text?: { url: string; text: string }[]
+}
 
 export type ContentSuggestion = {
   id: string

@@ -30,7 +30,8 @@ EXPECTED_STATUSES = {
 }
 EXPECTED_SCORE = 81
 ROBOTS = "User-agent: *\nDisallow: /wp-admin/\n"
-EXPECTED_STATUSES_WITH_ROBOTS = {**EXPECTED_STATUSES, "robots_txt": "ok"}
+# Met robots.txt komt bots_inconsistent erbij (telt niet mee in de score).
+EXPECTED_STATUSES_WITH_ROBOTS = {**EXPECTED_STATUSES, "robots_txt": "ok", "bots_inconsistent": "ok"}
 EXPECTED_SCORE_WITH_ROBOTS = 88
 
 
@@ -60,7 +61,9 @@ def page_record(path: str, *, in_sitemap: bool = True) -> PageRecord:
 
 
 def run(*, robots_txt=None, robots_status=None, llms="missing", records=None):
+    # De sitebrede proeven van ronde 3 (`site_checks`) hebben eigen tests (test_site_checks.py).
     with patch.object(ai_checks, "is_safe_external_url", return_value=True), \
+            patch.object(ai_checks, "site_checks", return_value=[]), \
             patch.object(ai_checks.httpx, "get", side_effect=llms_response(llms)):
         return run_ai_checks(
             base_url=BASE, robots_txt=robots_txt, robots_status=robots_status,
@@ -181,6 +184,97 @@ class RobotsPagesTest(unittest.TestCase):
 
         flagged = [i["url"] for i in rule_robots(pages, {"ai_checks": result})]
         self.assertEqual(flagged, ["https://www.klant.nl/blog/b/"])
+
+
+def llms_body(body: str):
+    """Mock voor httpx.get van /llms.txt met status 200 en deze tekst."""
+    def fake_get(url, **_kwargs):
+        return httpx.Response(200, headers={"content-type": "text/plain; charset=utf-8"}, text=body,
+                              request=httpx.Request("GET", url))
+    return fake_get
+
+
+def run_with_llms(body: str, robots_txt=ROBOTS):
+    with patch.object(ai_checks, "is_safe_external_url", return_value=True), \
+            patch.object(ai_checks, "site_checks", return_value=[]), \
+            patch.object(ai_checks.httpx, "get", side_effect=llms_body(body)):
+        return run_ai_checks(base_url=BASE, robots_txt=robots_txt, robots_status=200, sitemaps=SITEMAPS, records=[home()])
+
+
+def scored(result):
+    """Score zoals vóór ronde 2: zonder de checks die niet meetellen."""
+    score_map = {"ok": 1.0, "warning": 0.5, "error": 0.0}
+    old = [c for c in result["checks"] if c["key"] not in ai_checks.UNSCORED_CHECKS]
+    return round(100 * sum(score_map[c["status"]] for c in old) / len(old))
+
+
+class BotsInconsistentTest(unittest.TestCase):
+    def test_gptbot_blocked_claudebot_allowed(self):
+        result = run(robots_txt="User-agent: GPTBot\nDisallow: /\n", robots_status=200)
+        check = by_key(result)["bots_inconsistent"]
+        self.assertEqual(check["status"], "warning")
+        self.assertIn("GPTBot", check["message"])
+        group = check["details"]["groups"][0]
+        self.assertEqual((group["group"], group["blocked"]), ("training", ["GPTBot"]))
+        self.assertIn("ClaudeBot", group["allowed"])
+        # Telt niet mee in de score; ai_bots_blocked blijft zoals hij was.
+        self.assertEqual(result["score"], scored(result))
+        self.assertEqual(by_key(result)["ai_bots_blocked"]["status"], "warning")
+        issues = {i["issue_type"]: i for i in generate_issues([], result)}
+        self.assertEqual(issues["ai_bots_inconsistent"]["severity"], "middel")
+        self.assertEqual(issues["ai_bots_inconsistent"]["category"], "ai")
+        self.assertIn("trainingsbots", issues["ai_bots_inconsistent"]["recommendation"])
+
+    def test_search_bots_mixed(self):
+        robots = "User-agent: PerplexityBot\nDisallow: /\n"
+        groups = by_key(run(robots_txt=robots, robots_status=200))["bots_inconsistent"]["details"]["groups"]
+        self.assertEqual([(g["group"], g["blocked"]) for g in groups], [("search", ["PerplexityBot"])])
+
+    def test_consistent_policies_are_ok(self):
+        all_training = "".join(f"User-agent: {bot}\nDisallow: /\n\n" for bot in
+                               ("GPTBot", "ClaudeBot", "Google-Extended", "Applebot-Extended", "CCBot"))
+        for robots in (ROBOTS, "User-agent: *\nDisallow: /\n", all_training):
+            with self.subTest(robots=robots):
+                self.assertEqual(by_key(run(robots_txt=robots, robots_status=200))["bots_inconsistent"]["status"], "ok")
+
+    def test_only_with_robots_txt(self):
+        for status in (None, 404):
+            self.assertNotIn("bots_inconsistent", by_key(run(robots_status=status)))
+
+
+class LlmsTxtContentTest(unittest.TestCase):
+    GOOD = "# Klant\n\n> SEO-bureau in Harderwijk.\n\n## Diensten\n- [SEO](https://www.klant.nl/seo/): uitleg\n"
+
+    def test_good_file(self):
+        result = run_with_llms(self.GOOD)
+        check = by_key(result)["llms_txt_content"]
+        self.assertEqual(check["status"], "ok")
+        self.assertEqual(check["details"], {"has_heading": True, "link_count": 1})
+
+    def test_without_heading_or_links(self):
+        result = run_with_llms("Welkom bij Klant. Wij doen SEO.")
+        check = by_key(result)["llms_txt_content"]
+        self.assertEqual(check["status"], "warning")
+        self.assertEqual(check["details"], {"has_heading": False, "link_count": 0})
+        self.assertIn("geen Markdown-kop", check["message"])
+        self.assertIn("geen enkele link", check["message"])
+        self.assertEqual(by_key(run_with_llms("# Klant\nAlleen tekst."))["llms_txt_content"]["details"],
+                         {"has_heading": True, "link_count": 0})
+        # Een kale URL telt als link.
+        self.assertEqual(by_key(run_with_llms("# Klant\nhttps://www.klant.nl/seo/"))["llms_txt_content"]["status"], "ok")
+        issues = {i["issue_type"]: i for i in generate_issues([], result)}
+        self.assertIn("ai_llms_txt_content", issues)
+        self.assertIn("Markdown-links", issues["ai_llms_txt_content"]["recommendation"])
+
+    def test_score_is_unchanged(self):
+        good, bad = run_with_llms(self.GOOD), run_with_llms("tekst zonder kop")
+        self.assertEqual(good["score"], bad["score"])
+        self.assertEqual(good["score"], scored(good))
+
+    def test_only_when_llms_txt_exists(self):
+        for llms in ("missing", "unreachable"):
+            result = run(robots_txt=ROBOTS, robots_status=200, llms=llms)
+            self.assertNotIn("llms_txt_content", by_key(result))
 
 
 if __name__ == "__main__":

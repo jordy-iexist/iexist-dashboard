@@ -4,6 +4,8 @@ from pydantic import ValidationError
 
 from app.features.launch_checklist.schemas import (
     ACTIVE_STATUSES,
+    AiReviewState,
+    BrowserCheckState,
     LaunchScanDetail,
     LaunchScanIssueItem,
     LaunchScanItem,
@@ -11,10 +13,13 @@ from app.features.launch_checklist.schemas import (
     SitemapChangeItem,
     SitemapMonitorStatus,
 )
+from app.features.launch_checklist.services.ai_review import page_summary as ai_review_summary
 from app.features.launch_checklist.services.geo_extract import all_types
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.rankmath_schema import REVIEW_PENDING, placed_at_of, review_view
+from app.features.launch_checklist.services.scan_catalog import entry_for
 from app.features.launch_checklist.services.sitemap_monitor import snapshot_summary
+from app.services.anthropic import client as claude
 
 
 def row_to_dict(obj: Any) -> dict[str, Any]:
@@ -25,8 +30,32 @@ def to_scan_item(row: Any) -> LaunchScanItem:
     return LaunchScanItem.model_validate(row_to_dict(row))
 
 
+def browser_check_state(value: Any) -> BrowserCheckState | None:
+    """Stand van de browsercontrole voor het scherm; de interne sleutels (run_id, ...) vallen weg."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        return BrowserCheckState.model_validate(value)
+    except ValidationError:
+        return None
+
+
+def ai_review_state(value: Any) -> AiReviewState | None:
+    """Stand van de AI-beoordeling voor het scherm; de interne sleutels (run_id, page_ids, ...) vallen weg."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        return AiReviewState.model_validate(value)
+    except ValidationError:
+        return None
+
+
 def to_scan_detail(row: Any) -> LaunchScanDetail:
-    return LaunchScanDetail.model_validate(row_to_dict(row))
+    data = row_to_dict(row)
+    data["browser_check"] = browser_check_state(data.get("browser_check"))
+    data["ai_review"] = ai_review_state(data.get("ai_review"))
+    data["ai_review_available"] = claude.is_configured()
+    return LaunchScanDetail.model_validate(data)
 
 
 def to_page_item(row: Any, issue_count: int = 0) -> LaunchScanPageItem:
@@ -42,6 +71,8 @@ def to_page_item(row: Any, issue_count: int = 0) -> LaunchScanPageItem:
     data["schema_all"] = sorted(all_types(jsonld)) if jsonld is not None else None
     chosen = data.get("schema_target_types")
     data["schema_target_types"] = [str(t) for t in chosen] if isinstance(chosen, list) and chosen else None
+    facts = data.pop("facts", None)
+    data["ai_review"] = ai_review_summary(facts.get("ai_review")) if isinstance(facts, dict) else None
     return LaunchScanPageItem.model_validate({**data, "issue_count": issue_count})
 
 
@@ -51,6 +82,13 @@ def to_issue_item(row: Any) -> LaunchScanIssueItem:
     data.pop("fix_prompt", None)
     data["fix_prompt_at"] = getattr(row, "fix_prompt_at", None)
     data["issue_label"] = ISSUE_TYPES.get(row.issue_type, {}).get("label", row.issue_type)
+    # Plek in de scanlijst (hoofdregel en blok); afgeleid bij het uitlezen, niet opgeslagen.
+    entry = entry_for(row.issue_type)
+    data["code"] = entry.code
+    data["issue_group"] = entry.group
+    data["issue_group_label"] = entry.group_label
+    data["section"] = entry.section
+    data["section_label"] = entry.section_label
     return LaunchScanIssueItem.model_validate(data)
 
 

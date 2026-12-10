@@ -257,6 +257,82 @@ class SiteWideBlocksTest(unittest.TestCase):
         self.assertIn("H2", checks["c3_headings"]["message"])
 
 
+def h(level, text):
+    return {"level": level, "text": text}
+
+
+class HeadingsTest(unittest.TestCase):
+    """c3_headings: H2 ontbreekt (F6.2), dubbele eerste H2 (F6.3), lange H2 (F6.7)."""
+
+    def headings(self, pages, pid="p1"):
+        return evaluate_pages(pages)[pid]["c3_headings"]
+
+    def test_missing_h2_not_on_thin_pages(self):
+        # Dunne dienstpagina: krijgt al 'weinig eigen tekst', dus geen H2-melding.
+        thin = self.headings([page(word_count=100)])
+        self.assertNotIn("H2", thin["message"])
+        self.assertIn("geen tussenkoppen (H2)", self.headings([page(word_count=400)])["message"])
+
+    def test_missing_h2_on_pages_without_thin_message(self):
+        # Contactpagina: c3_keywords geldt niet, dus geen melding over weinig tekst; H2 telt wel.
+        result = self.headings([page(page_type="contact", url="https://voorbeeld.nl/contact/", word_count=80)])
+        self.assertEqual(result["status"], "warning")
+        self.assertIn("geen tussenkoppen (H2)", result["message"])
+
+    def test_duplicate_first_h2(self):
+        pages = [page(id=f"p{i}", url=f"https://voorbeeld.nl/p{i}/", word_count=400,
+                      headings=[h(1, f"Pagina {i}"), h(2, "Onze  werkwijze" if i < 2 else f"Eigen {i}")])
+                 for i in range(4)]
+        result = self.headings(pages, "p0")
+        self.assertEqual(result["status"], "warning")
+        self.assertIn("eerste H2 staat ook op andere pagina's", result["message"])
+        self.assertEqual(result["details"]["duplicate_h2"], "Onze werkwijze")
+        self.assertEqual(self.headings(pages, "p3")["status"], "unknown")
+
+    def test_template_h2_does_not_count(self):
+        # 61 van 100 pagina's delen dezelfde eerste H2 (zoals op iexist.nl): sjabloonkop.
+        pages = [page(id=f"p{i}", url=f"https://voorbeeld.nl/p{i}/", word_count=400,
+                      headings=[h(1, f"Pagina {i}"), h(2, "Wat klanten zeggen" if i < 61 else f"Eigen {i}")])
+                 for i in range(100)]
+        checks = evaluate_pages(pages)
+        self.assertEqual(checks["p0"]["c3_headings"]["status"], "unknown")
+        self.assertEqual(checks["p70"]["c3_headings"]["status"], "unknown")
+
+    def test_long_h2(self):
+        long = "Een tussenkop die veel te lang is geworden omdat er alles in moest wat de klant wilde"
+        self.assertGreater(len(long), 70)
+        result = self.headings([page(word_count=400, headings=[h(1, "Kop"), h(2, long), h(2, "Kort")])])
+        self.assertEqual(result["status"], "warning")
+        self.assertIn("1 H2('s) langer dan 70 tekens", result["message"])
+        self.assertEqual(result["details"]["long_h2"], [long])
+
+
+class AnchorTextTest(unittest.TestCase):
+    """F12.2: interne links zonder ankertekst tellen als probleem; een afbeeldingslink met alt niet."""
+
+    URL = "https://voorbeeld.nl/diensten/dakgoot/"
+
+    def check(self, body):
+        html = f"<html><body><main><article><h1>Dakgoot</h1><p>{body}</p></article></main></body></html>"
+        data = extract_content(html, self.URL, "voorbeeld.nl")
+        p = page(url=self.URL, links=data.links)
+        return evaluate_pages([p], {})["p1"]["c3_internal_links"]
+
+    def test_link_without_text_is_warning(self):
+        check = self.check('Zie <a href="/diensten/dakinspectie/"></a> en <a href="/diensten/x/"><img src="/x.jpg"></a>.')
+        self.assertEqual(check["status"], "warning")
+        self.assertIn("2 link(s) zonder ankertekst", check["message"])
+        self.assertEqual(check["details"]["links_without_text"], 2)
+        self.assertEqual(check["details"]["without_text"][0]["url"], "https://voorbeeld.nl/diensten/dakinspectie/")
+
+    def test_image_link_with_alt_has_anchor_text(self):
+        check = self.check('Zie <a href="/diensten/dakinspectie/"><img src="/x.jpg" alt="Dakinspectie"></a> '
+                           'en <a href="/diensten/goot/">dakgoot reinigen</a>.')
+        self.assertNotEqual(check["status"], "warning")
+        self.assertEqual(check["details"]["links_without_text"], 0)
+        self.assertEqual(check["details"]["without_text"], [])
+
+
 class CatalogTest(unittest.TestCase):
     def test_keys_unique_across_phases(self):
         self.assertFalse(set(content_checklist.ITEMS) & set(GEO_ITEMS))

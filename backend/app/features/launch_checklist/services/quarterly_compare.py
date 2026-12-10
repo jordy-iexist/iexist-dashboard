@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.db.models import LaunchScan, SerpScanResult
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.issues import ISSUE_TYPES, final_status, issue_type_since
+from app.features.launch_checklist.services import rules_ai_review, rules_rendered  # na issues (kringverwijzing)
 from app.features.launch_checklist.services.quarterly_checklist import KEY_PREFIX, period_label
 
 # Statussen waarbij de scanner waarschijnlijk geblokkeerd werd: geen oordeel.
@@ -138,8 +139,14 @@ _NOT_COMPARED_PREFIXES = (KEY_PREFIX, "cwv_")
 
 
 def is_compared_type(issue_type: str) -> bool:
-    """Of een actiepunttype tussen scans vergeleken wordt (geen `c4_`- of `cwv_`-punt)."""
-    return not issue_type.startswith(_NOT_COMPARED_PREFIXES)
+    """Of een actiepunttype tussen scans vergeleken wordt (geen `c4_`- of `cwv_`-punt, en geen punt
+    van de browsercontrole: die draait alleen na een nulmeting, dus fase 4 zou ze als 'opgelost' tellen).
+    Ook geen punt van de AI-beoordeling: die bestaat alleen voor handmatig gekozen pagina's."""
+    return (
+        not issue_type.startswith(_NOT_COMPARED_PREFIXES)
+        and issue_type not in rules_rendered.TYPES
+        and issue_type not in rules_ai_review.TYPES
+    )
 
 
 def count_issue_types(issue_types: Iterable[str]) -> Counter[str]:

@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Discriminator, Field, Tag
 
 ScanStatus = Literal[
     "pending", "discovering", "inventory", "vitals", "analyzing",
@@ -45,7 +45,66 @@ class LaunchScanItem(BaseModel):
     completed_at: datetime | None = None
 
 
+BrowserCheckStatus = Literal["pending", "running", "completed", "failed", "skipped"]
+
+
+class BrowserCheckState(BaseModel):
+    """Stand van de browsercontrole na de nulmeting (`worker/browser_check.py`)."""
+
+    status: BrowserCheckStatus
+    done: int = 0
+    total: int = 0
+    failed_pages: int = 0
+    started_at: str | None = None
+    finished_at: str | None = None
+    error: str | None = None
+
+
+class BrowserCheckStartResponse(BaseModel):
+    browser_check: BrowserCheckState
+
+
+AiReviewStatus = Literal["pending", "running", "completed", "failed"]
+
+
+class AiReviewState(BaseModel):
+    """Stand van de AI-beoordeling van gekozen pagina's (`worker/ai_review.py`)."""
+
+    status: AiReviewStatus
+    done: int = 0
+    total: int = 0
+    failed_pages: int = 0
+    started_at: str | None = None
+    finished_at: str | None = None
+    error: str | None = None
+
+
+class AiReviewStartRequest(BaseModel):
+    # 1 t/m 50 pagina's van de scan; de grenzen controleert het endpoint (400 met een melding).
+    page_ids: list[str] = Field(default_factory=list)
+
+
+class AiReviewStartResponse(BaseModel):
+    ai_review: AiReviewState
+
+
+class PageAiReview(BaseModel):
+    """AI-beoordeling van één pagina in de inventaris (samenvatting van `facts["ai_review"]`)."""
+
+    status: Literal["ok", "failed"]
+    reviewed_at: str | None = None
+    spelling_count: int = 0
+    ai_likelihood: str | None = None
+    relevance: str | None = None
+
+
 class LaunchScanDetail(LaunchScanItem):
+    # Fase 1: browsercontrole na de nulmeting; None voor oudere scans en andere fases.
+    browser_check: BrowserCheckState | None = None
+    # Fase 1: AI-beoordeling van gekozen pagina's; None = nooit gestart.
+    ai_review: AiReviewState | None = None
+    # Of er een Claude-sleutel is ingesteld (zonder sleutel kan de beoordeling niet starten).
+    ai_review_available: bool = False
     ai_checks: Any = None
     # Ahrefs-snapshot: {target, country, fetched_at, reused_from, units, domain, errors, ...}
     ahrefs: Any = None
@@ -197,6 +256,8 @@ class LaunchScanPageItem(BaseModel):
     schema_review_status: Literal["approved", "rejected"] | None = None
     # Eigen keuze van schema-types voor "Maak schema"; None = automatisch op paginatype.
     schema_target_types: list[str] | None = None
+    # AI-beoordeling van de pagina (fase 1, handmatig gestart); None = niet beoordeeld.
+    ai_review: PageAiReview | None = None
     issue_count: int = 0
 
 
@@ -227,9 +288,18 @@ class LaunchScanIssueItem(BaseModel):
     fix_prompt_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+    # Plek in de scanlijst (scan_catalog): code van de controle ("O3.2"), hoofdregel ("O3", "H1")
+    # en blok ("on-page", "On-page"). Onbekende types vallen onder "X" / "Overig".
+    code: str | None = None
+    issue_group: str | None = None
+    issue_group_label: str | None = None
+    section: str | None = None
+    section_label: str | None = None
 
 
 class IssueGroup(BaseModel):
+    """Eén zijbalkrij: alle actiepunten van één issue_type."""
+
     issue_type: str
     label: str
     category: str
@@ -238,6 +308,13 @@ class IssueGroup(BaseModel):
     open: int
     # Hoofditem van dit onderwerp in Monday (fase 1, 3, 4 en de monitor); None = nog niet doorgezet.
     monday_url: str | None = None
+    # Plek in de scanlijst, zie LaunchScanIssueItem; `rank` = volgorde in het document.
+    code: str | None = None
+    group: str | None = None
+    group_label: str | None = None
+    section: str | None = None
+    section_label: str | None = None
+    rank: int | None = None
 
 
 class LaunchScanIssueListResponse(BaseModel):
@@ -607,6 +684,96 @@ class SitemapMonitorStatus(BaseModel):
 
 class SitemapMonitorUpdate(BaseModel):
     enabled: bool
+
+
+# --- wijzigingen sinds de vorige scan (GET /scans/{id}/changes) -----------------------
+
+ChangeField = Literal[
+    "title", "meta_description", "h1", "canonical", "redirect_target", "indexable", "word_count",
+]
+ChangeValue = bool | int | str | None
+
+
+class ScanChangesPrevious(BaseModel):
+    id: str
+    completed_at: datetime | None = None
+    pages: int
+
+
+class ScanChangesFieldCount(BaseModel):
+    field: ChangeField
+    code: str
+    label: str
+    count: int
+
+
+class ScanChangesSummary(BaseModel):
+    pages_changed: int = 0
+    pages_new: int = 0
+    pages_removed: int = 0
+    # Alle velden in vaste volgorde, ook met count 0.
+    by_field: list[ScanChangesFieldCount] = []
+
+
+class ScanFieldChange(BaseModel):
+    field: ChangeField
+    code: str
+    label: str
+    old: ChangeValue = None
+    new: ChangeValue = None
+
+
+class ScanIndexableChange(ScanFieldChange):
+    # Alleen bij `indexable`: de huidige reden (of None).
+    reason: str | None = None
+
+
+def _change_kind(value: Any) -> str:
+    field = value.get("field") if isinstance(value, dict) else getattr(value, "field", None)
+    return "indexable" if field == "indexable" else "other"
+
+
+# Alleen een wijziging van `indexable` heeft de sleutel `reason`.
+ScanPageChange = Annotated[
+    Annotated[ScanIndexableChange, Tag("indexable")] | Annotated[ScanFieldChange, Tag("other")],
+    Discriminator(_change_kind),
+]
+
+
+class ScanRobotsChange(BaseModel):
+    field: Literal["robots_txt"]
+    code: str
+    label: str
+    changed: bool
+    added: list[str] = []
+    removed: list[str] = []
+
+
+class ScanSitemapCountChange(BaseModel):
+    field: Literal["sitemap_urls"]
+    code: str
+    label: str
+    changed: bool
+    old: int
+    new: int
+    diff: int
+
+
+class ScanChangedPage(BaseModel):
+    url: str
+    path: str
+    kind: Literal["changed", "new", "removed"]
+    changes: list[ScanPageChange] = []
+
+
+class ScanChangesResponse(BaseModel):
+    # None als er geen eerdere voltooide scan van dezelfde klant en fase is.
+    previous_scan: ScanChangesPrevious | None = None
+    summary: ScanChangesSummary
+    # Sitebrede punten waarvoor beide scans een waarde hebben (los van het filter `field`).
+    site: list[Annotated[ScanRobotsChange | ScanSitemapCountChange, Field(discriminator="field")]] = []
+    total: int = 0
+    pages: list[ScanChangedPage] = []
 
 
 LaunchCustomerItem.model_rebuild()

@@ -33,6 +33,8 @@ celery_app.conf.update(
         Queue("blog_generation"),
         Queue("image_generation"),
         Queue("audit"),
+        # Browsercontrole na de nulmeting (Chromium): eigen rij, zodat hij scans in `audit` niet ophoudt.
+        Queue("browser"),
     ),
     task_routes={
         "app.worker.tasks.generate_blog_task": {"queue": "blog_generation"},
@@ -46,6 +48,11 @@ celery_app.conf.update(
         "app.worker.tasks.run_content_analysis_task": {"queue": "audit"},
         "app.worker.tasks.run_quarterly_scan_task": {"queue": "audit"},
         "app.worker.tasks.run_golive_scan_task": {"queue": "audit"},
+        # Browsercontrole in stukken van ~40 pagina's; elk stuk plant het volgende in.
+        "app.worker.tasks.run_browser_check_task": {"queue": "browser"},
+        # AI-beoordeling van gekozen pagina's (nulmeting): korte Claude-aanroepen in stukken van drie
+        # pagina's, niet achter lange scans in `audit`.
+        "app.worker.tasks.run_ai_review_task": {"queue": "default"},
         "app.worker.tasks.run_sitemap_monitor_dispatch_task": {"queue": "audit"},
         "app.worker.tasks.run_sitemap_monitor_task": {"queue": "audit"},
         "app.worker.tasks.run_competitor_analysis_task": {"queue": "audit"},

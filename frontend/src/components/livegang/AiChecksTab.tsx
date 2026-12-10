@@ -9,6 +9,9 @@ const ICONS = {
   error: <CircleX className="size-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />,
 }
 
+/** Sitebrede techniek-controles uit dezelfde ronde: die horen bij de actiepunten, niet bij AI-vindbaarheid. */
+const TECHNICAL_CHECKS = new Set(["robots_unreachable", "robots_syntax", "robots_redirects", "http_redirect"])
+
 export function AiChecksTab({ checks }: { checks: AiChecks | null }) {
   if (!checks) {
     return <p className="text-sm text-muted-foreground">De AI-vindbaarheidschecks zijn nog niet uitgevoerd.</p>
@@ -26,7 +29,7 @@ export function AiChecksTab({ checks }: { checks: AiChecks | null }) {
       </div>
 
       <ul className="grid gap-3 md:grid-cols-2">
-        {checks.checks.map((check) => (
+        {checks.checks.filter((check) => !TECHNICAL_CHECKS.has(check.key)).map((check) => (
           <li key={check.key} className="flex gap-3 rounded-xl border bg-card px-6 py-5">
             {ICONS[check.status]}
             <div className="min-w-0 space-y-1">

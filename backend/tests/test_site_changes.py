@@ -74,8 +74,45 @@ class TopicTest(unittest.TestCase):
             "canonical_mismatch": "technical", "c4_search_console": "technical", "c3_redirects_404": "technical",
             "c3_meta_fixed": "technical", "og_incomplete": "technical",
             "slow_response": "performance", "cwv_lcp": "performance", "cwv_page_weight": "performance",
+            "canonical_missing": "technical", "h1_not_first": "headings", "placeholder_text": "text",
+            "image_too_large": "performance",
+            "fetch_timeout": "technical", "header_csp_missing": "technical", "url_too_long": "technical",
+            "hreflang_conflict": "technical", "redirect_to_broken": "technical", "no_outlinks": "internal_links",
+            "internal_nofollow": "internal_links", "html_too_large": "performance",
+            "viewport_missing": "performance", "content_stale": "text", "article_no_date": "technical",
+            "title_px_long": "meta_title", "meta_multiple": "meta_description", "h1_image_only": "headings",
+            "images_empty_alt": "image_alt", "images_no_dimensions": "performance", "soft_404": "technical",
+            "near_duplicate_content": "text", "ai_bots_inconsistent": "other",
             "ai_llms_txt": "other", "geo_faq_schema": "other", "iets_onbekends": "other",
         }
+        for key, topic in cases.items():
+            with self.subTest(key=key):
+                self.assertEqual(topic_for(key), topic)
+
+    def test_round_2_types_have_a_topic(self):
+        from app.features.launch_checklist.services import rules_performance, rules_techniek
+
+        for key in set(rules_techniek.TYPES) | set(rules_performance.TYPES):
+            with self.subTest(key=key):
+                self.assertNotEqual(topic_for(key), "other")
+
+    def test_round_3_types_have_a_topic(self):
+        cases = {
+            "canonical_target_broken": "technical", "canonical_target_not_canonical": "technical",
+            "broken_links_5xx": "internal_links", "links_to_redirect": "internal_links",
+            "broken_anchor": "internal_links", "hreflang_not_crawled": "technical", "js_broken": "technical",
+            "css_broken": "technical", "image_broken": "technical", "mixed_content": "technical",
+            "cwv_tbt": "performance", "ai_robots_unreachable": "technical", "ai_robots_syntax": "technical",
+            "ai_robots_redirects": "technical", "ai_http_redirect": "technical",
+            "ai_bot_response_time": "performance",
+            # Van de andere regels van ronde 3 (On-page, Content, Performance, structured data).
+            "serp_title_mismatch": "meta_title", "image_wrong_size": "performance",
+            "schema_invalid": "technical", "schema_parse_error": "technical",
+        }
+        psi = ("psi_lcp_discovery", "psi_unsized_images", "psi_image_delivery", "psi_text_compression",
+               "psi_plugins", "psi_unminified", "psi_unused_code", "psi_render_blocking", "psi_cache_ttl",
+               "psi_other", "psi_font_size", "psi_tap_targets", "psi_content_width")
+        cases.update({key: "performance" for key in psi})
         for key, topic in cases.items():
             with self.subTest(key=key):
                 self.assertEqual(topic_for(key), topic)
@@ -225,6 +262,26 @@ class VerifyRulesTest(unittest.TestCase):
         self.assertFalse(verify.issue_checkable("title_duplicate"))
         self.assertFalse(verify.issue_checkable("cwv_lcp"))
         self.assertFalse(verify.issue_checkable("slow_response"))
+        for issue_type in ("canonical_missing", "h1_not_first", "placeholder_text"):
+            self.assertTrue(verify.issue_checkable(issue_type), issue_type)
+        self.assertFalse(verify.issue_checkable("image_too_large"))
+        # Ronde 2: alleen wat zonder `facts` uit de live pagina volgt.
+        for issue_type in ("redirect_temporary", "redirect_to_broken", "canonical_protocol", "no_outlinks",
+                           "lang_invalid", "url_characters", "url_search_tracking", "header_csp_missing",
+                           "internal_nofollow", "viewport_missing"):
+            self.assertTrue(verify.issue_checkable(issue_type), issue_type)
+        for issue_type in ("noindex_page", "redirect_loop", "redirect_with_traffic", "noindex_with_traffic",
+                           "content_stale", "html_too_large", "fetch_timeout"):
+            self.assertFalse(verify.issue_checkable(issue_type), issue_type)
+        # Ronde 3: alleen wat uit de HTML van de pagina zelf volgt.
+        for issue_type in ("broken_anchor", "mixed_content"):
+            self.assertTrue(verify.issue_checkable(issue_type), issue_type)
+        for issue_type in ("broken_links_5xx", "links_to_redirect", "canonical_target_broken",
+                           "canonical_target_not_canonical", "hreflang_not_crawled", "js_broken", "css_broken",
+                           "image_broken", "cwv_tbt", "ai_robots_unreachable", "ai_http_redirect",
+                           "ai_bot_response_time", "serp_title_mismatch", "image_wrong_size", "schema_invalid",
+                           "schema_parse_error", "psi_unused_code"):
+            self.assertFalse(verify.issue_checkable(issue_type), issue_type)
 
 
 class VerifyIssuesTest(unittest.TestCase):
@@ -242,6 +299,26 @@ class VerifyIssuesTest(unittest.TestCase):
         # Een eerder gemelde kapotte link waar de pagina nog naar linkt, blijft kapot.
         self.assertIn("broken_links", verify.live_issue_types(live, [{"url": "https://klant.nl/oud-404/", "status": 404}]))
         self.assertNotIn("broken_links", verify.live_issue_types(live, [{"url": "https://klant.nl/weg/", "status": 404}]))
+
+    def test_old_broken_link_to_5xx_is_still_broken_links(self):
+        # Een ouder punt broken_links met een link naar een 5xx: live heet dat broken_links_5xx,
+        # maar het oude punt is daarmee niet opgelost.
+        types = verify.live_issue_types(_live(), [{"url": "https://klant.nl/oud-404/", "status": 500}])
+        self.assertIn("broken_links_5xx", types)
+        self.assertIn("broken_links", types)
+
+    def test_fact_checkable_types_need_the_fact_on_the_live_page(self):
+        live = _live()
+        for issue_type, key in verify.FACT_CHECKABLE_TYPES.items():
+            live.record.facts.pop(key, None)
+            self.assertNotIn(issue_type, verify.determinable_types(live), issue_type)
+            live.record.facts[key] = []
+            self.assertIn(issue_type, verify.determinable_types(live), issue_type)
+            self.assertNotIn(issue_type, verify.live_issue_types(live, []))
+        # Een gevonden probleem blijft gemeld; een doorverwijzende pagina beoordeelt ze niet.
+        live.record.facts["mixed_content"] = ["http://klant.nl/logo.png"]
+        self.assertIn("mixed_content", verify.live_issue_types(live, []))
+        self.assertTrue(set(verify.FACT_CHECKABLE_TYPES) <= verify.CHECKABLE_ISSUE_TYPES)
 
     def test_noindex_and_canonical(self):
         html = LIVE_HTML.replace("<head>", '<head><meta name="robots" content="noindex">', 1)
@@ -263,6 +340,33 @@ class VerifyIssuesTest(unittest.TestCase):
         self.assertNotIn("redirect_chain", types)
         self.assertNotIn("title_too_long", verify.determinable_types(live))
         self.assertIn("status_4xx", verify.determinable_types(live))
+        self.assertIn("url_characters", verify.determinable_types(live))
+
+    def test_live_page_uses_response_headers(self):
+        # Zonder headers in de respons: alle beveiligingsheaders ontbreken.
+        bare = verify.live_issue_types(_live(), [])
+        self.assertIn("header_csp_missing", bare)
+        self.assertIn("header_hsts_missing", bare)
+        secure = {
+            "content-type": "text/html; charset=utf-8", "strict-transport-security": "max-age=31536000",
+            "x-content-type-options": "nosniff", "x-frame-options": "SAMEORIGIN",
+            "content-security-policy": "default-src 'self'", "referrer-policy": "strict-origin-when-cross-origin",
+        }
+        live = _live(headers=secure)
+        self.assertEqual(live.record.facts["headers"]["x-frame-options"], "SAMEORIGIN")
+        self.assertEqual([t for t in verify.live_issue_types(live, []) if t.startswith("header_")], [])
+        # nofollow via de X-Robots-Tag-header.
+        self.assertIn("nofollow_page", verify.live_issue_types(_live(headers={**secure, "x-robots-tag": "nofollow"}), []))
+
+    def test_round_2_rules_on_live_page(self):
+        self.assertNotIn("url_characters", verify.live_issue_types(_live(), []))
+        self.assertIn("url_characters", verify.live_issue_types(_live(url="https://klant.nl/Diensten/SEO/"), []))
+        live = _live(
+            url="https://klant.nl/oud/", final_url="https://klant.nl/nieuw/",
+            redirects=[{"url": "https://klant.nl/oud/", "status": 302, "location": "https://klant.nl/nieuw/"}],
+        )
+        self.assertIn("redirect_temporary", verify.live_issue_types(live, []))
+        self.assertIn("redirect_temporary", verify.determinable_types(live))
 
 
 class OpenHighCountTest(unittest.TestCase):

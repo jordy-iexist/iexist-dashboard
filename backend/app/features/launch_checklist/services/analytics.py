@@ -6,7 +6,8 @@ weergaven. Regels die de cijfers eerlijk houden:
 
 - None = niet gemeten, nooit 0 (fase 4 meet geen Core Web Vitals).
 - Actiepunten tellen uit `summary_stats["issues"]["by_type"]` zonder `c4_`- en
-  `cwv_`-punten (zelfde regel als de fase 4-vergelijking), niet uit `issues.total`.
+  `cwv_`-punten en zonder punten van de browsercontrole (zelfde regel als de fase
+  4-vergelijking, `is_compared_type`), niet uit `issues.total`.
 - Types die nieuwer zijn dan de laagste regelset in de vergeleken set tellen in
   `issues_new_checks`, niet in `issues_comparable`.
 - Procenten zijn 0-100 (GSC slaat de CTR op als fractie).

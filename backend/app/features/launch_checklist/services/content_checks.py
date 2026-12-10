@@ -21,6 +21,7 @@ from app.features.launch_checklist.services.content_checklist import (
     PAGE_ITEM_KEYS,
 )
 from app.features.launch_checklist.services.discovery import url_key
+from app.features.launch_checklist.services.issues import is_template_share
 from app.features.launch_checklist.services.places import detect_place  # noqa: F401 (her-export)
 from app.features.launch_checklist.services.pixel_width import (
     DESCRIPTION_MAX_CHARS,
@@ -36,6 +37,7 @@ DESCRIPTION_MIN_CHARS = 70
 THIN_WORDS = 300
 SCANNABLE_MIN_WORDS = 400
 FIRST_PARAGRAPH_MAX_WORDS = 90
+H2_MAX_CHARS = 70
 MAX_EVIDENCE_URLS = 25
 MAX_LINK_DETAILS = 30
 # Een regel uit `body_text` die letterlijk op zoveel pagina's van zoveel paginatypes staat,
@@ -64,6 +66,7 @@ F1_META_TYPES = (
 )
 
 _WORD_RE = re.compile(r"[\wÀ-ÿ'-]+", re.UNICODE)
+_WS_RE = re.compile(r"\s+")
 _GENERIC_ANCHORS = {
     "klik hier", "hier", "lees meer", "lees verder", "meer info", "meer informatie", "meer lezen",
     "bekijk", "bekijk meer", "meer", "link", "read more", "click here", "verder lezen",
@@ -210,8 +213,30 @@ def _meta_description(page: Any, duplicates: set[str]) -> Check:
     return _c("ok", f"Meta description in orde ({length} tekens, ±{width} px).", details)
 
 
-def _headings(page: Any, own_words: int | None = None) -> Check:
-    """`own_words`: eigen tekst zonder site-brede blokken (standaard `page.word_count`)."""
+def first_h2(page: Any) -> str:
+    """Genormaliseerde tekst van de eerste H2 in de inhoud ("" = geen H2)."""
+    return next((_norm(h.get("text")) for h in page.headings or [] if h.get("level") == 2), "")
+
+
+def duplicate_first_h2(pages: list[Any]) -> set[str]:
+    """Eerste H2's die op 2 of meer pagina's staan (F6.3).
+
+    Sjabloonregel: een H2 die op meer dan max(10, 30%) van de pagina's de eerste H2 is,
+    hoort bij het thema (bijv. "Wat klanten zeggen") en telt niet als dubbele kop per pagina.
+    """
+    counts = Counter(h for h in (first_h2(p) for p in pages) if h)
+    return {h for h, n in counts.items() if n > 1 and not is_template_share(n, len(pages))}
+
+
+def _headings(
+    page: Any, own_words: int | None = None, duplicate_h2: set[str] | frozenset[str] = frozenset(),
+    *, thin_noted: bool | None = None,
+) -> Check:
+    """`own_words`: eigen tekst zonder site-brede blokken (standaard `page.word_count`).
+    `duplicate_h2`: eerste H2's die op meerdere pagina's staan (`duplicate_first_h2`).
+    `thin_noted`: krijgt de pagina al de melding 'weinig eigen tekst' (c3_keywords)? Standaard:
+    minder dan THIN_WORDS woorden.
+    """
     headings = page.headings or []
     h1_count = sum(1 for h in headings if h.get("level") == 1)
     if h1_count == 0:
@@ -229,10 +254,25 @@ def _headings(page: Any, own_words: int | None = None) -> Check:
     if skips:
         problems.append(f"{skips}× een kopniveau overgeslagen")
     words = (page.word_count or 0) if own_words is None else own_words
-    if words >= THIN_WORDS and not any(h.get("level") == 2 for h in headings):
+    if thin_noted is None:
+        thin_noted = words < THIN_WORDS
+    h2s = [_WS_RE.sub(" ", str(h.get("text") or "")).strip() for h in headings if h.get("level") == 2]
+    details: dict[str, Any] = {}
+    # F6.2: geen H2. Dunne pagina's krijgen al de melding 'weinig eigen tekst'.
+    if not h2s and not thin_noted:
         problems.append("geen tussenkoppen (H2)")
+    # F6.3: dezelfde eerste H2 als op andere pagina's (sjabloonkoppen tellen niet).
+    first = first_h2(page)
+    if first and first in duplicate_h2:
+        problems.append("eerste H2 staat ook op andere pagina's")
+        details["duplicate_h2"] = h2s[0]
+    # F6.7: H2 langer dan H2_MAX_CHARS tekens.
+    long_h2 = [h for h in h2s if len(h) > H2_MAX_CHARS]
+    if long_h2:
+        problems.append(f"{len(long_h2)} H2('s) langer dan {H2_MAX_CHARS} tekens")
+        details["long_h2"] = long_h2[:10]
     if problems:
-        return _c("warning", "Koppenstructuur: " + ", ".join(problems) + ".")
+        return _c("warning", "Koppenstructuur: " + ", ".join(problems) + ".", details or None)
     return _c("unknown", "Koppenstructuur technisch in orde; duidelijkheid beoordeelt de AI-analyse.")
 
 
@@ -318,19 +358,23 @@ def _conversion(page: Any) -> Check:
 
 def _internal_links(page: Any, inlinks: int, links_to_service: bool) -> Check:
     content_links = [l for l in (page.links or []) if l.get("in_content")]
-    # Links zonder tekst (bijv. een klikbare kaart) zitten meestal in een sjabloonblok: alleen tellen.
     generic = [l for l in content_links if _norm(l.get("text")) in _GENERIC_ANCHORS]
-    empty = sum(1 for l in content_links if not l.get("text"))
+    # F12.2: links zonder ankertekst. De extractie neemt de alt-tekst van een afbeelding in de link
+    # (en aria-label/title) als tekst, dus een afbeeldingslink met alt telt hier niet mee.
+    empty = [l for l in content_links if not _norm(l.get("text"))]
     problems: list[str] = []
     page_type = page.page_type or ""
     if generic:
         problems.append(f"{len(generic)} link(s) met nietszeggende linktekst")
+    if empty:
+        problems.append(f"{len(empty)} link(s) zonder ankertekst")
     if page_type == "blog" and not links_to_service:
         problems.append("geen link naar een dienst- of productpagina")
     details = {
         "generic": [{"url": l["url"], "text": l.get("text") or ""} for l in generic[:15]],
         "content_inlinks": inlinks,
-        "links_without_text": empty,
+        "links_without_text": len(empty),
+        "without_text": [{"url": l["url"], "text": ""} for l in empty[:15]],
     }
     if problems:
         return _c("warning", "Interne links: " + ", ".join(problems) + ".", details)
@@ -454,6 +498,7 @@ def evaluate_pages(
     descriptions = Counter(_norm(p.meta_description) for p in pages if (p.meta_description or "").strip())
     dup_titles = {t for t, n in titles.items() if n > 1}
     dup_descriptions = {d for d, n in descriptions.items() if n > 1}
+    dup_h2 = duplicate_first_h2(pages)
 
     by_key = {url_key(p.url): p for p in pages}
     service_keys = {k for k, p in by_key.items() if (p.page_type or "") in {"dienst", "landing", "product"}}
@@ -486,7 +531,9 @@ def evaluate_pages(
         }
         rules = {
             "c3_keywords": lambda: _keywords(page, own_words, site_wide),
-            "c3_headings": lambda: _headings(page, own_words),
+            "c3_headings": lambda: _headings(
+                page, own_words, dup_h2,
+                thin_noted=page_type in APPLIES["c3_keywords"] and own_words < THIN_WORDS),
             "c3_scannable": lambda: _scannable(page, own_words, site_wide),
             "c3_answer_first": lambda: _answer_first(page),
             "c3_faq": lambda: _faq(page),

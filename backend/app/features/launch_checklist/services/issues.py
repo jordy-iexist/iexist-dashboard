@@ -33,7 +33,7 @@ PAGE_WEIGHT_POOR_BYTES = 4000 * 1024
 # Versie van de regelset. Fase 4 vergelijkt aantallen per type met een basis-scan;
 # een type dat pas na die scan is toegevoegd, telt daar niet mee (anders verschijnt
 # het als 'nieuwe problemen'). De versie staat in summary_stats["ruleset"].
-RULESET_VERSION = 2
+RULESET_VERSION = 8
 # Vanaf welke regelset een type bestaat (of sinds wanneer het op deze manier gemeten
 # wordt); niet genoemd = versie 1.
 ISSUE_TYPE_SINCE: dict[str, int] = {
@@ -44,6 +44,26 @@ ISSUE_TYPE_SINCE: dict[str, int] = {
     "hreflang_target_broken": 2,
     "og_incomplete": 2,
     "cwv_page_weight": 2,
+    "canonical_missing": 3,
+    "h1_not_first": 3,
+    "placeholder_text": 3,
+    "image_too_large": 3,
+    # Sinds v4 alleen ongeldige codes en relatieve URL's; dubbele codes, geen verwijzing naar
+    # de pagina zelf en x-default hebben eigen types (hreflang_conflict, _no_self, _no_x_default).
+    "hreflang_invalid": 4,
+    "ai_bots_inconsistent": 4,
+    "ai_llms_txt_content": 4,
+    # Sinds v5 ook een doel met een andere schrijfwijze (http/https, slash) dan de gecrawlde pagina.
+    "hreflang_target_broken": 5,
+    # Sinds v5 alleen de veldmeting van INP; de labmeting (TBT) is cwv_tbt.
+    "cwv_inp": 5,
+    "cwv_tbt": 5,
+    "broken_links_5xx": 5,
+    "ai_robots_unreachable": 5,
+    "ai_robots_syntax": 5,
+    "ai_robots_redirects": 5,
+    "ai_http_redirect": 5,
+    "ai_bot_response_time": 5,
 }
 
 
@@ -79,7 +99,10 @@ ISSUE_TYPES: dict[str, dict[str, str]] = {
     "redirect_chain": {"label": "Redirectketen", "category": "techniek"},
     "noindex_in_sitemap": {"label": "Noindex-pagina in sitemap", "category": "techniek"},
     "canonical_mismatch": {"label": "Canonical wijst naar andere URL", "category": "techniek"},
-    "broken_links": {"label": "Kapotte interne links", "category": "techniek"},
+    "canonical_missing": {"label": "Canonical ontbreekt", "category": "techniek"},
+    # Sinds v5 alleen 4xx en onbereikbaar; 5xx is broken_links_5xx.
+    "broken_links": {"label": "Interne link naar 4xx", "category": "techniek"},
+    "broken_links_5xx": {"label": "Interne link naar 5xx", "category": "techniek"},
     "broken_backlinks": {"label": "Backlinks naar kapotte pagina", "category": "techniek"},
     "slow_response": {"label": "Trage serverrespons", "category": "performance"},
     "title_missing": {"label": "Title ontbreekt", "category": "on-page"},
@@ -93,17 +116,21 @@ ISSUE_TYPES: dict[str, dict[str, str]] = {
     "h1_missing": {"label": "H1 ontbreekt", "category": "on-page"},
     "h1_multiple": {"label": "Meerdere H1's", "category": "on-page"},
     "h1_duplicate": {"label": "Dubbele H1 over pagina's", "category": "on-page"},
+    "h1_not_first": {"label": "H1 staat niet bovenaan in de kopstructuur", "category": "on-page"},
     "images_missing_alt": {"label": "Afbeeldingen zonder alt-tekst", "category": "content"},
     "thin_content": {"label": "Weinig content", "category": "content"},
+    "placeholder_text": {"label": "Lorem ipsum op de pagina", "category": "content"},
+    "image_too_large": {"label": "Afbeelding groter dan 100 kB", "category": "content"},
     "lang_missing": {"label": "lang-attribuut ontbreekt", "category": "techniek"},
     "robots_blocked_in_sitemap": {"label": "Pagina in sitemap geblokkeerd door robots.txt", "category": "techniek"},
     "hreflang_invalid": {"label": "Ongeldige hreflang-tags", "category": "techniek"},
     "hreflang_no_return": {"label": "hreflang zonder terugverwijzing", "category": "techniek"},
-    "hreflang_target_broken": {"label": "hreflang wijst naar kapotte of niet-indexeerbare pagina", "category": "techniek"},
+    "hreflang_target_broken": {"label": "Doel van hreflang is kapot, redirect of niet-canoniek", "category": "techniek"},
     "og_incomplete": {"label": "Open Graph-tags onvolledig", "category": "on-page"},
     "cwv_lcp": {"label": "LCP te traag", "category": "performance"},
     "cwv_cls": {"label": "CLS te hoog", "category": "performance"},
-    "cwv_inp": {"label": "INP/TBT te hoog", "category": "performance"},
+    "cwv_inp": {"label": "INP te hoog", "category": "performance"},
+    "cwv_tbt": {"label": "TBT te hoog (labmeting)", "category": "performance"},
     "cwv_page_weight": {"label": "Pagina te zwaar", "category": "performance"},
     "ai_robots_txt": {"label": "robots.txt ontbreekt", "category": "ai"},
     "ai_ai_bots_blocked": {"label": "AI-bots geblokkeerd", "category": "ai"},
@@ -114,6 +141,14 @@ ISSUE_TYPES: dict[str, dict[str, str]] = {
     "ai_website_schema": {"label": "WebSite-schema ontbreekt", "category": "ai"},
     "ai_ssr_content": {"label": "Content afhankelijk van JavaScript", "category": "ai"},
     "ai_page_access": {"label": "Pagina's niet bereikbaar voor crawlers", "category": "ai"},
+    "ai_bots_inconsistent": {"label": "Inconsistent beleid voor AI-bots", "category": "ai"},
+    "ai_llms_txt_content": {"label": "Inhoud van llms.txt niet bruikbaar", "category": "ai"},
+    # Sitebrede controles uit ai_checks.py die bij Techniek en Performance horen.
+    "ai_robots_unreachable": {"label": "robots.txt niet bereikbaar", "category": "techniek"},
+    "ai_robots_syntax": {"label": "robots.txt heeft een syntaxfout", "category": "techniek"},
+    "ai_robots_redirects": {"label": "robots.txt heeft te veel redirects of een redirectloop", "category": "techniek"},
+    "ai_http_redirect": {"label": "HTTP verwijst niet door naar HTTPS", "category": "techniek"},
+    "ai_bot_response_time": {"label": "Trage serverrespons voor AI-crawlers", "category": "performance"},
 }
 
 
@@ -163,10 +198,102 @@ def _is_indexable_html(page: LaunchScanPage) -> bool:
     return _is_ok_html(page) and page.indexable is True
 
 
+def _dict(value: Any) -> dict[str, Any]:
+    """`value` als het een dict is, anders een lege dict (JSON-kolommen kunnen van alles bevatten)."""
+    return value if isinstance(value, dict) else {}
+
+
+def fact(page: LaunchScanPage, key: str, default: Any = None) -> Any:
+    """Waarde uit `page.facts` (dict met extra paginagegevens uit fase 1).
+
+    Scans van vóór de kolom, en pagina-objecten zonder het veld, geven `default`.
+    """
+    facts = getattr(page, "facts", None)
+    if not isinstance(facts, dict):
+        return default
+    value = facts.get(key)
+    return default if value is None else value
+
+
+# Sjabloonregel: iets dat op meer dan max(TEMPLATE_MIN_PAGES, TEMPLATE_SHARE) van de pagina's
+# terugkomt (logo, footerbeeld, vaste eerste H2), hoort bij het thema en niet bij één pagina.
+TEMPLATE_MIN_PAGES = 10
+TEMPLATE_SHARE = 0.3
+
+
+def is_template_share(count: int, total: int) -> bool:
+    """Komt iets op `count` van `total` pagina's voor op zoveel pagina's dat het sjabloon is?"""
+    return total > 0 and count > max(TEMPLATE_MIN_PAGES, TEMPLATE_SHARE * total)
+
+
+def is_site_wide(count: int, total: int) -> bool:
+    """Sjabloonregel, of iets ontbreekt op álle (minstens twee) gecontroleerde pagina's.
+
+    Voor instellingen van server of thema (headers, viewport, x-default): ook op een kleine
+    site is 'overal hetzelfde' één punt voor de site, niet een punt per pagina.
+    """
+    return is_template_share(count, total) or (total > 1 and count == total)
+
+
+def is_timeout(page: LaunchScanPage) -> bool:
+    """De pagina gaf geen antwoord binnen de time-out (`inventory.fetch_page` zet dan "Timeout")."""
+    return (page.error or "").strip().lower().startswith("timeout")
+
+
+# `inventory.fetch_page` stopt na MAX_REDIRECTS stappen met deze fout.
+TOO_MANY_REDIRECTS_ERROR = "Te veel redirects"
+
+
+def is_redirect_loop(page: LaunchScanPage) -> bool:
+    """Redirectlus: een URL komt twee keer voor in de keten, een stap wijst naar zichzelf,
+    of het ophalen is afgebroken op het maximum aantal redirects."""
+    if (page.error or "").startswith(TOO_MANY_REDIRECTS_ERROR):
+        return True
+    hops = [h for h in (page.redirect_chain or []) if isinstance(h, dict) and h.get("url")]
+    urls = [h["url"] for h in hops]
+    if len(urls) != len(set(urls)):
+        return True
+    return any(h.get("location") == h["url"] for h in hops if not h.get("final"))
+
+
+def robots_directives(page: LaunchScanPage) -> set[str]:
+    """Robots-directieven (kleine letters) uit meta robots en de X-Robots-Tag-header.
+
+    Ook met een bot ervoor ("googlebot: noindex"). De header komt uit `facts["headers"]`;
+    zonder die gegevens telt alleen de meta-tag.
+    """
+    headers = fact(page, "headers")
+    header = headers.get("x-robots-tag") if isinstance(headers, dict) else None
+    text = f"{getattr(page, 'meta_robots', None) or ''},{header or ''}".lower()
+    return set(re.findall(r"[a-z][a-z-]*", text))
+
+
+def is_noindex(page: LaunchScanPage) -> bool:
+    return "noindex" in (page.indexability_reason or "") or bool({"noindex", "none"} & robots_directives(page))
+
+
+def is_noindex_with_traffic(page: LaunchScanPage) -> bool:
+    """Werkende HTML-pagina met noindex die volgens Ahrefs organisch verkeer krijgt."""
+    return _is_ok_html(page) and (getattr(page, "org_traffic", None) or 0) > 0 and is_noindex(page)
+
+
 # --- regels ---------------------------------------------------------------
 
 def rule_status(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Issue]:
     for p in pages:
+        if p.error and p.status_code is None and is_timeout(p):
+            # T1.3: geen antwoord binnen de time-out (de crawl probeert time-outs al één keer opnieuw).
+            yield _issue(
+                "fetch_timeout", "hoog", page=p,
+                title=f"Pagina geeft time-out: {p.path}",
+                description="De server gaf geen antwoord binnen de time-out, ook niet bij een tweede, rustigere poging.",
+                recommendation=(
+                    "Laat de developer/hosting onderzoeken waarom de pagina zo traag of niet reageert "
+                    "(serverbelasting, trage database-query's, caching, firewall)."
+                ),
+                details={"error": p.error},
+            )
+            continue
         if p.error and p.status_code is None:
             yield _issue(
                 "fetch_error", "hoog", page=p,
@@ -177,6 +304,22 @@ def rule_status(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Issu
             continue
         status = final_status(p)
         if status is None:
+            continue
+        hops = redirect_hops(p)
+        if status >= 400 and hops:
+            # T12.4: specifieker dan status_4xx/status_5xx, dus in plaats daarvan.
+            yield _issue(
+                "redirect_to_broken", "hoog", page=p,
+                title=f"Redirect naar kapotte pagina ({status}) op {p.path}",
+                description=(
+                    f"De URL verwijst via {hops} redirect(s) door naar {p.final_url}, maar die pagina geeft "
+                    f"statuscode {status}" + (". De URL staat in de sitemap." if p.in_sitemap else ".")
+                ),
+                recommendation=(
+                    "Laat de redirect direct naar een werkende, passende pagina wijzen, of herstel de doelpagina."
+                ),
+                details={"status": status, "final_url": p.final_url, "chain": p.redirect_chain},
+            )
             continue
         if 400 <= status < 500:
             yield _issue(
@@ -248,7 +391,8 @@ def rule_redirects(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[I
                 recommendation="Vervang de URL in de sitemap door de eind-URL.",
                 details={"chain": p.redirect_chain},
             )
-        if hops > 1:
+        # Een redirectlus (redirect_loop) is specifieker dan een lange keten.
+        if hops > 1 and not is_redirect_loop(p):
             yield _issue(
                 "redirect_chain", "middel", page=p,
                 title=f"Redirectketen ({hops} stappen) op {p.path}",
@@ -261,7 +405,8 @@ def rule_redirects(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[I
 def rule_indexability(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Issue]:
     for p in pages:
         reason = p.indexability_reason or ""
-        if "noindex" in reason and p.in_sitemap:
+        # Krijgt de pagina verkeer, dan is de noindex zelf het probleem: noindex_with_traffic.
+        if "noindex" in reason and p.in_sitemap and not is_noindex_with_traffic(p):
             yield _issue(
                 "noindex_in_sitemap", "middel", page=p,
                 title=f"Noindex-pagina in sitemap: {p.path}",
@@ -407,21 +552,44 @@ def rule_duplicates(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[
                 )
 
 
+def _is_server_error(link: Any) -> bool:
+    status = link.get("status") if isinstance(link, dict) else None
+    return isinstance(status, int) and status >= 500
+
+
 def rule_links_and_speed(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Issue]:
     for p in pages:
-        broken = p.broken_links or []
-        if broken:
+        # `broken_links` (inventory): interne links naar 4xx/5xx; sinds v5 gesplitst in
+        # broken_links (T6.1: 4xx of onbereikbaar) en broken_links_5xx (T6.2).
+        links = [link for link in p.broken_links or [] if isinstance(link, dict)]
+        client_errors = [link for link in links if not _is_server_error(link)]
+        server_errors = [link for link in links if _is_server_error(link)]
+        if client_errors:
             yield _issue(
                 "broken_links", "hoog", page=p,
-                title=f"{len(broken)} kapotte link(s) op {p.path}",
-                description="De pagina linkt naar interne URL's die een fout geven.",
+                title=f"{len(client_errors)} kapotte link(s) op {p.path}",
+                description="De pagina linkt naar interne URL's die niet bestaan (4xx) of niet bereikbaar zijn.",
                 recommendation="Pas de links aan naar werkende pagina's of zet redirects.",
-                details={"links": broken},
+                details={"links": client_errors},
+            )
+        if server_errors:
+            yield _issue(
+                "broken_links_5xx", "hoog", page=p,
+                title=f"{len(server_errors)} link(s) naar een serverfout (5xx) op {p.path}",
+                description=(
+                    "De pagina linkt naar interne URL's die een serverfout (5xx) gaven. Bezoekers en "
+                    "zoekmachines komen daar op een foutpagina uit."
+                ),
+                recommendation=(
+                    "Laat de developer/hosting de serverfout op de doelpagina's onderzoeken; is de pagina "
+                    "vervallen, pas dan de links aan."
+                ),
+                details={"links": server_errors},
             )
         if not _is_ok_html(p):
             continue
         # Voorkeur: TTFB uit PageSpeed (Google meet los van onze scanbelasting).
-        lab_ttfb = ((p.cwv or {}).get("lab") or {}).get("ttfb")
+        lab_ttfb = _dict(_dict(getattr(p, "cwv", None)).get("lab")).get("ttfb")
         if isinstance(lab_ttfb, (int, float)):
             if lab_ttfb > SLOW_TTFB_MS:
                 yield _issue(
@@ -529,6 +697,24 @@ def _page_keys(page: LaunchScanPage) -> set[str]:
     return {url_key(u) for u in (page.url, page.final_url) if u}
 
 
+def _canonical_elsewhere(page: LaunchScanPage) -> bool:
+    """De canonical van de pagina wijst naar een andere URL dan de pagina zelf."""
+    if not (page.canonical or "").strip():
+        return False
+    absolute = clean_url(page.canonical, page.final_url or page.url)
+    return bool(absolute) and url_key(absolute) not in _page_keys(page)
+
+
+def _other_spelling(href: str, crawled_url: str) -> str | None:
+    """Verschil tussen twee URL's met dezelfde `url_key` (protocol of slash aan het eind), of None."""
+    a, b = urlparse(href), urlparse(crawled_url)
+    if a.scheme.lower() != b.scheme.lower():
+        return f"{a.scheme} in plaats van {b.scheme}"
+    if (a.path or "/") != (b.path or "/"):
+        return "andere schrijfwijze (slash aan het eind)"
+    return None
+
+
 def _hreflang_entries(page: LaunchScanPage) -> list[tuple[str, str, str | None]]:
     """[(code, href zoals in de HTML, absolute URL of None)], zonder exacte dubbelingen."""
     base = page.final_url or page.url
@@ -550,25 +736,19 @@ def rule_hreflang(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Is
     if not sources:
         return
     by_key = {url_key(p.url): p for p in pages}
+    no_x_default: list[LaunchScanPage] = []
 
     for p in sources:
         entries = _hreflang_entries(p)
         own = _page_keys(p)
 
-        # Ongeldige codes, relatieve URL's, dubbele codes en geen verwijzing naar zichzelf.
+        # T10.1: ongeldige codes en relatieve URL's.
         problems: list[dict[str, Any]] = []
-        urls_per_code: dict[str, set[str]] = defaultdict(set)
-        for code, href, absolute in entries:
+        for code, href, _absolute in entries:
             if not is_valid_hreflang(code):
                 problems.append({"lang": code, "href": href, "problem": "ongeldige taal-/regiocode"})
             if not _ABSOLUTE_URL.match(href):
                 problems.append({"lang": code, "href": href, "problem": "relatieve URL (moet volledig zijn, met https://)"})
-            urls_per_code[code.lower()].add(url_key(absolute) if absolute else href)
-        for code, href, _absolute in entries:
-            if len(urls_per_code[code.lower()]) > 1:
-                problems.append({"lang": code, "href": href, "problem": "dezelfde code verwijst naar meerdere URL's"})
-        if not any(absolute and url_key(absolute) in own for _, _, absolute in entries):
-            problems.append({"lang": None, "href": p.url, "problem": "geen hreflang naar de pagina zelf"})
         if problems:
             yield _issue(
                 "hreflang_invalid", "middel", page=p,
@@ -576,10 +756,58 @@ def rule_hreflang(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Is
                 description="De hreflang-tags bevatten fouten; Google negeert dan (een deel van) de taalversies.",
                 recommendation=(
                     "Gebruik geldige codes (taal ISO 639-1, regio ISO 3166-1, bv. nl-NL of en-GB, met een "
-                    "koppelteken), één URL per code, volledige URL's en een hreflang naar de pagina zelf."
+                    "koppelteken) en volledige URL's (met https://)."
                 ),
                 details={"problems": problems},
             )
+
+        # T10.5: één code naar meerdere URL's, of één URL voor meerdere talen. x-default mag naar
+        # een taalversie wijzen; nl-NL en nl-BE naar dezelfde URL is één taal.
+        urls_per_code: dict[str, set[str]] = defaultdict(set)
+        languages_per_url: dict[str, set[str]] = defaultdict(set)
+        codes_per_url: dict[str, list[str]] = defaultdict(list)
+        for code, href, absolute in entries:
+            target = url_key(absolute) if absolute else href
+            urls_per_code[code.lower()].add(target)
+            if code.lower() != "x-default":
+                languages_per_url[target].add(code.lower().split("-")[0])
+                codes_per_url[target].append(code)
+        conflicts: list[dict[str, Any]] = []
+        for code, href, _absolute in entries:
+            if len(urls_per_code[code.lower()]) > 1:
+                conflicts.append({"lang": code, "href": href, "problem": "dezelfde code verwijst naar meerdere URL's"})
+        for target, languages in languages_per_url.items():
+            if len(languages) > 1:
+                conflicts.append({"lang": ", ".join(codes_per_url[target]), "href": target,
+                                  "problem": "één URL voor meerdere talen"})
+        if conflicts:
+            yield _issue(
+                "hreflang_conflict", "middel", page=p,
+                title=f"Tegenstrijdige hreflang-tags op {p.path} ({len(conflicts)}×)",
+                description=(
+                    "Dezelfde taalcode verwijst naar meerdere pagina's, of één pagina staat onder meerdere talen. "
+                    "Google weet dan niet welke versie bij welke taal hoort."
+                ),
+                recommendation="Geef elke taal-/regiocode precies één URL, en elke URL één taal (x-default uitgezonderd).",
+                details={"conflicts": conflicts},
+            )
+
+        # T10.2: geen hreflang naar de pagina zelf.
+        if not any(absolute and url_key(absolute) in own for _, _, absolute in entries):
+            yield _issue(
+                "hreflang_no_self", "middel", page=p,
+                title=f"hreflang zonder verwijzing naar de pagina zelf op {p.path}",
+                description=(
+                    "De hreflang-tags noemen alleen de andere taalversies. Google verwacht dat de set ook "
+                    "naar de pagina zelf verwijst; anders kan hij de koppeling negeren."
+                ),
+                recommendation="Voeg een hreflang voor de taal van deze pagina toe die naar de pagina zelf wijst.",
+                details={"codes": [code for code, _, _ in entries]},
+            )
+
+        # T10.6: x-default ontbreekt (na de lus: vaak sjabloon, dan één punt voor de site).
+        if entries and not any(code.lower() == "x-default" for code, _, _ in entries):
+            no_x_default.append(p)
 
         # Doelpagina's die in de crawl zitten: kapot/niet-indexeerbaar, of zonder terugverwijzing.
         broken: list[dict[str, Any]] = []
@@ -603,10 +831,15 @@ def rule_hreflang(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Is
                 reason = f"redirect naar {target.final_url}"
             elif "noindex" in (target.indexability_reason or ""):
                 reason = "noindex"
-            elif target.indexability_reason == "Canonical naar andere URL":
+            elif target.indexability_reason == "Canonical naar andere URL" or _canonical_elsewhere(target):
                 reason = f"canonical naar {target.canonical}"
+            elif (spelling := _other_spelling(absolute, target.url)) is not None:
+                # Sinds v5: de hreflang noemt een andere variant van de gecrawlde URL; die
+                # verwijst door of is een dubbele, niet-canonieke versie.
+                reason = f"{spelling} dan de gecrawlde URL {target.url} (redirect of niet-canoniek)"
             if reason:
-                broken.append({"lang": code, "url": target.url, "status": target.status_code, "reason": reason})
+                broken.append({"lang": code, "url": target.url, "href": absolute, "status": target.status_code,
+                               "reason": reason})
                 continue
             if not _is_ok_html(target):
                 continue
@@ -616,9 +849,12 @@ def rule_hreflang(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Is
         if broken:
             yield _issue(
                 "hreflang_target_broken", "hoog", page=p,
-                title=f"hreflang naar {len(broken)} kapotte of niet-indexeerbare pagina('s) op {p.path}",
-                description="Een taalversie waar de hreflang naar verwijst, werkt niet, verwijst door of mag niet geïndexeerd worden.",
-                recommendation="Laat de hreflang naar de werkende, indexeerbare eind-URL van elke taalversie wijzen.",
+                title=f"hreflang naar {len(broken)} kapotte, doorverwijzende of niet-canonieke pagina('s) op {p.path}",
+                description=(
+                    "Een taalversie waar de hreflang naar verwijst, werkt niet, verwijst door, mag niet "
+                    "geïndexeerd worden of heeft een canonical naar een andere URL. Google negeert de koppeling dan."
+                ),
+                recommendation="Laat de hreflang naar de werkende, indexeerbare en canonieke eind-URL van elke taalversie wijzen.",
                 details={"targets": broken},
             )
         if missing:
@@ -628,6 +864,32 @@ def rule_hreflang(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Is
                 description="Een taalversie verwijst niet terug met een hreflang naar deze pagina; Google negeert de koppeling dan.",
                 recommendation="Zet op elke taalversie dezelfde, volledige set hreflang-tags (inclusief deze pagina).",
                 details={"missing": missing},
+            )
+
+    x_default_description = (
+        "De hreflang-set heeft geen x-default. Daarmee geef je aan welke versie bezoekers krijgen "
+        "waarvan de taal of regio niet in de set staat."
+    )
+    x_default_recommendation = (
+        "Voeg <link rel=\"alternate\" hreflang=\"x-default\" href=\"…\"> toe die naar de standaardversie "
+        "(vaak de taalkeuze of de hoofdtaal) wijst, op elke taalversie."
+    )
+    if is_site_wide(len(no_x_default), len(sources)):
+        yield _issue(
+            "hreflang_no_x_default", "laag", page=None,
+            title=f"x-default ontbreekt in hreflang op {len(no_x_default)} van de {len(sources)} pagina's",
+            description=x_default_description,
+            recommendation=x_default_recommendation,
+            details={"page_count": len(no_x_default), "total": len(sources),
+                     "pages": [p.url for p in no_x_default[:20]]},
+        )
+    else:
+        for p in no_x_default:
+            yield _issue(
+                "hreflang_no_x_default", "laag", page=p,
+                title=f"x-default ontbreekt in hreflang op {p.path}",
+                description=x_default_description,
+                recommendation=x_default_recommendation,
             )
 
 
@@ -688,11 +950,11 @@ def rule_open_graph(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[
 
 def rule_vitals(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Issue]:
     for p in pages:
-        cwv = p.cwv or {}
+        cwv = _dict(getattr(p, "cwv", None))
         if not cwv:
             continue
-        lab = cwv.get("lab") or {}
-        field = cwv.get("field") or {}
+        lab = _dict(cwv.get("lab"))
+        field = _dict(cwv.get("field"))
         use_field = bool(field) and not field.get("origin_fallback")
 
         def metric(name: str) -> tuple[float | None, str | None, str]:
@@ -724,19 +986,33 @@ def rule_vitals(pages: list[LaunchScanPage], _: dict[str, Any]) -> Iterable[Issu
                 recommendation="Geef afbeeldingen/embeds vaste afmetingen, reserveer ruimte voor banners en laad fonts met font-display.",
                 details={"value": value, "rating": rating, "source": src},
             )
-        # INP (veld) of TBT (lab)
+        # INP (P4.1) alleen uit de veldmeting; zonder velddata voor INP de labmeting TBT (P5.1).
+        js_recommendation = (
+            "Verminder en splits JavaScript (plugins, trackers, sliders), stel scripts uit en vermijd lange taken."
+        )
         value, rating, src = metric("inp")
-        label = "INP"
-        if rating is None:
-            value, rating, src, label = lab.get("tbt"), rate("tbt", lab.get("tbt")), "lab", "TBT"
-        if rating in {"poor", "needs_improvement"} and value is not None:
-            yield _issue(
-                "cwv_inp", "hoog" if rating == "poor" else "middel", page=p,
-                title=f"{label} {int(value)} ms op {p.path}",
-                description=f"{label} is {int(value)} ms ({src}data, mobiel). Doel: {'≤ 200 ms' if label == 'INP' else '≤ 200 ms TBT'}.",
-                recommendation="Verminder en splits JavaScript (plugins, trackers, sliders), stel scripts uit en vermijd lange taken.",
-                details={"value": value, "rating": rating, "source": src, "metric": label},
-            )
+        if rating is not None:
+            if rating in {"poor", "needs_improvement"} and value is not None:
+                yield _issue(
+                    "cwv_inp", "hoog" if rating == "poor" else "middel", page=p,
+                    title=f"INP {int(value)} ms op {p.path}",
+                    description=f"INP is {int(value)} ms (velddata, mobiel). Doel: ≤ 200 ms.",
+                    recommendation=js_recommendation,
+                    details={"value": value, "rating": rating, "source": src, "metric": "INP"},
+                )
+        else:
+            value, rating = lab.get("tbt"), rate("tbt", lab.get("tbt"))
+            if rating in {"poor", "needs_improvement"} and value is not None:
+                yield _issue(
+                    "cwv_tbt", "hoog" if rating == "poor" else "middel", page=p,
+                    title=f"TBT {int(value)} ms op {p.path}",
+                    description=(
+                        f"Total Blocking Time is {int(value)} ms (labdata, mobiel). Doel: ≤ 200 ms. Er is geen "
+                        "veldmeting van INP voor deze pagina; TBT is de beste voorspeller in het lab."
+                    ),
+                    recommendation=js_recommendation,
+                    details={"value": value, "rating": rating, "source": "lab", "metric": "TBT"},
+                )
 
         # Paginagewicht (Lighthouse total-byte-weight); ontbreekt bij metingen van vóór deze regel.
         weight = lab.get("total_byte_weight")
@@ -759,11 +1035,44 @@ _AI_RECOMMENDATIONS = {
     "ai_bots_blocked": "Pas robots.txt aan zodat in elk geval de AI-zoekbots (OAI-SearchBot, ChatGPT-User, Claude-SearchBot, PerplexityBot) toegang hebben.",
     "sitemap": "Zorg voor een XML-sitemap en vermeld die in robots.txt (Sitemap: https://…/sitemap.xml).",
     "llms_txt": "Voeg een /llms.txt toe met een korte beschrijving van het bedrijf en links naar de belangrijkste pagina's.",
+    "llms_txt_content": (
+        "Begin llms.txt met een kop met de naam van het bedrijf (# Bedrijfsnaam), een korte samenvatting "
+        "en Markdown-links naar de belangrijkste pagina's ([Diensten](https://…))."
+    ),
+    "bots_inconsistent": (
+        "Kies per soort AI-bot één beleid in robots.txt: sta alle trainingsbots (GPTBot, ClaudeBot, "
+        "Google-Extended, …) toe of blokkeer ze allemaal, en doe hetzelfde voor de zoek- en browsebots."
+    ),
     "schema_coverage": "Voeg JSON-LD toe (Organization, WebPage, Service/Product, FAQ, BreadcrumbList) via het SEO-plugin/thema.",
     "org_schema": "Voeg Organization- of LocalBusiness-schema met NAW, logo en sameAs-profielen toe aan de homepage.",
     "website_schema": "Voeg WebSite-schema toe aan de homepage.",
     "page_access": "Controleer firewall/bot-protectie (Cloudflare, Shopify, Wordfence): crawlers moeten de pagina's kunnen ophalen.",
     "ssr_content": "Zorg dat de belangrijkste content server-side in de HTML staat (geen client-only rendering).",
+    "robots_unreachable": (
+        "Laat de developer/hosting zorgen dat /robots.txt altijd snel antwoordt met 200 (of 404 als er geen "
+        "robots.txt is). Controleer firewall, caching en serverfouten voor dit adres."
+    ),
+    "robots_syntax": (
+        "Herstel de genoemde regels: elke regel is 'Veld: waarde' met een bekend veld (User-agent, Allow, "
+        "Disallow, Sitemap), en Allow/Disallow staan altijd onder een User-agent. Lever robots.txt als platte tekst."
+    ),
+    "robots_redirects": (
+        "Laat /robots.txt direct (zonder of met één redirect) op het eigen domein antwoorden en haal "
+        "tegenstrijdige redirectregels weg."
+    ),
+    "http_redirect": (
+        "Zet op de server (of bij de hosting/Cloudflare) een permanente 301-redirect van elke http-URL naar "
+        "dezelfde https-URL."
+    ),
+    "bot_response_time": (
+        "Controleer of firewall, bot-protectie of CDN AI-crawlers vertraagt (rate limiting, challenge, geen "
+        "cache voor bots) en zorg dat ook zij de gecachte pagina snel krijgen."
+    ),
+}
+# Geeft deze check een fout, dan vervalt het actiepunt van de algemenere check (de check zelf
+# blijft staan voor de score). Een 5xx op robots.txt is geen 'robots.txt ontbreekt'.
+_AI_SUPERSEDES: dict[str, tuple[str, ...]] = {
+    "robots_unreachable": ("robots_txt",),
 }
 # Voor checks waarvan het bestand niet kon worden opgehaald (details.fetched == False).
 _AI_NOT_FETCHED_RECOMMENDATION = (
@@ -772,10 +1081,18 @@ _AI_NOT_FETCHED_RECOMMENDATION = (
 
 
 def rule_ai(_: list[LaunchScanPage], ctx: dict[str, Any]) -> Iterable[Issue]:
-    for check in (ctx.get("ai_checks") or {}).get("checks", []):
+    checks = (ctx.get("ai_checks") or {}).get("checks", [])
+    superseded = {
+        general
+        for check in checks if check.get("status") == "error"
+        for general in _AI_SUPERSEDES.get(check.get("key", ""), ())
+    }
+    for check in checks:
         if check.get("status") == "ok":
             continue
         key = check.get("key", "")
+        if key in superseded:
+            continue
         not_fetched = (check.get("details") or {}).get("fetched") is False
         yield _issue(
             f"ai_{key}", "hoog" if check.get("status") == "error" else "middel", page=None,
@@ -785,6 +1102,38 @@ def rule_ai(_: list[LaunchScanPage], ctx: dict[str, Any]) -> Iterable[Issue]:
             details=check.get("details"),
         )
 
+
+# Regels in losse modules per blok van de scanlijst. Ze importeren `_issue`, `fact` en
+# `_is_indexable_html` uit dit bestand, dus pas hier importeren (na die helpers).
+from app.features.launch_checklist.services.rules_content import (  # noqa: E402
+    rule_image_too_large,
+    rule_image_too_large_page,
+    rule_placeholder_text,
+)
+from app.features.launch_checklist.services.rules_onpage import rule_h1_not_first  # noqa: E402
+from app.features.launch_checklist.services.rules_techniek import rule_canonical_missing  # noqa: E402
+from app.features.launch_checklist.services import (  # noqa: E402
+    rules_ai_review,
+    rules_content,
+    rules_onpage,
+    rules_performance,
+    rules_rendered,
+    rules_techniek,
+)
+
+# Een regelmodule kan zijn eigen controles aanmelden, zonder dat dit bestand ervoor wijzigt:
+#   TYPES              {issue_type: {"label": ..., "category": ...}}
+#   SINCE              {issue_type: regelset waarin het type erbij kwam}
+#   MODULE_RULES       regels voor een hele scan
+#   MODULE_PAGE_RULES  regels die één losse pagina kunnen beoordelen (sitemap-monitor)
+RULE_MODULES = (rules_techniek, rules_onpage, rules_content, rules_performance, rules_rendered, rules_ai_review)
+for _module in RULE_MODULES:
+    if not hasattr(_module, "MODULE_RULES"):
+        # De regelmodule is vóór dit bestand geladen en staat hier nog half klaar (kringverwijzing):
+        # zijn controles zouden stilzwijgend niet worden aangemeld.
+        raise ImportError(f"Importeer services.issues vóór {_module.__name__}.")
+    ISSUE_TYPES.update(getattr(_module, "TYPES", {}))
+    ISSUE_TYPE_SINCE.update(getattr(_module, "SINCE", {}))
 
 RULES: list[Rule] = [
     rule_status,
@@ -800,7 +1149,12 @@ RULES: list[Rule] = [
     rule_open_graph,
     rule_vitals,
     rule_ai,
+    rule_canonical_missing,
+    rule_h1_not_first,
+    rule_placeholder_text,
+    rule_image_too_large,
 ]
+RULES += [rule for _module in RULE_MODULES for rule in getattr(_module, "MODULE_RULES", [])]
 
 
 _RAISED_SEVERITY = {"laag": "middel", "middel": "hoog"}
@@ -843,11 +1197,51 @@ def apply_value_boost(issues: list[Issue], pages: list[LaunchScanPage]) -> None:
             issue["severity"] = raised
 
 
+# Zegt een specifiekere controle op dezelfde pagina al hetzelfde, dan vervalt het algemenere punt.
+# {specifiek type: algemenere types die dan wegvallen}
+SUPERSEDES: dict[str, tuple[str, ...]] = {
+    "soft_404": ("thin_content", "raw_html_few_words"),
+    "raw_html_few_words": ("thin_content",),
+    # T5.2/T5.3 zeggen meer dan 'canonical wijst naar een andere URL'.
+    "canonical_target_broken": ("canonical_mismatch",),
+    "canonical_target_not_canonical": ("canonical_mismatch",),
+    # Browsercontrole (regelset 7): A7.3 bewijst wat C2.3 vermoedt (tekst pas via JavaScript), en de
+    # eigen meting op mobiel gaat voor de PageSpeed-audit van dezelfde pagina (P8.2–P8.4).
+    "js_only_content": ("raw_html_few_words",),
+    "mobile_small_text": ("psi_font_size",),
+    "mobile_tap_targets": ("psi_tap_targets",),
+    "mobile_content_width": ("psi_content_width",),
+}
+
+
+def superseded_pairs(issues: Iterable[Issue]) -> set[tuple[str, str]]:
+    """(url, algemener type) dat wegvalt door een specifiekere controle op die pagina.
+
+    De browsercontrole vervangt alleen zijn eigen types; met deze paren kan hij ook de opgeslagen
+    algemenere punten van de nulmeting weghalen, zodat het resultaat gelijk is aan `generate_issues`.
+    """
+    dropped: set[tuple[str, str]] = set()
+    for issue in issues:
+        for general in SUPERSEDES.get(issue.get("issue_type"), ()):
+            if issue.get("url"):
+                dropped.add((issue["url"], general))
+    return dropped
+
+
+def drop_superseded(issues: list[Issue]) -> list[Issue]:
+    """Haal per pagina de punten weg waarvoor een specifiekere controle al een punt gaf."""
+    dropped = superseded_pairs(issues)
+    if not dropped:
+        return issues
+    return [i for i in issues if (i.get("url"), i.get("issue_type")) not in dropped]
+
+
 def generate_issues(pages: list[LaunchScanPage], ai_checks: dict[str, Any] | None) -> list[Issue]:
     ctx = {"ai_checks": ai_checks or {}}
     issues: list[Issue] = []
     for rule in RULES:
         issues.extend(rule(pages, ctx))
+    issues = drop_superseded(issues)
     apply_value_boost(issues, pages)
     return issues
 
@@ -863,15 +1257,24 @@ PAGE_RULES: list[Rule] = [
     rule_links_and_speed,
     rule_lang,
     rule_open_graph,
+    rule_canonical_missing,
+    rule_h1_not_first,
+    rule_placeholder_text,
+    rule_image_too_large_page,  # zonder sjabloonregel: de monitor kent maar één pagina
 ]
+PAGE_RULES += [rule for _module in RULE_MODULES for rule in getattr(_module, "MODULE_PAGE_RULES", [])]
 
 
-def generate_page_issues(pages: list[LaunchScanPage]) -> list[Issue]:
+def generate_page_issues(pages: list[LaunchScanPage], keep_superseded: bool = False) -> list[Issue]:
     """Actiepunten per pagina met PAGE_RULES (sitemap-monitor).
 
     Elke pagina wordt los beoordeeld. Regels die normaal één sitebreed punt geven
     (lang, Open Graph) leveren zo een punt op die ene pagina op, met `page_id` en
     `url` van die pagina: de monitor vervangt actiepunten per URL.
+
+    `keep_superseded` laat ook de algemenere punten staan die normaal wegvallen (`SUPERSEDES`).
+    De live controle van een bestaand actiepunt heeft dat nodig: een ouder punt 'Weinig content'
+    is niet opgelost doordat er nu een specifieker punt voor in de plaats komt.
     """
     ctx: dict[str, Any] = {"ai_checks": {}}
     issues: list[Issue] = []
@@ -881,6 +1284,8 @@ def generate_page_issues(pages: list[LaunchScanPage]) -> list[Issue]:
                 if issue.get("page_id") is None:
                     issue = {**issue, "page_id": page.id, "url": page.url}
                 issues.append(issue)
+    if not keep_superseded:
+        issues = drop_superseded(issues)
     apply_value_boost(issues, pages)
     return issues
 
@@ -896,6 +1301,18 @@ for _item in _GEO_ITEMS.values():
         "label": _item.label,
         "category": _GEO_CATEGORY.get(_item.section, "techniek"),
     }
+
+# Ronde 4 (regelset 6): nieuwe fase 2-punten met een eigen actiepunt.
+GEO_TYPES_ROUND_4 = (
+    "sitemap_syntax", "sitemap_size", "sitemap_scope", "sitemap_duplicates", "sitemap_missing_pages",
+    "sitemap_parameter_urls", "sitemap_archive_urls", "sitemap_expired_jobs",
+    "nofollow_inlinks", "nonindexable_inlinks", "uncrawlable_links", "ssr_subpages",
+)
+# Sinds regelset 6 anders gemeten: K10 telt alleen dofollow-links, K7.1 ook ontbrekende links en
+# fouten in de reeks, E4.1/E4.2/E5.1 ook de status van de gelinkte pagina.
+GEO_TYPES_REMEASURED_6 = ("single_inlink", "pagination", "trust_terms", "trust_privacy", "trust_contact")
+for _key in GEO_TYPES_ROUND_4 + GEO_TYPES_REMEASURED_6:
+    ISSUE_TYPE_SINCE[f"geo_{_key}"] = 6
 
 
 def generate_geo_issues(checklist: dict[str, dict[str, Any]], manual_states: dict[str, str | None]) -> list[Issue]:

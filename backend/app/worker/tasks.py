@@ -14,6 +14,8 @@ from app.features.competitor_monitor.worker.run import (
     run_competitor_monitor_task,
 )
 from app.features.google_updates.worker.tasks import refresh_google_updates_task
+from app.features.launch_checklist.worker.ai_review import run_ai_review_task
+from app.features.launch_checklist.worker.browser_check import run_browser_check_task
 from app.features.launch_checklist.worker.content_scan import (
     run_content_analysis_task,
     run_content_scan_task,
@@ -55,7 +57,9 @@ __all__ = [
     "refresh_keyword_competitors_task",
     "refresh_rank_snapshots_task",
     "run_ai_visibility_task",
+    "run_ai_review_task",
     "run_ai_visibility_weekly_task",
+    "run_browser_check_task",
     "run_competitor_analysis_task",
     "run_competitor_monitor_dispatch_task",
     "run_competitor_monitor_task",

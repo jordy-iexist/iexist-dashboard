@@ -65,6 +65,8 @@ services:
       MEDIA_ROOT: /app/media
       MEDIA_BASE_URL: https://api.${DOMAIN}
     command: ["sh", "/app/scripts/start-worker.sh"]
+    # Chromium (browsercontrole, concurrentieanalyse) gebruikt /dev/shm; de standaard 64 MB is te krap.
+    shm_size: "1gb"
     depends_on:
       db:
         condition: service_healthy

@@ -12,9 +12,11 @@ from app.core.url_guard import is_safe_external_url
 from app.db.models import CustomerWebsite, LaunchPageTypeOverride, LaunchScan, LaunchScanPage
 from app.features.launch_checklist.services.bot_access import test_bot_access
 from app.features.launch_checklist.services.geo_checks import (
+    audit_sitemaps,
     check_html_sitemap,
     check_sitemap_index,
     check_sitemap_url,
+    check_trust_links,
     detect_webshop,
     evaluate_checklist,
     find_home,
@@ -54,7 +56,7 @@ def apply_page_types(
 ) -> None:
     """Zet page_type/page_type_source op de pagina's (commit doet de aanroeper)."""
     overrides = load_overrides(db, customer_id)
-    home = find_home(pages)
+    home = find_home(pages, base_url)
     unresolved: list[LaunchScanPage] = []
     for p in pages:
         if not _is_ok_html(p):
@@ -102,13 +104,19 @@ def collect_extras(
     base_url: str, pages: list[LaunchScanPage], fallback_sitemap_url: str | None = None
 ) -> dict[str, Any]:
     """`fallback_sitemap_url` (klantprofiel) wordt alleen opgehaald als /sitemap_index.xml
-    niet als XML bereikbaar is; de evaluatie gebruikt hem als laatste stap."""
+    niet als XML bereikbaar is; de evaluatie gebruikt hem als laatste stap.
+
+    `sitemap_audit` (S1.2, S3.1–S3.3): de sitemaps opnieuw doorlopen, alleen kengetallen.
+    `trust_links` (E4.1, E4.2, E5.1): status van de gelinkte voorwaarden-, privacy- en
+    contactpagina als die niet in de scan staat. Beide komen met `extras` in de checklist,
+    zodat herberekenen (rebuild_checklist) zonder nieuwe verzoeken werkt.
+    """
     origin = _origin(base_url)
     linked_sitemap = next(
         ((p.signals or {}).get("links", {}).get("sitemap") for p in pages if (p.signals or {}).get("links", {}).get("sitemap")),
         None,
     )
-    home = find_home(pages)
+    home = find_home(pages, base_url)
     candidates = [p for p in pages if _is_indexable_html(p) and (home is None or p.id != home.id)]
     candidates.sort(key=lambda p: (p.path.count("/"), len(p.path)))
     home_url = (home.final_url or home.url) if home is not None else origin + "/"
@@ -124,6 +132,8 @@ def collect_extras(
         "sitemap_index": sitemap_index,
         "profile_sitemap": profile_sitemap,
         "html_sitemap": check_html_sitemap(origin, linked_sitemap),
+        "sitemap_audit": audit_sitemaps(base_url, fallback_sitemap_url=fallback or None),
+        "trust_links": check_trust_links(pages),
         "bot_access": test_bot_access(bot_urls),
         "webshop": detect_webshop(pages),
     }

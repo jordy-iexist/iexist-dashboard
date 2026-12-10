@@ -7,6 +7,7 @@ bots komen van eigen IP-ranges) kunnen we zo niet zien.
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -61,12 +62,18 @@ def _cdn_from_headers(headers: httpx.Headers) -> str | None:
 
 
 def _fetch(client: httpx.Client, url: str, ua: str) -> dict[str, Any]:
+    """Eén verzoek met deze user-agent. `ttfb_ms`: tot de headers binnen zijn (na eventuele
+    redirects), `elapsed_ms`: tot de hele body binnen is."""
     if not is_safe_external_url(url):
         return {"status": None, "blocked": False, "error": "onveilige URL"}
+    start = time.perf_counter()
     try:
-        resp = client.get(url, headers={"User-Agent": ua, "Accept": "text/html,*/*;q=0.8"})
+        with client.stream("GET", url, headers={"User-Agent": ua, "Accept": "text/html,*/*;q=0.8"}) as resp:
+            ttfb_ms = round((time.perf_counter() - start) * 1000)
+            resp.read()
     except httpx.HTTPError as exc:
         return {"status": None, "blocked": False, "error": exc.__class__.__name__}
+    elapsed_ms = round((time.perf_counter() - start) * 1000)
     body = resp.text[:20_000].lower() if "html" in resp.headers.get("content-type", "") else ""
     challenge = bool(resp.headers.get("cf-mitigated")) or (
         resp.status_code != 200 and any(m in body for m in _CHALLENGE_MARKERS)
@@ -77,6 +84,8 @@ def _fetch(client: httpx.Client, url: str, ua: str) -> dict[str, Any]:
         "challenge": challenge,
         "length": len(resp.content),
         "cdn": _cdn_from_headers(resp.headers),
+        "ttfb_ms": ttfb_ms,
+        "elapsed_ms": elapsed_ms,
     }
 
 
@@ -106,3 +115,34 @@ def test_bot_access(urls: list[str]) -> dict[str, Any]:
                 "challenge": any(r.get("challenge") for r in checks.values()),
             })
     return result
+
+
+# Responstijd voor AI-crawlers (P1.2): een zoekbot, een trainingsbot en Perplexity.
+TIMING_BOTS = ("OAI-SearchBot", "ClaudeBot", "PerplexityBot")
+
+
+def _usable(response: dict[str, Any]) -> bool:
+    return response.get("status") == 200 and not response.get("blocked") and response.get("ttfb_ms") is not None
+
+
+def measure_response_times(url: str, *, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
+    """Wachttijd tot de eerste byte op één URL, voor de browser-UA en een paar AI-bots.
+
+    Vijf verzoeken: de browser eerst en als laatste (de snelste telt, want de eerste kan een
+    lege cache treffen), daartussen elke bot uit TIMING_BOTS één keer. Een bot die geen 200
+    krijgt of geblokkeerd wordt, krijgt geen tijd (dat meldt de toegangstest al).
+    """
+    agents = {bot: ua for bot, _label, ua in BOT_USER_AGENTS}
+    bots: list[dict[str, Any]] = []
+    with httpx.Client(follow_redirects=True, timeout=15.0, transport=transport) as client:
+        first = _fetch(client, url, BROWSER_UA)
+        for bot in TIMING_BOTS:
+            response = _fetch(client, url, agents[bot])
+            bots.append({
+                "bot": bot,
+                "status": response.get("status"),
+                "ttfb_ms": response.get("ttfb_ms") if _usable(response) else None,
+            })
+        last = _fetch(client, url, BROWSER_UA)
+    browser = [r["ttfb_ms"] for r in (first, last) if _usable(r)]
+    return {"url": url, "browser_ms": min(browser) if browser else None, "bots": bots}

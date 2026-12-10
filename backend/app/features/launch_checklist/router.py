@@ -10,7 +10,7 @@ import time
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -33,6 +33,8 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.features.launch_checklist.mappers import (
+    ai_review_state,
+    browser_check_state,
     content_page_fields,
     to_suggestion_item,
     to_issue_item,
@@ -43,10 +45,13 @@ from app.features.launch_checklist.mappers import (
 )
 from app.features.launch_checklist.schemas import (
     ACTIVE_STATUSES,
+    AiReviewStartRequest,
+    AiReviewStartResponse,
     BingWebmasterAuthorizeUrl,
     BingWebmasterConnectionResponse,
     BingWebmasterExchangeRequest,
     BingWebmasterSettingsResponse,
+    BrowserCheckStartResponse,
     ChecklistItemOut,
     ChecklistProgress,
     ChecklistResponse,
@@ -88,6 +93,8 @@ from app.features.launch_checklist.schemas import (
     LaunchScanListResponse,
     LaunchScanPageListResponse,
     PrtPromptDetail,
+    ChangeField,
+    ScanChangesResponse,
     SitemapMonitorStatus,
     SitemapMonitorUpdate,
 )
@@ -145,6 +152,8 @@ from app.features.launch_checklist.services.content_rebuild import (
 from app.features.launch_checklist.services.geo_rebuild import rebuild_checklist
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.page_types import PAGE_TYPES
+from app.features.launch_checklist.services.scan_catalog import entry_for, types_in_group
+from app.features.launch_checklist.services.scan_changes import build_changes
 from app.features.launch_checklist.services.scan_recovery import recover_stale_scan
 from app.features.launch_checklist.services.sitemap_monitor import (
     acquire_lock as acquire_monitor_lock,
@@ -423,6 +432,68 @@ async def cancel_launch_scan(
     return {"ok": True, "scan_id": scan_id}
 
 
+@router.post("/scans/{scan_id}/browser-check", status_code=202, response_model=BrowserCheckStartResponse)
+def start_scan_browser_check(
+    scan_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Browsercontrole (opnieuw) starten voor een voltooide nulmeting.
+
+    409 zolang hij loopt; een controle die een uur geen voortgang had geldt als vastgelopen en
+    mag opnieuw. Opnieuw starten begint bij de eerste pagina en overschrijft de vorige metingen.
+    """
+    from app.features.launch_checklist.worker.browser_check import (  # voorkom circulaire import
+        is_active,
+        start_browser_check,
+    )
+
+    scan = _get_scan(db, scan_id)
+    if scan.phase != 1 or scan.status != "completed":
+        raise HTTPException(status_code=400, detail="De browsercontrole kan alleen na een voltooide nulmeting.")
+    if is_active(scan.browser_check):
+        raise HTTPException(status_code=409, detail="De browsercontrole loopt al voor deze scan.")
+    state = start_browser_check(db, scan)
+    return BrowserCheckStartResponse(browser_check=browser_check_state(state))
+
+
+@router.post("/scans/{scan_id}/ai-review", status_code=202, response_model=AiReviewStartResponse)
+def start_scan_ai_review(
+    scan_id: str,
+    body: AiReviewStartRequest,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """AI-beoordeling (spelling, AI-gehalte, relevantie) starten voor gekozen pagina's van een
+    voltooide nulmeting: 1 t/m 50 HTML-pagina's met status 200 van deze scan.
+
+    409 zolang er een loopt; een beoordeling die een uur geen voortgang had geldt als vastgelopen
+    en mag opnieuw. Eerdere beoordelingen van andere pagina's blijven staan.
+    """
+    from app.features.launch_checklist.worker.ai_review import (  # voorkom circulaire import
+        is_active,
+        selection_error,
+        start_ai_review,
+    )
+    from app.services.anthropic import client as claude
+
+    scan = _get_scan(db, scan_id)
+    if scan.phase != 1 or scan.status != "completed":
+        raise HTTPException(status_code=400, detail="De AI-beoordeling kan alleen na een voltooide nulmeting.")
+    if not claude.is_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="Er is geen Claude-sleutel ingesteld. Zet ANTHROPIC_API_KEY in de instellingen van de server.",
+        )
+    if is_active(scan.ai_review):
+        raise HTTPException(status_code=409, detail="De AI-beoordeling loopt al voor deze scan.")
+    error = selection_error(db, scan_id, body.page_ids)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    state = start_ai_review(db, scan, body.page_ids)
+    return AiReviewStartResponse(ai_review=ai_review_state(state))
+
+
 @router.delete("/scans/{scan_id}")
 async def delete_launch_scan(
     scan_id: str,
@@ -520,6 +591,8 @@ async def list_launch_scan_issues(
     severity: str | None = Query(default=None),
     status: str | None = Query(default=None),
     issue_type: str | None = Query(default=None),
+    # Hoofdregel uit de scanlijst (bijv. "O3"): alle types van die regel.
+    issue_group: str | None = Query(default=None),
     page_id: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
@@ -544,8 +617,10 @@ async def list_launch_scan_issues(
         g["severities"][severity_] += 1
         if status_ == "open":
             g["open"] += 1
-    groups = [
-        IssueGroup(
+    groups = []
+    for t, g in group_counter.items():
+        entry = entry_for(t)
+        groups.append(IssueGroup(
             issue_type=t,
             label=ISSUE_TYPES.get(t, {}).get("label", t),
             category=g["category"],
@@ -553,12 +628,20 @@ async def list_launch_scan_issues(
             count=g["count"],
             open=g["open"],
             monday_url=monday_urls.get(t),
-        )
-        for t, g in group_counter.items()
-    ]
-    groups.sort(key=lambda g: (_SEVERITY_ORDER.get(g.severity, 9), -g.count))
+            code=entry.code,
+            group=entry.group,
+            group_label=entry.group_label,
+            section=entry.section,
+            section_label=entry.section_label,
+            rank=entry.rank,
+        ))
+    # Volgorde van de scanlijst, zodat de zijbalk bij elke scan gelijk is; types op
+    # dezelfde code (en alles onder "Overig") op ernst, dan op naam.
+    groups.sort(key=lambda g: (g.rank, _SEVERITY_ORDER.get(g.severity, 9), g.label))
 
     query = base
+    if issue_group:
+        query = query.filter(LaunchScanIssue.issue_type.in_(types_in_group(issue_group, list(group_counter))))
     if category:
         query = query.filter(LaunchScanIssue.category == category)
     if severity:
@@ -577,6 +660,26 @@ async def list_launch_scan_issues(
     return LaunchScanIssueListResponse(
         issues=[to_issue_item(r) for r in rows], total=total, groups=groups
     )
+
+
+# --- wijzigingen sinds de vorige scan ----------------------------------------
+
+@router.get("/scans/{scan_id}/changes", response_model=ScanChangesResponse)
+async def list_launch_scan_changes(
+    scan_id: str,
+    # Eén veld (bijv. "title"), of "new" / "removed" voor nieuwe of verdwenen pagina's.
+    field: Literal[ChangeField, "new", "removed"] | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Wat er per pagina veranderd is sinds de vorige voltooide scan van dezelfde klant en fase.
+
+    Geen actiepunten: het overzicht wordt bij elke opvraging berekend uit de pagina-rijen.
+    """
+    scan = _get_scan(db, scan_id)
+    return build_changes(db, scan, field=field, limit=limit, offset=offset)
 
 
 @router.patch("/issues/bulk")
@@ -2030,12 +2133,17 @@ async def export_launch_scan(
         _write_checklist(writer, checklist.sections, ("Sectie", "Punt"),
                          lambda section: SECTION_LABELS.get(section.key, section.key))
     elif kind == "issues":
-        writer.writerow(["Ernst", "Categorie", "Type", "Titel", "URL", "Beschrijving", "Aanbeveling", "Status"])
+        writer.writerow(["Ernst", "Categorie", "Code", "Groep", "Type", "Titel", "URL", "Beschrijving",
+                         "Aanbeveling", "Status"])
         rows = db.query(LaunchScanIssue).filter(LaunchScanIssue.scan_id == scan_id).all()
-        rows.sort(key=lambda i: (_SEVERITY_ORDER.get(i.severity, 9), i.issue_type))
+        # Volgorde van de scanlijst, daarbinnen op ernst.
+        rows.sort(key=lambda i: (entry_for(i.issue_type).rank, _SEVERITY_ORDER.get(i.severity, 9),
+                                 i.issue_type, i.url or ""))
         for i in rows:
+            entry = entry_for(i.issue_type)
             writer.writerow([
-                i.severity, i.category, ISSUE_TYPES.get(i.issue_type, {}).get("label", i.issue_type),
+                i.severity, i.category, entry.code, entry.group_label,
+                ISSUE_TYPES.get(i.issue_type, {}).get("label", i.issue_type),
                 i.title, i.url or "", i.description, i.recommendation or "", i.status,
             ])
     else:

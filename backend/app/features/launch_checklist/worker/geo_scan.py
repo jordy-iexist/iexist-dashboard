@@ -166,7 +166,7 @@ def run_geo_scan_task(self, scan_id: str) -> None:
         with SessionLocal() as db:
             pages = db.query(LaunchScanPage).filter(LaunchScanPage.scan_id == source_id).all()
             apply_page_types(db, pages, customer_id=customer_id, base_url=base_url, user_id=user_id)
-            home = find_home(pages)
+            home = find_home(pages, base_url)
             graph = build_link_graph(
                 [GraphNode(p.id, p.url, p.final_url, p.outlinks if p.id in fetched else None) for p in pages],
                 home.id if home is not None else None,

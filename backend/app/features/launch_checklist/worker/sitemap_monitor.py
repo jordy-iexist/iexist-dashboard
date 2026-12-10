@@ -79,7 +79,7 @@ from app.features.launch_checklist.services.sitemap_monitor import (
     retry_later,
 )
 from app.features.launch_checklist.worker.content_scan import _check_links, _fetch_content
-from app.features.launch_checklist.worker.launch_scan import _record_to_row
+from app.features.launch_checklist.worker.launch_scan import _record_to_row, _serp_title_step
 from app.features.launch_checklist.worker.quarterly_scan import _copy_page_types, _refetch
 from app.worker.celery_app import celery_app
 
@@ -391,6 +391,11 @@ def _scan_targets(
             concurrency=concurrency,
             on_batch=on_batch,
             on_progress=heartbeat(lambda: _update(scan_id)),
+            # Afbeeldingen én de resource-ronde (scripts/stylesheets, ronde 3). Blijft aan: een run
+            # telt hooguit SITEMAP_MONITOR_MAX_PAGES_PER_RUN pagina's en elke URL gaat één keer.
+            check_images=True,
+            # <lastmod> uit de sitemap zoals de plannen hem nu zien (sleutel = url_key).
+            lastmods={t["key"]: t["lastmod"] for t in plan.targets if t.get("lastmod")},
         )
     )
     if _is_stopped(scan_id):
@@ -401,6 +406,8 @@ def _scan_targets(
         reason = _not_scanned_reason(rec)
         if reason is not None:
             failed[url_key(rec.url)] = (rec.url, reason)
+    # Titel in de zoekresultaten per pagina (opgeslagen SERP's, geen API-aanroep)
+    _serp_title_step(scan_id, customer_id, base_url, records)
     rows = [_record_to_row(scan_id, rec) for rec in records if url_key(rec.url) not in failed]
     for row in rows:
         row.created_at = now

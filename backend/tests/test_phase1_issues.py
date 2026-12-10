@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from app.features.launch_checklist.services import ai_checks as ai_checks_module
 from app.features.launch_checklist.services import issues as issues_module
+from app.features.launch_checklist.services import rules_content, rules_onpage, rules_techniek
 from app.features.launch_checklist.services.issues import (
     ISSUE_TYPE_SINCE,
     ISSUE_TYPES,
@@ -109,29 +110,66 @@ class HreflangRuleTest(unittest.TestCase):
     def test_correct_reciprocal_pair_produces_nothing(self):
         self.assertEqual(list(rule_hreflang(self.pair(), {})), [])
 
-    def test_invalid_codes_duplicates_relative_and_no_self(self):
-        p = page("/", hreflang=hl(("en-UK", EN), ("nl_NL", "/nl/"), ("de", f"{SITE}/de/"), ("de", f"{SITE}/de2/")))
-        issues = [i for i in rule_hreflang([p], {}) if i["issue_type"] == "hreflang_invalid"]
+    def test_invalid_codes_and_relative_urls(self):
+        p = page("/", hreflang=hl(("en-UK", EN), ("nl_NL", "/nl/"), ("de", f"{SITE}/de/"), ("x-default", NL)))
+        issues = of_type(rule_hreflang([p], {}), "hreflang_invalid")
         self.assertEqual(len(issues), 1)
-        problems = issues[0]["details"]["problems"]
         by_problem = {}
-        for row in problems:
+        for row in issues[0]["details"]["problems"]:
             by_problem.setdefault(row["problem"], []).append(row["lang"])
-        self.assertEqual(by_problem["ongeldige taal-/regiocode"], ["en-UK", "nl_NL"])
-        self.assertEqual(by_problem["relatieve URL (moet volledig zijn, met https://)"], ["nl_NL"])
-        self.assertEqual(by_problem["dezelfde code verwijst naar meerdere URL's"], ["de", "de"])
-        self.assertEqual(by_problem["geen hreflang naar de pagina zelf"], [None])
+        self.assertEqual(by_problem, {
+            "ongeldige taal-/regiocode": ["en-UK", "nl_NL"],
+            "relatieve URL (moet volledig zijn, met https://)": ["nl_NL"],
+        })
         self.assertEqual(issues[0]["severity"], "middel")
+
+    def test_split_into_conflict_no_self_and_x_default(self):
+        # Sinds v4 eigen types: dubbele code, geen verwijzing naar zichzelf, geen x-default.
+        p = page("/", hreflang=hl(("de", f"{SITE}/de/"), ("de", f"{SITE}/de2/"), ("fr", f"{SITE}/de/")))
+        issues = list(rule_hreflang([p], {}))
+        self.assertEqual(sorted(types(issues)), ["hreflang_conflict", "hreflang_no_self", "hreflang_no_x_default"])
+        conflict = of_type(issues, "hreflang_conflict")[0]
+        problems = [(row["lang"], row["problem"]) for row in conflict["details"]["conflicts"]]
+        self.assertEqual(problems, [
+            ("de", "dezelfde code verwijst naar meerdere URL's"),
+            ("de", "dezelfde code verwijst naar meerdere URL's"),
+            ("de, fr", "één URL voor meerdere talen"),
+        ])
+        self.assertEqual(conflict["severity"], "middel")
+        no_self = of_type(issues, "hreflang_no_self")[0]
+        self.assertEqual(no_self["details"], {"codes": ["de", "de", "fr"]})
+        self.assertEqual(no_self["severity"], "middel")
+        self.assertEqual(of_type(issues, "hreflang_no_x_default")[0]["severity"], "laag")
+        self.assertEqual(of_type(issues, "hreflang_invalid"), [])
+
+    def test_no_conflict_for_x_default_or_regions_of_one_language(self):
+        p = page("/", hreflang=hl(("nl-NL", NL), ("nl-BE", NL), ("x-default", NL), ("en-GB", EN)))
+        self.assertEqual(list(rule_hreflang([p], {})), [])
+
+    def test_x_default_missing_site_wide(self):
+        # Op alle pagina's met hreflang: één punt voor de site.
+        links = hl(("nl-NL", NL), ("en-GB", EN))
+        issues = of_type(rule_hreflang([page("/", hreflang=links), page("/en/", hreflang=links)], {}),
+                         "hreflang_no_x_default")
+        self.assertEqual(len(issues), 1)
+        self.assertIsNone(issues[0]["url"])
+        self.assertEqual(issues[0]["details"]["page_count"], 2)
+        self.assertEqual(issues[0]["details"]["total"], 2)
+
+    def test_hreflang_types_since_v4(self):
+        for t in ("hreflang_invalid", "hreflang_no_self", "hreflang_conflict", "hreflang_no_x_default"):
+            self.assertEqual(ISSUE_TYPE_SINCE[t], 4, t)
 
     def test_no_return_link(self):
         nl, en = self.pair(en_kw={"hreflang": hl(("en-GB", EN))})
-        issues = list(rule_hreflang([nl, en], {}))
+        # De Engelse versie mist ook x-default; dat is een eigen punt.
+        issues = [i for i in rule_hreflang([nl, en], {}) if i["issue_type"] != "hreflang_no_x_default"]
         self.assertEqual(types(issues), ["hreflang_no_return"])
         self.assertEqual(issues[0]["url"], NL)
         self.assertEqual(issues[0]["details"], {"missing": [{"lang": "en-GB", "url": EN}]})
 
     def test_target_not_in_crawl_is_skipped(self):
-        p = page("/", hreflang=hl(("nl-NL", NL), ("de-DE", f"{SITE}/de/")))
+        p = page("/", hreflang=hl(("nl-NL", NL), ("de-DE", f"{SITE}/de/"), ("x-default", NL)))
         self.assertEqual(list(rule_hreflang([p], {})), [])
 
     def test_broken_targets(self):
@@ -251,6 +289,9 @@ class CatalogTest(unittest.TestCase):
     def emitted_literal_types(self):
         source = Path(issues_module.__file__).read_text(encoding="utf-8")
         rules = source.split("RULES: list[Rule]")[0]
+        # Regels in losse modules per blok van de scanlijst.
+        for module in issues_module.RULE_MODULES:
+            rules += Path(module.__file__).read_text(encoding="utf-8")
         literal = set(re.findall(r'_issue\(\s*"([a-z0-9_]+)"', rules))
         # rule_duplicates geeft het type door via een tabel: ("title_duplicate", "middel", ...).
         table = set(re.findall(r'\("([a-z0-9_]+)", "(?:laag|middel|hoog)"', rules))
@@ -263,7 +304,8 @@ class CatalogTest(unittest.TestCase):
     def test_every_rule_type_is_in_issue_types(self):
         emitted = self.emitted_literal_types() | self.ai_check_types()
         self.assertTrue({"robots_blocked_in_sitemap", "hreflang_invalid", "og_incomplete", "cwv_page_weight",
-                         "ai_robots_txt", "ai_page_access"} <= emitted)
+                         "ai_robots_txt", "ai_page_access", "canonical_missing", "h1_not_first",
+                         "placeholder_text", "image_too_large"} <= emitted)
         self.assertEqual(sorted(emitted - set(ISSUE_TYPES)), [])
 
     def test_issues_from_a_full_run_are_known(self):
@@ -283,6 +325,169 @@ class CatalogTest(unittest.TestCase):
     def test_since_types_exist_and_are_current(self):
         self.assertEqual(sorted(set(ISSUE_TYPE_SINCE) - set(ISSUE_TYPES)), [])
         self.assertTrue(all(1 < v <= RULESET_VERSION for v in ISSUE_TYPE_SINCE.values()))
+
+
+KB = 1024
+
+
+class FactHelperTest(unittest.TestCase):
+    def test_missing_attribute_or_none(self):
+        self.assertIsNone(issues_module.fact(SimpleNamespace(), "heading_levels"))
+        self.assertEqual(issues_module.fact(page("/", facts=None), "heading_levels", []), [])
+        self.assertEqual(issues_module.fact(page("/", facts={"placeholder_text": None}), "placeholder_text", "x"), "x")
+        self.assertEqual(issues_module.fact(page("/", facts={"heading_levels": [1]}), "heading_levels"), [1])
+
+    def test_template_share(self):
+        self.assertFalse(issues_module.is_template_share(10, 20))   # drempel 10: niet meer dan 10
+        self.assertTrue(issues_module.is_template_share(11, 20))
+        self.assertFalse(issues_module.is_template_share(30, 100))  # 30% van 100 = 30
+        self.assertTrue(issues_module.is_template_share(31, 100))
+        self.assertFalse(issues_module.is_template_share(0, 0))
+
+
+def run_all(pages):
+    return generate_issues(pages, {})
+
+
+def of_type(issues, issue_type):
+    return [i for i in issues if i["issue_type"] == issue_type]
+
+
+class NewRulesWithoutFactsTest(unittest.TestCase):
+    def test_pages_without_facts_give_no_new_issues(self):
+        # SimpleNamespace-pagina's zonder het veld `facts` (scans van vóór de kolom).
+        issues = run_all([page("/", canonical=f"{SITE}/"), page("/a/", canonical=f"{SITE}/a/")])
+        for t in ("h1_not_first", "placeholder_text", "image_too_large", "canonical_missing"):
+            self.assertEqual(of_type(issues, t), [], t)
+        issues = run_all([page("/", canonical=f"{SITE}/", facts=None)])
+        self.assertEqual(of_type(issues, "image_too_large"), [])
+
+
+class CanonicalMissingTest(unittest.TestCase):
+    def test_missing_canonical(self):
+        issues = of_type(run_all([page("/", canonical=None), page("/a/", canonical=f"{SITE}/a/")]), "canonical_missing")
+        self.assertEqual([i["url"] for i in issues], [f"{SITE}/"])
+        self.assertEqual(issues[0]["severity"], "laag")
+        self.assertEqual(issues[0]["category"], "techniek")
+
+    def test_only_indexable_html(self):
+        pages = [page("/x/", indexable=False, indexability_reason="noindex (meta robots)"),
+                 page("/pdf/", content_type="application/pdf"), page("/stuk/", status_code=404)]
+        self.assertEqual(of_type(run_all(pages), "canonical_missing"), [])
+
+    def test_missing_on_most_pages_is_one_sitewide_issue(self):
+        # 12 van de 14 pagina's zonder canonical: thema of plugin, dus één punt voor de site.
+        pages = [page(f"/p{i}/", canonical=None) for i in range(12)]
+        pages += [page("/a/", canonical=f"{SITE}/a/"), page("/b/", canonical=f"{SITE}/b/")]
+        issues = of_type(run_all(pages), "canonical_missing")
+        self.assertEqual(len(issues), 1)
+        self.assertIsNone(issues[0]["url"])
+        self.assertEqual(issues[0]["details"]["page_count"], 12)
+        self.assertEqual(len(issues[0]["details"]["pages"]), 12)
+
+
+class H1NotFirstTest(unittest.TestCase):
+    def check(self, **kw):
+        return of_type(run_all([page("/a/", canonical=f"{SITE}/a/", **kw)]), "h1_not_first")
+
+    def test_h2_before_h1(self):
+        levels = [2, 1, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+        issues = self.check(facts={"heading_levels": levels})
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["details"], {"first_heading": 2, "outline": levels[:12]})
+        self.assertEqual(issues[0]["severity"], "laag")
+        self.assertEqual(issues[0]["category"], "on-page")
+
+    def test_h1_first_or_no_data(self):
+        self.assertEqual(self.check(facts={"heading_levels": [1, 2, 3]}), [])
+        self.assertEqual(self.check(facts={"heading_levels": []}), [])
+        self.assertEqual(self.check(facts={}), [])
+        # Zonder H1 is dat h1_missing, niet deze regel.
+        self.assertEqual(self.check(h1_count=0, h1=[], facts={"heading_levels": [2, 3]}), [])
+
+
+class PlaceholderTextTest(unittest.TestCase):
+    def test_placeholder(self):
+        issues = of_type(run_all([page("/a/", facts={"placeholder_text": " Lorem ipsum dolor sit amet "})]),
+                         "placeholder_text")
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["severity"], "middel")
+        self.assertEqual(issues[0]["category"], "content")
+        self.assertEqual(issues[0]["details"], {"snippet": "Lorem ipsum dolor sit amet"})
+
+    def test_empty_or_not_indexable(self):
+        self.assertEqual(of_type(run_all([page("/a/", facts={"placeholder_text": None})]), "placeholder_text"), [])
+        self.assertEqual(of_type(run_all([page("/a/", indexable=False, facts={"placeholder_text": "lorem ipsum"})]),
+                                 "placeholder_text"), [])
+
+
+def img(name, size):
+    return {"url": f"{SITE}/wp-content/{name}", "bytes": size}
+
+
+class ImageTooLargeTest(unittest.TestCase):
+    def test_per_page_severity(self):
+        small = [img("a.jpg", 150 * KB), img("b.jpg", 200 * KB)]
+        issues = of_type(run_all([page("/a/", facts={"large_images": small})]), "image_too_large")
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["severity"], "laag")
+        self.assertEqual(issues[0]["category"], "content")
+        self.assertEqual(issues[0]["details"], {"images": [small[1], small[0]], "count": 2})
+        five = [img(f"{i}.jpg", 120 * KB) for i in range(5)]
+        self.assertEqual(of_type(run_all([page("/a/", facts={"large_images": five})]), "image_too_large")[0]
+                         ["severity"], "middel")
+        huge = [img("groot.jpg", 600 * KB)]
+        self.assertEqual(of_type(run_all([page("/a/", facts={"large_images": huge})]), "image_too_large")[0]
+                         ["severity"], "middel")
+
+    def test_none_or_empty(self):
+        for value in (None, []):
+            self.assertEqual(of_type(run_all([page("/a/", facts={"large_images": value})]), "image_too_large"), [])
+
+    def test_template_image_becomes_one_site_wide_issue(self):
+        logo = img("logo.png", 300 * KB)
+        pages = [page(f"/p{i}/", facts={"large_images": [logo]}) for i in range(12)]
+        pages[0].facts = {"large_images": [logo, img("hero.jpg", 250 * KB)]}
+        pages.append(page("/zonder/", facts={"large_images": []}))
+        issues = of_type(run_all(pages), "image_too_large")
+        site = [i for i in issues if i["page_id"] is None]
+        self.assertEqual(len(site), 1)
+        self.assertEqual(site[0]["details"]["image"], logo["url"])
+        self.assertEqual(site[0]["details"]["bytes"], 300 * KB)
+        self.assertEqual(site[0]["details"]["page_count"], 12)
+        self.assertEqual(len(site[0]["details"]["pages"]), 12)
+        self.assertEqual(site[0]["severity"], "laag")
+        # Per pagina alleen wat niet uit het sjabloon komt.
+        per_page = [i for i in issues if i["page_id"] is not None]
+        self.assertEqual([i["url"] for i in per_page], [f"{SITE}/p0/"])
+        self.assertEqual(per_page[0]["details"]["images"], [img("hero.jpg", 250 * KB)])
+
+    def test_shared_image_below_threshold_stays_per_page(self):
+        logo = img("logo.png", 300 * KB)
+        pages = [page(f"/p{i}/", facts={"large_images": [logo]}) for i in range(10)]
+        issues = of_type(run_all(pages), "image_too_large")
+        self.assertEqual(len(issues), 10)
+        self.assertTrue(all(i["page_id"] is not None for i in issues))
+
+    def test_page_rules_skip_template_rule(self):
+        logo = img("logo.png", 300 * KB)
+        pages = [page(f"/p{i}/", facts={"large_images": [logo]}) for i in range(12)]
+        issues = of_type(issues_module.generate_page_issues(pages), "image_too_large")
+        self.assertEqual(len(issues), 12)
+        self.assertTrue(all(i["page_id"] is not None for i in issues))
+
+    def test_new_rules_in_page_rules(self):
+        names = {r.__name__ for r in issues_module.PAGE_RULES}
+        self.assertTrue({"rule_canonical_missing", "rule_h1_not_first", "rule_placeholder_text",
+                         "rule_image_too_large_page"} <= names)
+        self.assertNotIn("rule_image_too_large", names)
+
+
+class RulesetTest(unittest.TestCase):
+    def test_new_types_since_v3(self):
+        self.assertGreaterEqual(RULESET_VERSION, 3)
+        for t in ("canonical_missing", "h1_not_first", "placeholder_text", "image_too_large"):
+            self.assertEqual(ISSUE_TYPE_SINCE[t], 3, t)
 
 
 if __name__ == "__main__":

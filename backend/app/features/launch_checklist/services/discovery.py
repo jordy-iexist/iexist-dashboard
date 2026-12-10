@@ -60,6 +60,39 @@ class DiscoveryResult:
     # `fallback_tried`: hij is opgehaald; `used_fallback`: hij leverde een sitemap op.
     fallback_tried: bool = False
     used_fallback: bool = False
+    # Per opgehaalde sitemap (fase 2, S1.2 en S3.1): {url, explicit, status, bytes (na
+    # uitpakken), entries (<url>/<sitemap>), kind ("index"/"urlset"/None), error, looks_xml}.
+    # `error`: "html", "syntax: <melding>" of "root: <element>"; None als hij te lezen was.
+    sitemap_files: list[dict[str, Any]] = field(default_factory=list)
+    # Alle sitemap-URL's (ook buiten het domein) geteld per herkomst "scheme://host" (S3.2),
+    # met per herkomst een paar voorbeelden.
+    origins: dict[str, int] = field(default_factory=dict)
+    origin_samples: dict[str, list[str]] = field(default_factory=dict)
+    # URL's die in meer dan één sitemap staan (S3.3): aantal en voorbeelden {url, sitemaps}.
+    multi_sitemap_total: int = 0
+    multi_sitemap_sample: list[dict[str, Any]] = field(default_factory=list)
+
+
+# Grenzen van het sitemapprotocol (S3.1): 50 MB onverpakt en 50.000 URL's per bestand.
+SITEMAP_MAX_BYTES = 50 * 1024 * 1024
+SITEMAP_MAX_ENTRIES = 50_000
+MAX_ORIGIN_SAMPLES = 5
+MAX_MULTI_SAMPLE = 15
+# Zoveel URL's onthouden we met hun eerste sitemap (S3.3); daarboven niet meer bijgehouden.
+MAX_TRACKED_SITEMAP_URLS = 200_000
+
+
+def _looks_like_html(response: httpx.Response, text: str) -> bool:
+    head = text.lstrip()[:200].lower()
+    return "html" in response.headers.get("content-type", "").lower() or head.startswith(("<!doctype html", "<html"))
+
+
+def _looks_like_xml(response: httpx.Response, text: str) -> bool:
+    head = text.lstrip()[:2000]
+    return (
+        "xml" in response.headers.get("content-type", "").lower()
+        or head.startswith("<?xml") or "<urlset" in head or "<sitemapindex" in head
+    )
 
 
 def crawl_warning(discovery: DiscoveryResult) -> str:
@@ -324,10 +357,41 @@ def discover_from_sitemaps(
         queue: deque[str] = deque(candidates)
         visited: set[str] = set()
         seen_keys: set[str] = set()
+        # url_key → eerste sitemap waarin hij stond (S3.3); begrensd door MAX_TRACKED_SITEMAP_URLS.
+        first_sitemap: dict[str, str] = {}
+        multi_keys: set[str] = set()
 
         def failed(url: str) -> None:
             if url in explicit and url not in result.failed_sitemaps:
                 result.failed_sitemaps.append(url)
+
+        def note_file(url: str, **values: Any) -> dict[str, Any]:
+            entry = {"url": url, "explicit": url in explicit, "status": None, "bytes": None,
+                     "entries": None, "kind": None, "error": None, "looks_xml": False, **values}
+            result.sitemap_files.append(entry)
+            return entry
+
+        def note_url(page_url: str, sitemap_url: str) -> None:
+            parsed = urlparse(page_url)
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            result.origins[origin] = result.origins.get(origin, 0) + 1
+            samples = result.origin_samples.setdefault(origin, [])
+            if len(samples) < MAX_ORIGIN_SAMPLES and page_url not in samples:
+                samples.append(page_url)
+            key = url_key(page_url)
+            first = first_sitemap.get(key)
+            if first is None:
+                if len(first_sitemap) < MAX_TRACKED_SITEMAP_URLS:
+                    first_sitemap[key] = sitemap_url
+            elif first != sitemap_url and key not in multi_keys:
+                multi_keys.add(key)
+                result.multi_sitemap_total += 1
+                if len(result.multi_sitemap_sample) < MAX_MULTI_SAMPLE:
+                    result.multi_sitemap_sample.append({"url": page_url, "sitemaps": [first, sitemap_url]})
+            elif first != sitemap_url:
+                for sample in result.multi_sitemap_sample:
+                    if url_key(sample["url"]) == key and sitemap_url not in sample["sitemaps"]:
+                        sample["sitemaps"].append(sitemap_url)
 
         found = {"total": 0}
 
@@ -342,16 +406,27 @@ def discover_from_sitemaps(
                 if on_progress is not None:
                     on_progress()
                 if response is None or response.status_code != 200:
+                    note_file(sitemap_url, status=response.status_code if response is not None else None)
+                    failed(sitemap_url)
+                    continue
+                text = _decode_sitemap(response)
+                file = note_file(sitemap_url, status=200, bytes=len(text.encode("utf-8", errors="replace")),
+                                 looks_xml=_looks_like_xml(response, text))
+                if _looks_like_html(response, text) and not file["looks_xml"]:
+                    file["error"] = "html"
                     failed(sitemap_url)
                     continue
                 try:
-                    root = ET.fromstring(_decode_sitemap(response))
-                except ET.ParseError:
+                    root = ET.fromstring(text)
+                except ET.ParseError as exc:
+                    file["error"] = f"syntax: {exc}"[:200]
                     failed(sitemap_url)
                     continue
 
                 root_tag = _local_name(root.tag)
                 if root_tag == "sitemapindex":
+                    file["kind"] = "index"
+                    file["entries"] = sum(1 for node in root if _local_name(node.tag) == "sitemap")
                     result.sitemaps.append(sitemap_url)
                     for sitemap_node in root:
                         loc = next((c for c in sitemap_node if _is_plain_loc(c.tag)), None)
@@ -363,13 +438,17 @@ def discover_from_sitemaps(
                                 queue.append(child)
                     continue
                 if root_tag != "urlset":
+                    file["error"] = f"root: {root_tag}"[:200]
                     failed(sitemap_url)
                     continue
 
+                file["kind"] = "urlset"
+                file["entries"] = 0
                 result.sitemaps.append(sitemap_url)
                 for url_node in root:
                     if _local_name(url_node.tag) != "url":
                         continue
+                    file["entries"] += 1
                     # Alleen de directe <loc>; <image:loc>/<video:loc> negeren.
                     loc = next(
                         (c for c in url_node if _is_plain_loc(c.tag)),
@@ -380,6 +459,7 @@ def discover_from_sitemaps(
                     page_url = clean_url(loc.text)
                     if not page_url:
                         continue
+                    note_url(page_url, sitemap_url)
                     if root_domain and not is_internal(page_url, root_domain):
                         result.foreign_total += 1
                         if len(result.foreign_sample) < MAX_FOREIGN_SAMPLE:

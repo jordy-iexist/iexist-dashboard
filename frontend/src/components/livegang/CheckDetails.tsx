@@ -28,8 +28,22 @@ export function CheckDetails({ itemKey, details, className }: { itemKey: string;
     const images = (details as { images?: ImageProblem[] }).images ?? []
     if (images.length) content = <ImageList images={images} />
   } else if (itemKey === "c3_internal_links") {
-    const links = (details as InternalLinkDetails).generic ?? []
-    if (links.length) content = <GenericLinkList links={links} />
+    const d = details as InternalLinkDetails
+    const generic = d.generic ?? []
+    const withoutText = d.without_text ?? []
+    if (generic.length || withoutText.length) {
+      content = (
+        <div className="space-y-3">
+          {generic.length > 0 && <GenericLinkList links={generic} />}
+          {withoutText.length > 0 && (
+            <div>
+              <p className="mb-1 text-xs font-medium text-muted-foreground">Zonder ankertekst ({withoutText.length})</p>
+              <GenericLinkList links={withoutText} />
+            </div>
+          )}
+        </div>
+      )
+    }
   }
   return content ? <div className={className}>{content}</div> : null
 }
@@ -163,7 +177,11 @@ function GenericLinkList({ links }: { links: { url: string; text: string }[] }) 
     <ul className="divide-y rounded-lg border bg-card text-xs">
       {links.map((link, index) => (
         <li key={`${index}-${link.url}`} className="flex flex-wrap items-center gap-2 px-3 py-2">
-          <span className="font-medium">“{link.text}”</span>
+          {link.text ? (
+            <span className="font-medium">“{link.text}”</span>
+          ) : (
+            <em className="text-muted-foreground">— geen tekst —</em>
+          )}
           <span className="text-muted-foreground">→</span>
           <a href={link.url} target="_blank" rel="noreferrer noopener" className={linkClass}>
             {link.url}

@@ -8,10 +8,13 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { AiChecksTab } from "@/components/livegang/AiChecksTab"
+import { AiReviewStatus, isAiReviewActive } from "@/components/livegang/AiReviewStatus"
 import { AiVisibilityTab } from "@/components/livegang/AiVisibilityTab"
+import { BrowserCheckStatus, isBrowserCheckActive } from "@/components/livegang/BrowserCheckStatus"
 import { InventoryTab } from "@/components/livegang/InventoryTab"
 import { IssuesTab } from "@/components/livegang/IssuesTab"
 import { OverviewTab } from "@/components/livegang/OverviewTab"
+import { ScanChangesTab } from "@/components/livegang/ScanChangesTab"
 import {
   isActive,
   PanelRow,
@@ -25,7 +28,10 @@ import { VitalsTab } from "@/components/livegang/VitalsTab"
 import {
   API_BASE,
   apiFetch,
+  ApiError,
   formatDateTime,
+  startAiReview,
+  startBrowserCheck,
   STATUS_LABELS,
   type LaunchScan,
   type LaunchScanDetail,
@@ -37,6 +43,7 @@ const TABS = [
   { key: "overview", label: "Overzicht" },
   { key: "issues", label: "Actiepunten" },
   { key: "inventory", label: "Inventaris" },
+  { key: "changes", label: "Wijzigingen" },
   { key: "vitals", label: "Core Web Vitals" },
   { key: "ai", label: "AI-vindbaarheid" },
   { key: "visibility", label: "AI-zichtbaarheid" },
@@ -62,6 +69,13 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
   const [vitalsMax, setVitalsMax] = useState(100)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Browsercontrole: startverzoek loopt, melding na het starten (bij de scan waar hij bij hoort) en een
+  // teller die de actiepunten laat verversen zodra de controle klaar is.
+  const [browserBusy, setBrowserBusy] = useState(false)
+  const [browserNotice, setBrowserNotice] = useState<{ scanId: string; text: string } | null>(null)
+  const [issuesRefresh, setIssuesRefresh] = useState(0)
+  // AI-beoordeling: teller die de inventaris (labels per pagina) laat verversen zodra de beoordeling klaar is.
+  const [inventoryRefresh, setInventoryRefresh] = useState(0)
 
   const loadScans = useCallback(async () => {
     const result = await apiFetch<{ items: LaunchScan[] }>(
@@ -105,6 +119,72 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
     scan !== null && scan.id === selectedId && isActive(scan.status),
     3000
   )
+
+  // Browsercontrole en AI-beoordeling na een voltooide nulmeting: samen rustiger verversen (de browsercontrole
+  // duurt bij 500 pagina's ca. 50 minuten). usePolling slaat rondes over als het tabblad verborgen is en stopt
+  // bij het verlaten van het scherm. We vergelijken met de stand van vóór de ronde: alleen bij de overgang van
+  // lopend naar klaar verversen we één keer de actiepunten (en bij de AI-beoordeling ook de inventaris) en de
+  // scanlijst (tellingen). Zo ververst een al lang klare beoordeling niet bij elke ronde van de andere.
+  const followActive = isBrowserCheckActive(scan?.browser_check) || isAiReviewActive(scan?.ai_review)
+  const { failing: followPollingFailed } = usePolling(
+    async () => {
+      if (!selectedId) return
+      const browserWasActive = isBrowserCheckActive(scan?.browser_check)
+      const aiReviewWasActive = isAiReviewActive(scan?.ai_review)
+      const next = await loadScan(selectedId)
+      const browserDone = browserWasActive && next.browser_check?.status === "completed"
+      // Ook na "mislukt": de pagina's die wel beoordeeld zijn, kunnen actiepunten hebben opgeleverd.
+      const aiReviewDone = aiReviewWasActive && !isAiReviewActive(next.ai_review)
+      if (aiReviewDone) setInventoryRefresh((n) => n + 1)
+      if (browserDone || aiReviewDone) {
+        setIssuesRefresh((n) => n + 1)
+        await loadScans()
+      }
+    },
+    scan !== null && scan.id === selectedId && scan.status === "completed" && followActive,
+    10_000
+  )
+
+  async function runBrowserCheck() {
+    if (!scan) return
+    const scanId = scan.id
+    setBrowserBusy(true)
+    setBrowserNotice(null)
+    setError(null)
+    try {
+      const result = await startBrowserCheck(scanId)
+      // Direct de nieuwe stand tonen; het verversen neemt het daarna over.
+      setScan((current) => (current && current.id === scanId ? { ...current, browser_check: result.browser_check } : current))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setBrowserNotice({ scanId, text: "De browsercontrole loopt al." })
+        await loadScan(scanId).catch((loadErr: Error) => setError(loadErr.message))
+      } else {
+        setError((err as Error).message)
+      }
+    } finally {
+      setBrowserBusy(false)
+    }
+  }
+
+  /**
+   * AI-beoordeling starten voor de in de Inventaris gekozen pagina's. Fouten gaan naar de Inventaris (daar staat
+   * de knop); bij 409 halen we eerst de scan opnieuw op, zodat de lopende beoordeling zichtbaar wordt.
+   */
+  async function runAiReview(pageIds: string[]) {
+    if (!scan) return
+    const scanId = scan.id
+    try {
+      const result = await startAiReview(scanId, pageIds)
+      // Direct de nieuwe stand tonen; het verversen neemt het daarna over.
+      setScan((current) => (current && current.id === scanId ? { ...current, ai_review: result.ai_review } : current))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        await loadScan(scanId).catch(() => undefined)
+      }
+      throw err
+    }
+  }
 
   async function startScan() {
     setBusy(true)
@@ -227,9 +307,22 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
               </div>
             </div>
             {running && <ScanProgress scan={scan} bare />}
-            <PollingFailedNotice failing={pollingFailed} />
+            <PollingFailedNotice failing={pollingFailed || followPollingFailed} />
             {scan.status === "failed" && (
               <Notice tone="red">Scan mislukt: {scan.error_message ?? "onbekende fout"}</Notice>
+            )}
+            {/* Ontbreekt het veld helemaal, dan kent de backend de browsercontrole niet: niets tonen. */}
+            {scan.status === "completed" && scan.browser_check !== undefined && (
+              <BrowserCheckStatus
+                check={scan.browser_check}
+                busy={browserBusy}
+                notice={browserNotice?.scanId === scan.id ? browserNotice.text : null}
+                onStart={runBrowserCheck}
+              />
+            )}
+            {/* Alleen als de backend de AI-beoordeling kent en er ooit een is gestart; starten gaat vanuit de Inventaris. */}
+            {scan.status === "completed" && scan.ai_review_available !== undefined && scan.ai_review && (
+              <AiReviewStatus review={scan.ai_review} />
             )}
           </PanelRow>
         )}
@@ -269,8 +362,28 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
       {scan && hasResults && (
         <>
           {tab === "overview" && <OverviewTab scan={scan} />}
-          {tab === "issues" && <IssuesTab scanId={scan.id} customerId={customerId} />}
-          {tab === "inventory" && <InventoryTab scanId={scan.id} hasAhrefs={Boolean(scan.ahrefs)} />}
+          {tab === "issues" && <IssuesTab scanId={scan.id} customerId={customerId} refreshKey={issuesRefresh} />}
+          {/* key: selectie, filter en bladzijde beginnen opnieuw bij een andere scan (de pagina-id's horen bij de scan). */}
+          {tab === "inventory" && (
+            <InventoryTab
+              key={scan.id}
+              scanId={scan.id}
+              hasAhrefs={Boolean(scan.ahrefs)}
+              refreshKey={inventoryRefresh}
+              // Ontbreekt ai_review_available, dan kent de backend de AI-beoordeling niet: geen vinkjes en knop.
+              aiReview={
+                scan.status === "completed" && scan.ai_review_available !== undefined
+                  ? {
+                      available: scan.ai_review_available,
+                      active: isAiReviewActive(scan.ai_review),
+                      onStart: runAiReview,
+                    }
+                  : undefined
+              }
+            />
+          )}
+          {/* key: filter en bladzijde beginnen opnieuw bij een andere scan. */}
+          {tab === "changes" && <ScanChangesTab key={scan.id} scanId={scan.id} />}
           {tab === "vitals" && <VitalsTab scanId={scan.id} measuring={scan.status === "vitals"} />}
           {tab === "ai" && <AiChecksTab checks={scan.ai_checks} />}
           {tab === "visibility" && <AiVisibilityTab scanId={scan.id} snapshot={scan.proranktracker} />}
