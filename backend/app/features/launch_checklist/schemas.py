@@ -390,6 +390,12 @@ class ChecklistItemOut(BaseModel):
     pushed_at: datetime | None = None
     effective: Literal["done", "open", "nvt"]
     f1_issue_types: list[str] = []
+    # Plek in de scanlijst: code van het punt, hoofdregel en naam daarvan (None als onbekend),
+    # en de fase 1-hoofdregels bij `f1_issue_types`.
+    code: str | None = None
+    group: str | None = None
+    group_label: str | None = None
+    f1_groups: list[str] = []
 
 
 class ChecklistSectionOut(BaseModel):

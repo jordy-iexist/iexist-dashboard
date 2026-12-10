@@ -8,7 +8,7 @@ import { ResultCard } from "@/components/klanten/analyses/result-parts"
 import { KpiCard } from "@/components/klanten/dashboard/KpiCard"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
-import { ChecklistTab } from "@/components/livegang/ChecklistTab"
+import { ChecklistView } from "@/components/livegang/scan/ChecklistView"
 import { goLiveItemDetails } from "@/components/livegang/GoLiveDetails"
 import { InventoryTab } from "@/components/livegang/InventoryTab"
 import { MondayBoardSetting } from "@/components/livegang/MondayBoardSetting"
@@ -182,7 +182,7 @@ export function GoLiveWorkspace({
   const tab: TabKey = completedScan ? storedTab : "checklist"
   const warnings = completedScan?.warnings ?? []
 
-  // Cijfers voor de KPI-rij, uit de checklist die al geladen is (zelfde regels als de filters in ChecklistTab).
+  // Cijfers voor de KPI-rij, uit de checklist die al geladen is (zelfde regels als de filters in ChecklistView).
   const items = checklist?.sections.flatMap((s) => s.items) ?? []
   const openCount = items.filter((i) => i.effective === "open").length
   const problemCount = items.filter(
@@ -342,7 +342,7 @@ export function GoLiveWorkspace({
       {checklist && (
         <section className="space-y-4">
           {tab === "checklist" && (
-            <ChecklistTab
+            <ChecklistView
               checklist={checklist}
               customerId={customerId}
               path="golive-checklist"

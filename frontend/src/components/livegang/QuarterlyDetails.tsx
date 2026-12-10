@@ -2,7 +2,7 @@
 
 import { Plug } from "lucide-react"
 
-import { Evidence } from "@/components/livegang/ChecklistTab"
+import { Evidence } from "@/components/livegang/scan/ChecklistSheet"
 import {
   AhrefsSection,
   AiSection,

@@ -24,11 +24,11 @@ Schrijf daarna het rapport in het Nederlands, in Markdown, met precies deze kopj
 (genummerd, maximaal 7, elk met: wat, waarom het ertoe doet voor AI-vindbaarheid, voorbeeld-URL's)
 ## Schema.org
 (Organization/NAP, sameAs, schema per paginatype; concrete ontbrekende types)
-## Entiteit & merkvertrouwen
+## Entiteit & vertrouwen
 (gevonden NAP en vertrouwenssignalen, profielen; handmatige to-do's)
 ## Crawlbaarheid & indexatie
 (canonicals, sitemap, redirects/404's, klikdiepte, verweesde/dunne/dubbele pagina's)
-## AI-bots & crawlers
+## AI-bots
 (robots.txt, CDN-blokkades, SSR, Bing/IndexNow, llms.txt)
 
 Wees concreet en zakelijk, en schrijf voor een SEO-collega die direct aan de slag gaat."""

@@ -33,14 +33,19 @@ export function ScanPhasePage({ slug }: { slug: SeoGeoSlug }) {
   if (phase !== null && lockReason) {
     const previous = seoGeoSlugForPhase((phase - 1) as SeoGeoPhase)
     const previousTitle = SEO_GEO_SECTIONS.find((section) => section.slug === previous)?.barTitle
-    return (
+    // Fase 2: de punten van de checklist zijn al te bekijken en af te vinken, ook zonder nulmeting.
+    const geoChecklist = slug === "geo-checklist"
+    const lockCard = (
       <Card className="flex flex-wrap items-center gap-x-6 gap-y-3">
         <div className="min-w-0 flex-1 space-y-0.5">
           <h2 className="flex items-center gap-2 text-[15px] font-semibold">
             <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            Fase {phase} zit nog op slot
+            {geoChecklist ? "Deze fase is nog op slot" : `Fase ${phase} zit nog op slot`}
           </h2>
-          <p className="text-[13px] text-muted-foreground">{lockReason}</p>
+          <p className="text-[13px] text-muted-foreground">
+            {lockReason}
+            {geoChecklist && " De punten van de checklist kun je al wel bekijken."}
+          </p>
         </div>
         <Button variant="outline" asChild>
           <Link href={seoGeoSectionHref(customerId, previous)}>
@@ -49,9 +54,17 @@ export function ScanPhasePage({ slug }: { slug: SeoGeoSlug }) {
         </Button>
       </Card>
     )
+    if (!geoChecklist) return lockCard
+    return (
+      <div className="space-y-5">
+        {lockCard}
+        <GeoWorkspace customerId={customerId} onChange={refreshPhases} locked />
+      </div>
+    )
   }
 
-  // Fase 2 en 3 bouwen op de nulmeting: melden als er sindsdien een nieuwere nulmeting is.
+  // Fase 3 bouwt op de nulmeting: melden als er sindsdien een nieuwere nulmeting is. Fase 2 toont dat zelf in
+  // de scanregel (met "Nu opnieuw scannen").
   const outdatedNotice = phase !== null && outdated[phase] && (
     <PanelRow tone="warning">Deze fase is gebaseerd op een oudere nulmeting. Scan opnieuw om bij te werken.</PanelRow>
   )
@@ -60,12 +73,7 @@ export function ScanPhasePage({ slug }: { slug: SeoGeoSlug }) {
     case "nulmeting":
       return <NulmetingWorkspace customerId={customerId} onChange={refreshPhases} />
     case "geo-checklist":
-      return (
-        <>
-          {outdatedNotice}
-          <GeoWorkspace customerId={customerId} onChange={refreshPhases} />
-        </>
-      )
+      return <GeoWorkspace customerId={customerId} onChange={refreshPhases} />
     case "content":
       return (
         <>

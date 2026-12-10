@@ -4,7 +4,7 @@ import { Printer } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { EffectiveIcon } from "@/components/livegang/ChecklistTab"
+import { EffectiveIcon } from "@/components/livegang/scan/ChecklistSheet"
 import { AutoStatusBadge, PercentRing } from "@/components/livegang/shared"
 import {
   apiFetch,

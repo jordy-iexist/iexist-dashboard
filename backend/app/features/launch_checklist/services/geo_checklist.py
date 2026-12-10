@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from app.features.launch_checklist.services.scan_catalog import ENTRIES, code_for
+
 Mode = Literal["auto", "manual", "hybrid"]
 AutoStatus = Literal["ok", "warning", "error", "nvt", "unknown", "info"]
 ManualStatus = Literal["open", "afgerond", "nvt"]
@@ -33,10 +35,10 @@ class ChecklistItem:
 # puntsleutel), dus een andere sleutel of indeling vraagt geen migratie.
 SECTIONS: list[tuple[str, str]] = [
     ("sitemaps", "Sitemaps"),
-    ("schema", "Schema.org / gestructureerde data"),
-    ("entiteit", "Entiteit & merkvertrouwen"),
+    ("schema", "Schema.org"),
+    ("entiteit", "Entiteit & vertrouwen"),
     ("crawl", "Crawlbaarheid & indexatie"),
-    ("ai", "AI-bots & crawlers"),
+    ("ai", "AI-bots"),
     ("lokaal", "Lokaal & extern"),
 ]
 SECTION_LABELS = dict(SECTIONS)
@@ -184,6 +186,30 @@ def effective_status(item: ChecklistItem, auto: dict[str, Any] | None, manual_st
     return "open"
 
 
+def catalog_fields(key: str, f1_issue_types: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
+    """Plek van een checklistpunt in de scanlijst (scan_catalog).
+
+    `code`: code van het punt ("S3.5", of de hoofdregel zelf, "B1"); `group`/`group_label`:
+    hoofdregel ("S3", "Inhoud van de sitemap"). Alle drie None als de scanlijst het punt niet
+    kent (Livegang). `f1_groups`: fase 1-hoofdregels van `f1_issue_types`, uniek, op volgorde
+    van de scanlijst.
+    """
+    code = code_for(key)
+    entry = ENTRIES.get(code) if code else None
+    groups: dict[str, int] = {}
+    for issue_type in f1_issue_types:
+        f1_code = code_for(issue_type)
+        f1_entry = ENTRIES.get(f1_code) if f1_code else None
+        if f1_entry is not None and f1_entry.group not in groups:
+            groups[f1_entry.group] = ENTRIES[f1_entry.group].rank
+    return {
+        "code": entry.code if entry else None,
+        "group": entry.group if entry else None,
+        "group_label": entry.group_label if entry else None,
+        "f1_groups": sorted(groups, key=groups.__getitem__),
+    }
+
+
 def merge_checklist(
     auto_items: dict[str, Any] | None,
     states: dict[str, Any],
@@ -232,6 +258,7 @@ def merge_checklist(
                 "pushed_at": getattr(state, "pushed_at", None) if state else None,
                 "effective": eff,
                 "f1_issue_types": list(item.f1_issue_types),
+                **catalog_fields(item.key, item.f1_issue_types),
             })
         total_done += done
         total_applicable += applicable

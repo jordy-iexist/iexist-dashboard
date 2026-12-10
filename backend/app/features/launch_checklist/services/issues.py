@@ -1346,6 +1346,24 @@ def generate_geo_issues(checklist: dict[str, dict[str, Any]], manual_states: dic
     return issues
 
 
+def geo_issue_status(current: str, manual_status: str | None, *, linked: bool) -> str | None:
+    """Status van het `geo_<punt>`-actiepunt na een handmatige status op het checklistpunt.
+
+    Checklist en actiepunten zijn in fase 2 één lijst; de werkvoorraad leest de actiepunten.
+    afgerond → opgelost, nvt → genegeerd, open/automatisch → weer open (doorgezet bij een
+    Monday-koppeling), alleen als het opgelost of genegeerd was. None = niets veranderen.
+    """
+    if manual_status == "afgerond":
+        target = "opgelost"
+    elif manual_status == "nvt":
+        target = "genegeerd"
+    elif current in {"opgelost", "genegeerd"}:
+        target = "doorgezet" if linked else "open"
+    else:
+        return None
+    return None if target == current else target
+
+
 # --- fase 3: content & onpage ---------------------------------------------
 from app.features.launch_checklist.services.content_checklist import (  # noqa: E402
     ITEMS as _CONTENT_ITEMS,

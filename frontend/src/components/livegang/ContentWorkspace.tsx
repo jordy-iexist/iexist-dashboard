@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { ChecklistTab, type ChecklistItemAction } from "@/components/livegang/ChecklistTab"
+import { ChecklistView, type ChecklistItemAction } from "@/components/livegang/scan/ChecklistView"
 import { ContentGapTab } from "@/components/livegang/ContentGapTab"
 import { ContentPagesTab } from "@/components/livegang/ContentPagesTab"
 import { IssuesTab } from "@/components/livegang/IssuesTab"
@@ -370,7 +370,7 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
                   punten kun je nu al afvinken.
                 </Notice>
               )}
-              <ChecklistTab
+              <ChecklistView
                 checklist={checklist}
                 customerId={customerId}
                 path="content-checklist"

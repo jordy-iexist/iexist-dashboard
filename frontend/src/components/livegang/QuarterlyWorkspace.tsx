@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { BingWebmasterSetting } from "@/components/livegang/BingWebmasterSetting"
-import { ChecklistTab } from "@/components/livegang/ChecklistTab"
+import { ChecklistView } from "@/components/livegang/scan/ChecklistView"
 import { IssuesTab } from "@/components/livegang/IssuesTab"
 import { ComparisonTab, quarterlyItemDetails } from "@/components/livegang/QuarterlyDetails"
 import { SearchConsoleSetting } from "@/components/livegang/SearchConsoleSetting"
@@ -350,7 +350,7 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
                   handmatige punten kun je nu al afvinken.
                 </Notice>
               )}
-              <ChecklistTab
+              <ChecklistView
                 key={checklist.period}
                 checklist={checklist}
                 customerId={customerId}

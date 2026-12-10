@@ -285,7 +285,7 @@ export function PanelRow({
 
 /**
  * Classes van de pillenbalk (zoals de scope-filter op Blogs). Gedeeld door PanelTabs en de
- * filterknoppen in ChecklistTab en InventoryTab.
+ * filterknoppen in InventoryTab.
  */
 export const SEGMENTED = {
   container: "inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border bg-card p-0.5",

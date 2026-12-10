@@ -118,8 +118,11 @@ type ScanPhases = {
   furthest: SeoGeoSlug
   /** Nieuwste scan per fase (status, loopt hij, laatst voltooid). */
   scans: Record<SeoGeoPhase, PhaseScanInfo>
-  /** Fasestatus opnieuw ophalen (na een scan, of als een fase iets wijzigt). */
-  refreshPhases: () => void
+  /**
+   * Fasestatus opnieuw ophalen (na een scan, of als een fase iets wijzigt). Met `counts` (bijv. na een
+   * afgevinkt checklistpunt) verversen de aantallen in de fasebalk meteen, ook als de fasestatus gelijk bleef.
+   */
+  refreshPhases: (counts?: boolean) => void
 }
 
 const ScanPhasesContext = createContext<ScanPhases | null>(null)
@@ -260,14 +263,19 @@ export function LaunchScanWorkspace({
     }
   }, [customerId, loadAttempt])
 
-  const refreshPhases = useCallback(() => {
-    fetchPhaseState(customerId)
-      .then((state) => {
-        setPhaseState(state)
-        setRefreshError(false)
-      })
-      .catch(() => setRefreshError(true))
-  }, [customerId])
+  const refreshPhases = useCallback(
+    (counts?: boolean) => {
+      // De aantallen hangen niet aan de fasestatus: na een afgevinkt punt meteen opnieuw ophalen.
+      if (counts) refreshCounts(true)
+      fetchPhaseState(customerId)
+        .then((state) => {
+          setPhaseState(state)
+          setRefreshError(false)
+        })
+        .catch(() => setRefreshError(true))
+    },
+    [customerId, refreshCounts]
+  )
 
   // "Bekijk in Aanpassingen"-links: naar Aanpassingen, eventueel direct op één pagina.
   const openChanges = useCallback(

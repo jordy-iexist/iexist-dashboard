@@ -155,7 +155,7 @@ from app.features.launch_checklist.services.content_rebuild import (
     reset_unfinished_analysis,
 )
 from app.features.launch_checklist.services.geo_rebuild import rebuild_checklist
-from app.features.launch_checklist.services.issues import ISSUE_TYPES
+from app.features.launch_checklist.services.issues import ISSUE_TYPES, geo_issue_status
 from app.features.launch_checklist.services.page_types import PAGE_TYPES
 from app.features.launch_checklist.services.scan_catalog import code_label, entry_for, types_in_group
 from app.features.launch_checklist.services.scan_changes import build_changes
@@ -887,6 +887,24 @@ async def get_checklist(
     return _build_checklist(db, _get_customer(db, customer_id))
 
 
+def _sync_geo_issues(db: Session, customer_id: str, item_key: str, manual_status: str | None) -> None:
+    """Status van het `geo_<punt>`-actiepunt in de laatste fase-2 scan gelijk trekken met de
+    checklist (de werkvoorraad leest die actiepunten)."""
+    geo = _latest_completed_geo(db, customer_id)
+    if geo is None:
+        return
+    rows = (
+        db.query(LaunchScanIssue)
+        .filter(LaunchScanIssue.scan_id == geo.id, LaunchScanIssue.issue_type == f"geo_{item_key}")
+        .all()
+    )
+    for issue in rows:
+        target = geo_issue_status(issue.status, manual_status, linked=bool(issue.external_item_id))
+        if target is not None:
+            issue.status = target
+            issue.updated_at = _now()
+
+
 @router.patch("/customers/{customer_id}/checklist/{item_key}", response_model=ChecklistItemOut)
 async def update_checklist_item(
     customer_id: str,
@@ -910,6 +928,7 @@ async def update_checklist_item(
     fields = payload.model_fields_set
     if "manual_status" in fields:
         state.manual_status = payload.manual_status
+        _sync_geo_issues(db, customer.id, item_key, payload.manual_status)
     if "note" in fields:
         state.note = (payload.note or "").strip() or None
     state.updated_by = user_id

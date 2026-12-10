@@ -920,6 +920,20 @@ export type ChecklistItem = {
   pushed_at: string | null
   effective: EffectiveStatus
   f1_issue_types: string[]
+  /** Code in de scanlijst, bijv. "S3.5" of de hoofdregel zelf ("B1"); null als onbekend (Livegang). */
+  code: string | null
+  /** Hoofdregel in de scanlijst, bijv. "S3"; null als onbekend. */
+  group: string | null
+  /** Naam van de hoofdregel, bijv. "Inhoud van de sitemap". */
+  group_label: string | null
+  /** Fase 1-hoofdregels bij `f1_issue_types` (uniek, volgorde van de scanlijst), bijv. ["T1", "T3"]. */
+  f1_groups: string[]
+}
+
+/** Actiepunten van de nulmeting (fase 1), gefilterd op een hoofdregel uit de scanlijst. */
+export function phase1IssuesHref(customerId: string, group: string): string {
+  const params = new URLSearchParams({ tab: "issues", hoofdregel: group })
+  return `/dashboard/livegang/seo-geo/${encodeURIComponent(customerId)}/nulmeting?${params}`
 }
 
 export type ChecklistSection = {

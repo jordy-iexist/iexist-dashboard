@@ -1,18 +1,30 @@
 "use client"
 
-import { Braces, ListChecks, Search, Shapes } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { MoreHorizontal, Search } from "lucide-react"
+import { useMemo, useState } from "react"
 
-import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { SchemaBulkDialog } from "@/components/livegang/SchemaBulkDialog"
-import { SchemaMarkupDialog } from "@/components/livegang/SchemaMarkupDialog"
 import { SchemaTypePicker } from "@/components/livegang/SchemaTypePicker"
-import { Pill } from "@/components/livegang/shared"
+import {
+  expectedTypes,
+  hasExpectation,
+  hasSchema,
+  isMissingSchema,
+  presentTypes,
+  SCHEMA_STAND_LABELS,
+  schemaColumns,
+  schemaMatrix,
+  schemaStand,
+  schemaTypeLabel,
+  targetTypesOf,
+  typesToMake,
+} from "@/components/livegang/scan/geo-schema-logic"
+import { SchemaPageSheet } from "@/components/livegang/scan/SchemaPageSheet"
+import { Card, CardHeader, FilterSelect } from "@/components/livegang/scan/ui"
 import {
   apiFetch,
-  EXPECTED_SCHEMA,
+  formatCount,
   PAGE_TYPE_LABELS,
   setSchemaTargetTypes,
   type LaunchScanPage,
@@ -20,160 +32,105 @@ import {
 } from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
 
-// Tabelopmaak zoals de nieuwe tabellen in het dashboard (zelfde als InventoryTab).
-const th = "bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
-const td = "border-b border-[#eef0f3] px-2 py-[11px] align-middle dark:border-border"
-
 const SOURCE_LABELS: Record<string, string> = { rule: "regel", ai: "AI", manual: "handmatig" }
 
 /** Maximaal aantal pagina's per bulkronde (grens van het overzicht in de backend). */
 const MAX_BULK = 200
+/** Zoveel rijen tegelijk in de lijst; "Meer tonen" laat de volgende zien. */
+const PAGE_SIZE = 50
 
-function hasSchema(page: LaunchScanPage, expected: string) {
-  const types = page.schema_all ?? []
-  return expected.split("|").some((t) => types.includes(t))
+const th = "px-3 py-2.5 text-left text-xs font-normal whitespace-nowrap text-muted-foreground first:pl-5 last:pr-5"
+const td = "border-t px-3 py-3 align-middle text-[13px] first:pl-5 last:pr-5"
+
+/** Schemafilter: ontbrekend (standaard), alles, of één ontbrekend type ("missing:Service"). */
+type SchemaFilter = "missing" | "all" | `missing:${string}`
+
+/** Filter waarmee de tab opent (vanuit het Overzicht). */
+export type SchemaTabFocus = { pageType: string | null; schemaType: string | null }
+
+export type SchemaTabProps = {
+  geoScanId: string
+  sourceScanId: string
+  /** Pagina's van de nulmeting (de werkruimte laadt ze, ook voor het Overzicht); null = laden. */
+  pages: LaunchScanPage[] | null
+  /** Totaal aantal pagina's in de nulmeting (de lijst heeft er hooguit 500). */
+  total: number
+  loadError: string | null
+  /** Pagina's bijwerken zonder te herladen. */
+  updatePages: (update: (pages: LaunchScanPage[]) => LaunchScanPage[]) => void
+  /** Na een gewijzigd paginatype: de checklist wordt herberekend. */
+  onChanged: () => Promise<unknown>
+  focus?: SchemaTabFocus | null
 }
 
-/** Automatische schema-types voor een paginatype, leesbaar ("BlogPosting|Article" wordt "BlogPosting / Article"). */
-function autoTypesFor(pageType: string | null) {
-  return (EXPECTED_SCHEMA[pageType ?? "overig"] ?? []).map((t) => t.replace("|", " / "))
+function matchesSchemaFilter(page: LaunchScanPage, filter: SchemaFilter): boolean {
+  if (filter === "all") return true
+  if (filter === "missing") return isMissingSchema(page)
+  const type = filter.slice("missing:".length)
+  return hasExpectation(page) && expectedTypes(page).includes(type) && !hasSchema(page, type)
 }
 
-/** Eigen keuze van een pagina; null bij automatisch (of een oude backend zonder het veld). */
-function targetTypesOf(page: LaunchScanPage) {
-  return page.schema_target_types?.length ? page.schema_target_types : null
-}
-
-/** Inhoud van de knop in de kolom "Te maken": eigen keuze als chips, anders de automatische types in grijs. */
-function TargetTypesCell({ page }: { page: LaunchScanPage }) {
-  const own = targetTypesOf(page)
-  if (own) {
-    return (
-      <span className="flex flex-wrap gap-1">
-        {own.map((t) => (
-          <Pill key={t} tone="blue">
-            {t}
-          </Pill>
-        ))}
-      </span>
-    )
-  }
-  const auto = autoTypesFor(page.page_type)
-  return (
-    <span className="flex flex-wrap items-center gap-1 text-muted-foreground">
-      <span className="text-xs">{auto.length ? auto.join(" · ") : "geen vaste types"}</span>
-      <span className="text-[10px] italic">automatisch</span>
-    </span>
-  )
-}
-
-function CoverageCell({ have, total }: { have: number; total: number }) {
-  if (!total) return <span className="text-muted-foreground">—</span>
-  const pct = Math.round((100 * have) / total)
-  const tone = pct === 100 ? "green" : pct >= 50 ? "amber" : "red"
-  return (
-    <Pill tone={tone}>
-      {have}/{total}
-    </Pill>
-  )
-}
-
+/** Tab Schema van fase 2: matrix per paginatype, filters, bulkbalk na aanvinken en een paneel per pagina. */
 export function SchemaTab({
   geoScanId,
   sourceScanId,
-  pageTypes,
+  pages,
+  total,
+  loadError,
+  updatePages,
   onChanged,
-}: {
-  geoScanId: string
-  sourceScanId: string
-  pageTypes: Record<string, number>
-  onChanged: () => Promise<unknown>
-}) {
-  const [pages, setPages] = useState<LaunchScanPage[] | null>(null)
-  const [total, setTotal] = useState(0)
-  const [typeFilter, setTypeFilter] = useState("")
+  focus,
+}: SchemaTabProps) {
+  const [typeFilter, setTypeFilter] = useState(focus?.pageType ?? "")
+  const [schemaFilter, setSchemaFilter] = useState<SchemaFilter>(
+    focus?.schemaType ? `missing:${focus.schemaType}` : "missing"
+  )
   const [search, setSearch] = useState("")
+  const [limit, setLimit] = useState(PAGE_SIZE)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState<string | null>(null)
-  const [schemaPage, setSchemaPage] = useState<LaunchScanPage | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [selectionNotice, setSelectionNotice] = useState<string | null>(null)
   const [bulkPages, setBulkPages] = useState<LaunchScanPage[] | null>(null)
   const [targetSaved, setTargetSaved] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
-    try {
-      const data = await apiFetch<{ pages: LaunchScanPage[]; total: number }>(
-        `/scans/${sourceScanId}/pages?filter=classified&limit=500&sort=path`
-      )
-      setPages(data.pages)
-      setTotal(data.total)
-    } catch (err) {
-      setError((err as Error).message)
-    }
-  }, [sourceScanId])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  // Na het maken van schema het icoon direct bijwerken, zonder de lijst te herladen.
-  const markSchema = useCallback((pageId: string, generatedAt: string) => {
-    setPages((current) => current && current.map((p) => (p.id === pageId ? { ...p, schema_suggestion_at: generatedAt } : p)))
-  }, [])
-
-  // Na plaatsen of verwijderen via Rank Math het icoon direct bijwerken.
-  const markPlacement = useCallback((pageId: string, placedAt: string | null) => {
-    setPages((current) => current && current.map((p) => (p.id === pageId ? { ...p, schema_placed_at: placedAt } : p)))
-  }, [])
-
-  // Na elk antwoord met een voorstel (bulkscherm of dialog) voorstel, beoordeling en plaatsing in de rij bijwerken.
-  const applyResult = useCallback((pageId: string, result: SchemaMarkupResponse) => {
-    const review = result.review_status === "approved" || result.review_status === "rejected" ? result.review_status : null
-    setPages(
-      (current) =>
-        current &&
-        current.map((p) =>
-          p.id === pageId
-            ? {
-                ...p,
-                schema_suggestion_at: result.nothing_missing ? p.schema_suggestion_at : result.generated_at,
-                schema_placed_at: result.placement?.placed_at ?? null,
-                schema_review_status: result.nothing_missing ? null : review,
-              }
-            : p
-        )
-    )
-  }, [])
-
-  const indexable = useMemo(() => (pages ?? []).filter((p) => p.indexable), [pages])
-
-  const matrix = useMemo(() => {
-    const rows: { type: string; pages: LaunchScanPage[] }[] = []
-    for (const type of Object.keys(PAGE_TYPE_LABELS)) {
-      const list = indexable.filter((p) => p.page_type === type)
-      if (list.length) rows.push({ type, pages: list })
-    }
-    return rows
-  }, [indexable])
-
-  const columns = useMemo(() => {
-    const set = new Set<string>()
-    for (const row of matrix) for (const t of EXPECTED_SCHEMA[row.type] ?? []) set.add(t)
-    return [...set]
-  }, [matrix])
+  const list = useMemo(() => pages ?? [], [pages])
+  const matrix = useMemo(() => schemaMatrix(list), [list])
+  const columns = useMemo(() => schemaColumns(matrix), [matrix])
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return (pages ?? []).filter(
-      (p) => (!typeFilter || p.page_type === typeFilter) && (!q || p.url.toLowerCase().includes(q) || (p.title ?? "").toLowerCase().includes(q))
+    return list.filter(
+      (p) =>
+        (!typeFilter || (p.page_type ?? "overig") === typeFilter) &&
+        matchesSchemaFilter(p, schemaFilter) &&
+        (!q || p.url.toLowerCase().includes(q) || (p.title ?? "").toLowerCase().includes(q))
     )
-  }, [pages, typeFilter, search])
+  }, [list, typeFilter, schemaFilter, search])
+
+  const shown = visible.slice(0, limit)
+  const rest = visible.length - shown.length
 
   // Alleen indexeerbare pagina's zijn selecteerbaar voor schema in bulk.
   const visibleSelectable = useMemo(() => visible.filter((p) => p.indexable), [visible])
   const visibleSelectedCount = visibleSelectable.filter((p) => selected.has(p.id)).length
   const allVisibleSelected = visibleSelectable.length > 0 && visibleSelectedCount === visibleSelectable.length
+
+  const selectedPages = useMemo(() => list.filter((p) => p.indexable && selected.has(p.id)), [list, selected])
+  // Gezamenlijke keuze van de selectie; undefined = verschillende keuzes.
+  const selectionTargets = useMemo(() => {
+    const keys = new Set(selectedPages.map((p) => JSON.stringify(targetTypesOf(p))))
+    return keys.size === 1 ? (targetTypesOf(selectedPages[0]) ?? null) : undefined
+  }, [selectedPages])
+
+  const openPage = openId ? (list.find((p) => p.id === openId) ?? null) : null
+
+  function filterOn(pageType: string, filter: SchemaFilter) {
+    setTypeFilter(pageType)
+    setSchemaFilter(filter)
+    setLimit(PAGE_SIZE)
+  }
 
   function addToSelection(ids: string[]) {
     const next = new Set(selected)
@@ -219,17 +176,21 @@ export function SchemaTab({
     setTargetSaved(null)
   }
 
-  // Pagina's in de selectie (in lijstvolgorde) en hun gezamenlijke keuze; undefined = verschillende keuzes.
-  const selectedPages = useMemo(() => (pages ?? []).filter((p) => p.indexable && selected.has(p.id)), [pages, selected])
-  const selectionTargets = useMemo(() => {
-    const keys = new Set(selectedPages.map((p) => JSON.stringify(targetTypesOf(p))))
-    return keys.size === 1 ? (targetTypesOf(selectedPages[0]) ?? null) : undefined
-  }, [selectedPages])
-
-  function openBulk() {
-    // In lijstvolgorde; alleen pagina's die (nog) indexeerbaar in de lijst staan.
-    const list = (pages ?? []).filter((p) => p.indexable && selected.has(p.id))
-    if (list.length) setBulkPages(list)
+  // Na elk antwoord met een voorstel (bulkscherm of paneel) voorstel, beoordeling en plaatsing in de rij bijwerken.
+  function applyResult(pageId: string, result: SchemaMarkupResponse) {
+    const review = result.review_status === "approved" || result.review_status === "rejected" ? result.review_status : null
+    updatePages((current) =>
+      current.map((p) =>
+        p.id === pageId
+          ? {
+              ...p,
+              schema_suggestion_at: result.nothing_missing ? p.schema_suggestion_at : result.generated_at,
+              schema_placed_at: result.placement?.placed_at ?? null,
+              schema_review_status: result.nothing_missing ? null : review,
+            }
+          : p
+      )
+    )
   }
 
   /** Zet de eigen schema-types (null = automatisch) voor één of meer pagina's en werkt de rijen bij. Gooit bij een fout. */
@@ -237,8 +198,8 @@ export function SchemaTab({
     const data = await setSchemaTargetTypes(sourceScanId, pageIds, types)
     const byId = new Map<string, string[] | null>(pageIds.map((id) => [id, types]))
     for (const p of data?.pages ?? []) byId.set(p.page_id, p.schema_target_types)
-    setPages((current) =>
-      current && current.map((p) => (byId.has(p.id) ? { ...p, schema_target_types: byId.get(p.id) ?? null } : p))
+    updatePages((current) =>
+      current.map((p) => (byId.has(p.id) ? { ...p, schema_target_types: byId.get(p.id) ?? null } : p))
     )
     return data?.updated ?? pageIds.length
   }
@@ -252,8 +213,8 @@ export function SchemaTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ page_type: pageType }),
       })
-      setPages((current) =>
-        (current ?? []).map((p) => (p.id === page.id ? { ...p, page_type: pageType, page_type_source: "manual" } : p))
+      updatePages((current) =>
+        current.map((p) => (p.id === page.id ? { ...p, page_type: pageType, page_type_source: "manual" } : p))
       )
       await onChanged()
     } catch (err) {
@@ -263,128 +224,169 @@ export function SchemaTab({
     }
   }
 
-  if (error && !pages) return <Notice tone="red">{error}</Notice>
-  if (!pages) return <p className="text-sm text-muted-foreground">Pagina&apos;s laden…</p>
+  function openBulk() {
+    if (selectedPages.length) setBulkPages(selectedPages)
+  }
+
+  if (loadError && !pages) {
+    return <p className="text-[13px] text-red-700 dark:text-red-400">Pagina&apos;s laden mislukt: {loadError}</p>
+  }
+  if (!pages) return <p className="text-[13px] text-muted-foreground">Pagina&apos;s laden…</p>
+
+  const schemaOptions: { value: SchemaFilter; label: string }[] = [
+    { value: "missing", label: "ontbreekt" },
+    { value: "all", label: "alles" },
+  ]
+  if (schemaFilter.startsWith("missing:")) {
+    schemaOptions.push({ value: schemaFilter, label: `${schemaTypeLabel(schemaFilter.slice(8))} ontbreekt` })
+  }
 
   return (
     <div className="space-y-4">
-      <section className="space-y-3">
-        <h3 className="text-sm font-semibold">Verwacht schema per paginatype</h3>
-        <div className="overflow-x-auto rounded-xl border bg-card p-2">
-          <table className="w-full text-[13px]">
-            <thead>
-              <tr>
-                <th scope="col" className={th}>Paginatype</th>
-                <th scope="col" className={cn(th, "text-right")}>Pagina&apos;s</th>
-                {columns.map((c) => (
-                  <th key={c} scope="col" className={cn(th, "text-center")}>
-                    {c.replace("|", " / ")}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {matrix.map((row) => (
-                <tr key={row.type}>
-                  <td className={td}>
-                    <button
-                      type="button"
-                      onClick={() => setTypeFilter(row.type)}
-                      className="font-medium hover:text-primary hover:underline"
-                    >
-                      {PAGE_TYPE_LABELS[row.type] ?? row.type}
-                    </button>
-                  </td>
-                  <td className={cn(td, "text-right tabular-nums")}>{row.pages.length}</td>
+      <Card flush>
+        <CardHeader
+          title="Verwacht schema per paginatype"
+          description="Per paginatype: hoeveel pagina's het verwachte schema hebben. Klik op een getal om de lijst hieronder te filteren. Een streep betekent: niet verwacht voor dit type."
+        />
+        {matrix.length === 0 ? (
+          <p className="px-5 py-4 text-[13px] text-muted-foreground">Geen indexeerbare pagina&apos;s met een paginatype.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="bg-[#f9fafb] dark:bg-muted/40">
+                <tr>
+                  <th scope="col" className={th}>Paginatype</th>
+                  <th scope="col" className={th}>Pagina&apos;s</th>
                   {columns.map((c) => (
-                    <td key={c} className={cn(td, "text-center")}>
-                      {(EXPECTED_SCHEMA[row.type] ?? []).includes(c) ? (
-                        <CoverageCell have={row.pages.filter((p) => hasSchema(p, c)).length} total={row.pages.length} />
-                      ) : (
-                        <span className="text-muted-foreground/50">·</span>
-                      )}
-                    </td>
+                    <th key={c} scope="col" className={th}>
+                      {schemaTypeLabel(c)}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Indexeerbare pagina&apos;s per type ({Object.values(pageTypes).reduce((a, b) => a + b, 0)} totaal). Organization
-          en BreadcrumbList zijn websitebreed; zie de checklist voor de beoordeling. Klopt een paginatype niet? Pas het
-          hieronder aan: de checklist wordt direct herberekend en de correctie geldt ook voor volgende scans.
-        </p>
-      </section>
-
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative max-w-xs flex-1">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Zoek URL of title…" className="pl-9" />
-          </div>
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className="h-9 rounded-lg border bg-card px-2 text-sm"
-          >
-            <option value="">Alle paginatypes</option>
-            {Object.entries(PAGE_TYPE_LABELS).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <span className="text-xs text-muted-foreground">
-            {visible.length} pagina&apos;s{total > pages.length ? ` (eerste ${pages.length} van ${total})` : ""}
-          </span>
-        </div>
-        {error && <Notice tone="red">{error}</Notice>}
-        {selected.size > 0 && (
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-[#f9fafb] px-4 py-2 text-sm dark:bg-muted/50">
-            <span className="font-medium">{selected.size} pagina&apos;s geselecteerd</span>
-            <Button size="sm" variant="ghost" className="h-7 px-2" onClick={clearSelection}>
-              Selectie wissen
-            </Button>
-            {targetSaved && <span className="text-xs text-muted-foreground">{targetSaved}</span>}
-            <span className="ml-auto" />
-            <SchemaTypePicker
-              value={selectionTargets}
-              heading={`Schema-types voor ${selectedPages.length} pagina's`}
-              onApply={async (types) => {
-                const updated = await applyTargetTypes(
-                  selectedPages.map((p) => p.id),
-                  types
-                )
-                setTargetSaved(
-                  types
-                    ? `Schema-types ingesteld voor ${updated} pagina's.`
-                    : `${updated} pagina's staan weer op automatisch.`
-                )
-              }}
-              autoHint="Automatisch volgen de types uit het paginatype van elke pagina (kolom Te maken)."
-              note={
-                selectionTargets === undefined
-                  ? "De geselecteerde pagina's hebben nu verschillende keuzes; Toepassen zet deze keuze voor allemaal."
-                  : "Bestaande voorstellen blijven staan; genereer daarna opnieuw voor de nieuwe types."
-              }
-              trigger={
-                <Button size="sm" variant="outline">
-                  <Shapes aria-hidden="true" /> Schema-types voor selectie
-                </Button>
-              }
-            />
-            <Button size="sm" className="font-semibold" onClick={openBulk}>
-              <ListChecks aria-hidden="true" /> Schema genereren en controleren
-            </Button>
+              </thead>
+              <tbody>
+                {matrix.map((row) => (
+                  <tr key={row.type}>
+                    <td className={cn(td, "font-medium whitespace-nowrap")}>{row.label}</td>
+                    <td className={cn(td, "tabular-nums")}>
+                      <button
+                        type="button"
+                        onClick={() => filterOn(row.type, "all")}
+                        className="rounded-sm hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                        aria-label={`Alle ${row.pages.length} pagina's van type ${row.label} tonen`}
+                      >
+                        {formatCount(row.pages.length)}
+                      </button>
+                    </td>
+                    {columns.map((c) => {
+                      if (!expectedTypesForType(row.type).includes(c)) {
+                        return (
+                          <td key={c} className={cn(td, "text-muted-foreground/60")}>
+                            –
+                          </td>
+                        )
+                      }
+                      const have = row.pages.filter((p) => hasSchema(p, c)).length
+                      const all = have === row.pages.length
+                      return (
+                        <td key={c} className={cn(td, "whitespace-nowrap tabular-nums")}>
+                          <button
+                            type="button"
+                            onClick={() => filterOn(row.type, all ? "all" : `missing:${c}`)}
+                            className={cn(
+                              "rounded-sm hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+                              have === 0 ? "text-red-700 dark:text-red-400" : !all && "font-semibold"
+                            )}
+                            title={all ? "Alle pagina's hebben dit type" : `Toon de pagina's zonder ${schemaTypeLabel(c)}`}
+                          >
+                            {formatCount(have)} van {formatCount(row.pages.length)}
+                          </button>
+                        </td>
+                      )
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-        {selectionNotice && <Notice tone="amber">{selectionNotice}</Notice>}
-        <div className="overflow-x-auto rounded-xl border bg-card p-2">
-          <table className="w-full text-[13px]">
+      </Card>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="relative min-w-56 flex-1">
+          <span className="sr-only">Zoek op URL of title</span>
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <input
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setLimit(PAGE_SIZE)
+            }}
+            placeholder="Zoek op URL of title"
+            className="h-9 w-full rounded-lg border bg-card pr-3 pl-9 text-[13px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          />
+        </label>
+        <FilterSelect
+          label="Paginatype"
+          value={typeFilter}
+          options={[{ value: "", label: "alle" }, ...Object.entries(PAGE_TYPE_LABELS).map(([value, label]) => ({ value, label }))]}
+          onChange={(value) => filterOn(value, schemaFilter)}
+        />
+        <FilterSelect
+          label="Schema"
+          value={schemaFilter}
+          options={schemaOptions}
+          onChange={(value) => filterOn(typeFilter, value)}
+        />
+        <span className="text-[13px] text-muted-foreground tabular-nums">
+          {formatCount(visible.length)} {visible.length === 1 ? "pagina" : "pagina's"}
+          {total > list.length ? ` (van de eerste ${formatCount(list.length)} van ${formatCount(total)})` : ""}
+        </span>
+      </div>
+
+      {error && <p role="alert" className="text-[13px] text-red-700 dark:text-red-400">{error}</p>}
+
+      {selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-[#f9fafb] px-4 py-2.5 text-[13px] dark:bg-muted/40">
+          <span className="font-semibold">
+            {selected.size === 1 ? "1 pagina geselecteerd" : `${formatCount(selected.size)} pagina's geselecteerd`}
+          </span>
+          <button type="button" onClick={clearSelection} className="text-muted-foreground underline underline-offset-2 hover:text-foreground">
+            Selectie wissen
+          </button>
+          {targetSaved && <span className="text-xs text-muted-foreground">{targetSaved}</span>}
+          <span className="ml-auto" />
+          <SchemaTypePicker
+            value={selectionTargets}
+            heading={`Schema-types voor ${selectedPages.length} pagina's`}
+            onApply={async (types) => {
+              const updated = await applyTargetTypes(
+                selectedPages.map((p) => p.id),
+                types
+              )
+              setTargetSaved(
+                types ? `Schema-types ingesteld voor ${updated} pagina's.` : `${updated} pagina's staan weer op automatisch.`
+              )
+            }}
+            autoHint="Automatisch volgen de types uit het paginatype van elke pagina (kolom Te maken)."
+            note={
+              selectionTargets === undefined
+                ? "De geselecteerde pagina's hebben nu verschillende keuzes; Toepassen zet deze keuze voor allemaal."
+                : "Bestaande voorstellen blijven staan; genereer daarna opnieuw voor de nieuwe types."
+            }
+            trigger={<Button variant="outline">Schema-types kiezen</Button>}
+          />
+          <Button onClick={openBulk}>Schema genereren</Button>
+        </div>
+      )}
+      {selectionNotice && <p className="text-[13px] text-amber-800 dark:text-amber-300">{selectionNotice}</p>}
+
+      <Card flush>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[52rem]">
             <thead>
               <tr>
-                <th scope="col" className={cn(th, "w-8")}>
+                <th scope="col" className={cn(th, "w-10")}>
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
@@ -393,172 +395,177 @@ export function SchemaTab({
                     }}
                     disabled={visibleSelectable.length === 0}
                     onChange={toggleVisibleSelected}
-                    aria-label="Selecteer alle zichtbare indexeerbare pagina's"
-                    title="Selecteer alle zichtbare indexeerbare pagina's"
+                    aria-label="Selecteer alle getoonde indexeerbare pagina's"
+                    title="Selecteer alle getoonde indexeerbare pagina's"
+                    className="size-4 align-middle accent-foreground"
                   />
                 </th>
                 <th scope="col" className={th}>Pagina</th>
                 <th scope="col" className={th}>Type</th>
-                <th scope="col" className={cn(th, "text-right")} title="Klikdiepte vanaf de homepage">Diepte</th>
-                <th scope="col" className={cn(th, "text-right")} title="Aantal pagina's dat hiernaar linkt">Inlinks</th>
-                <th scope="col" className={th}>Schema</th>
-                <th scope="col" className={th} title="Schema-types die bij Maak schema gemaakt worden">
-                  Te maken
-                </th>
-                <th scope="col" className={th}>
-                  <span className="sr-only">Acties</span>
+                <th scope="col" className={th}>Aanwezig</th>
+                <th scope="col" className={th}>Te maken</th>
+                <th scope="col" className={th}>Stand</th>
+                <th scope="col" className={cn(th, "w-10")}>
+                  <span className="sr-only">Schema-types</span>
                 </th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((page) => (
-                <tr key={page.id} className={cn(!page.indexable && "opacity-60", selected.has(page.id) && "bg-primary/5")}>
-                  <td className={td}>
-                    {page.indexable && (
-                      <input
-                        type="checkbox"
-                        checked={selected.has(page.id)}
-                        onChange={() => toggleSelected(page.id)}
-                        aria-label={`Selecteer ${page.path}`}
-                      />
-                    )}
-                  </td>
-                  <td className={cn(td, "max-w-xs")}>
-                    <a href={page.url} target="_blank" rel="noreferrer noopener" className="block truncate text-primary hover:underline">
-                      {page.path}
-                    </a>
-                    {page.title && <p className="truncate text-xs text-muted-foreground">{page.title}</p>}
-                  </td>
-                  <td className={td}>
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={page.page_type ?? "overig"}
-                        disabled={saving === page.id}
-                        onChange={(e) => void changeType(page, e.target.value)}
-                        className="h-8 rounded-lg border bg-card px-1.5 text-xs"
-                      >
-                        {Object.entries(PAGE_TYPE_LABELS).map(([key, label]) => (
-                          <option key={key} value={key}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                      {page.page_type_source && (
-                        <span className="text-[10px] text-muted-foreground">{SOURCE_LABELS[page.page_type_source]}</span>
-                      )}
-                    </div>
-                  </td>
-                  <td
-                    className={cn(
-                      td,
-                      "text-right tabular-nums",
-                      (page.click_depth === null || (page.click_depth ?? 0) > 3) && page.indexable && "text-red-700 dark:text-red-400"
-                    )}
-                  >
-                    {page.click_depth ?? "∞"}
-                  </td>
-                  <td className={cn(td, "text-right tabular-nums", page.inlinks === 0 && page.indexable && "text-amber-700 dark:text-amber-400")}>
-                    {page.inlinks ?? "—"}
-                  </td>
-                  <td className={td}>
-                    <div className="flex max-w-sm flex-wrap gap-1">
-                      {(page.schema_all ?? [])
-                        .filter((t) => !["ListItem", "ImageObject", "EntryPoint", "SearchAction", "ReadAction", "WebPage", "PropertyValue", "GeoCoordinates", "Country", "Place", "PostalAddress", "ContactPoint", "Language"].includes(t))
-                        .slice(0, 8)
-                        .map((t) => (
-                          <Pill key={t}>{t}</Pill>
-                        ))}
-                      {page.schema_all !== null && page.schema_all.length === 0 && <Pill tone="red">Geen schema</Pill>}
-                    </div>
-                  </td>
-                  <td className={td}>
-                    {page.indexable && (
-                      <SchemaTypePicker
-                        value={targetTypesOf(page)}
-                        heading="Schema-types voor deze pagina"
-                        onApply={async (types) => {
-                          await applyTargetTypes([page.id], types)
-                        }}
-                        autoHint={
-                          <>
-                            Automatisch voor {PAGE_TYPE_LABELS[page.page_type ?? "overig"] ?? page.page_type}:{" "}
-                            {autoTypesFor(page.page_type).join(", ") || "geen vaste types"}.
-                          </>
-                        }
-                        note={
-                          page.schema_suggestion_at
-                            ? "Het bestaande voorstel blijft staan; genereer daarna opnieuw voor de nieuwe types."
-                            : undefined
-                        }
-                        trigger={
-                          <button
-                            type="button"
-                            className="block max-w-56 rounded-md px-1.5 py-1 text-left hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                            aria-label={`Schema-types voor ${page.path} kiezen`}
-                            title="Schema-types kiezen"
-                          >
-                            <TargetTypesCell page={page} />
-                          </button>
-                        }
-                      />
-                    )}
-                  </td>
-                  <td className={cn(td, "whitespace-nowrap text-right")}>
-                    {page.indexable && page.schema_review_status === "approved" && (
-                      <Pill tone="green" className="mr-1 align-middle">
-                        <span title="Huidig schemavoorstel is goedgekeurd">Goedgekeurd</span>
-                      </Pill>
-                    )}
-                    {page.indexable && page.schema_review_status === "rejected" && (
-                      <Pill tone="red" className="mr-1 align-middle">
-                        <span title="Huidig schemavoorstel is afgekeurd">Afgekeurd</span>
-                      </Pill>
-                    )}
-                    {page.indexable && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2"
-                        title={page.schema_placed_at ? "Schema geplaatst" : "Maak schema"}
-                        aria-label={page.schema_placed_at ? "Schema geplaatst" : "Maak schema"}
-                        onClick={() => setSchemaPage(page)}
-                      >
-                        <Braces
-                          aria-hidden="true"
-                          className={cn(
-                            page.schema_placed_at
-                              ? "text-green-700 dark:text-green-400"
-                              : page.schema_suggestion_at && "text-primary"
-                          )}
-                        />
-                      </Button>
-                    )}
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={7} className={cn(td, "text-muted-foreground")}>
+                    {schemaFilter === "all" && !typeFilter && !search
+                      ? "Geen pagina's."
+                      : "Geen pagina's met dit filter."}
                   </td>
                 </tr>
-              ))}
+              )}
+              {shown.map((page) => {
+                const present = presentTypes(page)
+                const make = typesToMake(page)
+                const stand = schemaStand(page)
+                const isSelected = selected.has(page.id)
+                return (
+                  <tr
+                    key={page.id}
+                    onClick={() => setOpenId(page.id)}
+                    className={cn(
+                      "cursor-pointer hover:bg-muted/40",
+                      isSelected && "bg-muted/40",
+                      openId === page.id && "bg-muted/60",
+                      !page.indexable && "text-muted-foreground"
+                    )}
+                  >
+                    <td className={td} onClick={(e) => e.stopPropagation()}>
+                      {page.indexable && (
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelected(page.id)}
+                          aria-label={`Selecteer ${page.path}`}
+                          className="size-4 align-middle accent-foreground"
+                        />
+                      )}
+                    </td>
+                    <td className={cn(td, "max-w-72")}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setOpenId(page.id)
+                        }}
+                        className="block max-w-full truncate rounded-sm text-left font-medium focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                        title={page.url}
+                      >
+                        {page.path}
+                      </button>
+                      {page.title && <p className="truncate text-xs text-muted-foreground">{page.title}</p>}
+                      {!page.indexable && <p className="text-xs text-muted-foreground">niet indexeerbaar</p>}
+                    </td>
+                    <td className={cn(td, "whitespace-nowrap")}>
+                      {PAGE_TYPE_LABELS[page.page_type ?? "overig"] ?? page.page_type}
+                      {page.page_type_source && (
+                        <p className="text-xs text-muted-foreground">
+                          {page.page_type_source === "manual" ? "handmatig" : `via ${SOURCE_LABELS[page.page_type_source]}`}
+                        </p>
+                      )}
+                    </td>
+                    <td className={cn(td, "max-w-56")}>
+                      {present.length > 0 ? (
+                        <span className="line-clamp-2">{present.slice(0, 6).join(", ")}</span>
+                      ) : (
+                        <span className="text-muted-foreground">Geen schema</span>
+                      )}
+                    </td>
+                    <td className={cn(td, "max-w-56")}>
+                      {page.indexable && make.types.length > 0 ? (
+                        <>
+                          <span className="line-clamp-2 font-medium">{make.types.join(", ")}</span>
+                          {make.own && <p className="text-xs text-muted-foreground">eigen keuze</p>}
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">–</span>
+                      )}
+                    </td>
+                    <td className={cn(td, "max-w-40", stand === "rejected" ? "text-red-700 dark:text-red-400" : "text-muted-foreground")}>
+                      {SCHEMA_STAND_LABELS[stand]}
+                    </td>
+                    <td className={cn(td, "text-right")} onClick={(e) => e.stopPropagation()}>
+                      {page.indexable && (
+                        <SchemaTypePicker
+                          value={targetTypesOf(page)}
+                          heading="Schema-types voor deze pagina"
+                          onApply={async (types) => {
+                            await applyTargetTypes([page.id], types)
+                          }}
+                          autoHint={
+                            <>
+                              Automatisch voor {PAGE_TYPE_LABELS[page.page_type ?? "overig"] ?? page.page_type}:{" "}
+                              {expectedTypes(page).map(schemaTypeLabel).join(", ") || "geen vaste types"}.
+                            </>
+                          }
+                          note={
+                            page.schema_suggestion_at
+                              ? "Het bestaande voorstel blijft staan; genereer daarna opnieuw voor de nieuwe types."
+                              : undefined
+                          }
+                          trigger={
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8"
+                              aria-label={`Schema-types voor ${page.path} kiezen`}
+                              title="Schema-types kiezen"
+                            >
+                              <MoreHorizontal aria-hidden="true" />
+                            </Button>
+                          }
+                        />
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>
-      </section>
-      {schemaPage && (
-        <SchemaMarkupDialog
-          key={schemaPage.id}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-[13px] text-muted-foreground">
+          <span>
+            {rest > 0 ? `Nog ${formatCount(rest)} ${rest === 1 ? "pagina" : "pagina's"}. ` : ""}Klik op een pagina om het
+            schema te bekijken, te maken of goed te keuren.
+          </span>
+          {rest > 0 && (
+            <button
+              type="button"
+              onClick={() => setLimit((n) => n + PAGE_SIZE)}
+              className="font-medium text-foreground hover:underline"
+            >
+              Meer tonen
+            </button>
+          )}
+        </div>
+      </Card>
+
+      {openPage && (
+        <SchemaPageSheet
+          key={openPage.id}
           scanId={sourceScanId}
-          page={schemaPage}
-          onClose={() => setSchemaPage(null)}
-          onGenerated={markSchema}
-          onPlacementChange={markPlacement}
+          page={openPage}
+          onClose={() => setOpenId(null)}
           onResult={applyResult}
+          onChangePageType={changeType}
+          onApplyTargetTypes={applyTargetTypes}
+          savingType={saving === openPage.id}
         />
       )}
       {bulkPages && (
-        <SchemaBulkDialog
-          scanId={sourceScanId}
-          pages={bulkPages}
-          onClose={() => setBulkPages(null)}
-          onResult={applyResult}
-        />
+        <SchemaBulkDialog scanId={sourceScanId} pages={bulkPages} onClose={() => setBulkPages(null)} onResult={applyResult} />
       )}
     </div>
   )
+}
+
+/** Verwachte types van een paginatype (sleutel). */
+function expectedTypesForType(pageType: string): string[] {
+  return expectedTypes({ page_type: pageType })
 }

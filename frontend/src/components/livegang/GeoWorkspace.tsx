@@ -1,74 +1,110 @@
 "use client"
 
-import ReactMarkdown from "react-markdown"
-import { Bot, Download, Loader2, Play, Printer, Square, Trash2 } from "lucide-react"
-import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { ResultCard } from "@/components/klanten/analyses/result-parts"
-import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { Button } from "@/components/ui/button"
-import { AiVisibilityTab } from "@/components/livegang/AiVisibilityTab"
-import { ChecklistTab } from "@/components/livegang/ChecklistTab"
-import { IssuesTab } from "@/components/livegang/IssuesTab"
-import { SchemaTab } from "@/components/livegang/SchemaTab"
-import {
-  GEO_STEPS,
-  isActive,
-  PanelRow,
-  PanelTabs,
-  PercentRing,
-  PhasePanel,
-  Pill,
-  PollingFailedNotice,
-  ScanProgress,
-  ScanStatusBadge,
-} from "@/components/livegang/shared"
+import { SchemaTab, type SchemaTabFocus } from "@/components/livegang/SchemaTab"
+import { checklistStats } from "@/components/livegang/scan/checklist-logic"
+import { ChecklistView } from "@/components/livegang/scan/ChecklistView"
+import { schemaSummary } from "@/components/livegang/scan/geo-schema-logic"
+import { GeoNewScanDialog, webshopChoiceOf, type WebshopChoice } from "@/components/livegang/scan/GeoNewScanDialog"
+import { GeoOverviewTab, type GeoChecklistFocus } from "@/components/livegang/scan/GeoOverviewTab"
+import { GeoScanRegel, shortDate } from "@/components/livegang/scan/GeoScanRegel"
+import { isActive, PanelTabs } from "@/components/livegang/shared"
+import { customerHref } from "@/lib/active-customer"
 import {
   API_BASE,
   apiFetch,
-  formatDateTime,
+  phase1IssuesHref,
+  syncMondayLinks,
   type Checklist,
   type LaunchScan,
-  syncMondayLinks,
   type LaunchScanDetail,
+  type LaunchScanPage,
 } from "@/lib/launch-checklist"
 import { usePolling } from "@/hooks/use-polling"
-import { pickUrlChoice, writeUrlParams } from "@/lib/url-state"
+import { writeUrlParams } from "@/lib/url-state"
 
-const TABS = [
+const GEO_TABS = [
+  { key: "overview", label: "Overzicht" },
   { key: "checklist", label: "Checklist" },
-  { key: "schema", label: "Schema per paginatype" },
-  { key: "issues", label: "Actiepunten" },
-  { key: "visibility", label: "AI-zichtbaarheid" },
-  { key: "report", label: "Rapport" },
+  { key: "schema", label: "Schema" },
 ] as const
 
-type TabKey = (typeof TABS)[number]["key"]
-const TAB_KEYS = TABS.map((t) => t.key)
+type GeoTabKey = (typeof GEO_TABS)[number]["key"]
+const TAB_KEYS: readonly string[] = GEO_TABS.map((t) => t.key)
 
-export function GeoWorkspace({ customerId, onChange }: { customerId: string; onChange: () => void }) {
+/** Oude `?tab=`-waarden van vóór het herontwerp en waar ze nu uitkomen. */
+const LEGACY_TABS: Record<string, GeoTabKey> = {
+  issues: "checklist",
+  visibility: "overview",
+  report: "overview",
+}
+
+function tabFromUrl(value: string | null): { tab: GeoTabKey; rewrite: boolean } {
+  if (value && TAB_KEYS.includes(value)) return { tab: value as GeoTabKey, rewrite: false }
+  if (value && value in LEGACY_TABS) return { tab: LEGACY_TABS[value], rewrite: true }
+  return { tab: "overview", rewrite: false }
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "")
+  } catch {
+    return url
+  }
+}
+
+type SchemaPagesState = { sourceId: string; pages: LaunchScanPage[] | null; total: number; error: string | null }
+
+/**
+ * Fase 2 · GEO-checklist: scanregel, tabs Overzicht / Checklist / Schema. Met `locked` (nulmeting nog niet
+ * voltooid) alleen de Checklist, zonder scanregel: de punten zijn dan al te bekijken en af te vinken.
+ */
+export function GeoWorkspace({
+  customerId,
+  onChange,
+  locked = false,
+}: {
+  customerId: string
+  /** Fasestatus verversen; `true` = ook de aantallen in de fasebalk meteen (na een wijziging in de Checklist). */
+  onChange: (counts?: boolean) => void
+  locked?: boolean
+}) {
   const [checklist, setChecklist] = useState<Checklist | null>(null)
-  const [latest, setLatest] = useState<LaunchScanDetail | null>(null)
+  // undefined = nog aan het laden; null = nog nooit gescand.
+  const [latest, setLatest] = useState<LaunchScanDetail | null | undefined>(undefined)
   const [report, setReport] = useState<LaunchScanDetail | null>(null)
+  const [nulmetingen, setNulmetingen] = useState<LaunchScan[] | null>(null)
+  const [schemaPages, setSchemaPages] = useState<SchemaPagesState | null>(null)
+
   // Tabblad uit het adres van de router: bij navigeren binnen de app staat window.location
   // tijdens de eerste render nog op het vorige adres.
   const searchParams = useSearchParams()
-  const [storedTab, setTabState] = useState<TabKey>(() => pickUrlChoice(searchParams.get("tab"), TAB_KEYS, "checklist"))
-  const setTab = (next: TabKey) => {
-    setTabState(next)
-    writeUrlParams({ tab: next })
-  }
+  const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab")))
+  const [storedTab, setTabState] = useState<GeoTabKey>(fromUrl.tab)
+  const [checklistFocus, setChecklistFocus] = useState<(GeoChecklistFocus & { nonce: number }) | null>(null)
+  const [schemaFocus, setSchemaFocus] = useState<SchemaTabFocus | null>(null)
+
+  const [dialogOpen, setDialogOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reportIdRef = useRef<string | null>(null)
 
+  // Oude `?tab=`-waarde omgezet: het adres één keer bijwerken.
+  useEffect(() => {
+    if (fromUrl.rewrite) writeUrlParams({ tab: fromUrl.tab })
+  }, [fromUrl])
+
+  const setTab = (next: GeoTabKey) => {
+    setTabState(next)
+    writeUrlParams({ tab: next })
+  }
+
   const loadChecklist = useCallback(async () => {
     const data = await apiFetch<Checklist>(`/customers/${customerId}/checklist`)
     setChecklist(data)
-    // Het rapport hoort bij de scan: alleen opnieuw ophalen als de scan wisselt,
-    // niet bij elke afgevinkte regel.
+    // Het rapport hoort bij de scan: alleen opnieuw ophalen als de scan wisselt, niet bij elke afgevinkte regel.
     const scanId = data.scan?.id ?? null
     if (scanId === null) {
       reportIdRef.current = null
@@ -91,9 +127,19 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
     return detail
   }, [customerId])
 
+  /** Nulmetingen van de klant: datum van de bron, de laatste nulmeting en of de checklist verouderd is. */
+  const loadNulmetingen = useCallback(async () => {
+    const result = await apiFetch<{ items: LaunchScan[] }>(
+      `/scans?customer_website_id=${encodeURIComponent(customerId)}&phase=1&limit=20`
+    )
+    setNulmetingen(result.items.filter((s) => (s.phase ?? 1) === 1))
+  }, [customerId])
+
   useEffect(() => {
     Promise.all([loadChecklist(), loadLatest()]).catch((err: Error) => setError(err.message))
-  }, [loadChecklist, loadLatest])
+    // Zonder nulmetingen alleen geen datums en geen melding "verouderd"; geen harde fout.
+    loadNulmetingen().catch(() => setNulmetingen([]))
+  }, [loadChecklist, loadLatest, loadNulmetingen])
 
   // In Monday verwijderde items: koppeling opruimen en de checklist verversen.
   useEffect(() => {
@@ -106,31 +152,67 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
     }
   }, [customerId, loadChecklist])
 
-  // Pollen zolang de laatste scan loopt; daarna checklist en fasestatus verversen.
+  // Pagina's van de nulmeting voor de tab Schema en het Overzicht; opnieuw bij een andere bron.
+  const sourceScanId = checklist?.source_scan_id ?? null
+  useEffect(() => {
+    if (!sourceScanId) return
+    let cancelled = false
+    apiFetch<{ pages: LaunchScanPage[]; total: number }>(`/scans/${sourceScanId}/pages?filter=classified&limit=500&sort=path`)
+      .then((data) => {
+        if (!cancelled) setSchemaPages({ sourceId: sourceScanId, pages: data.pages, total: data.total, error: null })
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setSchemaPages({ sourceId: sourceScanId, pages: null, total: 0, error: err.message })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sourceScanId])
+  const schemaState = sourceScanId && schemaPages?.sourceId === sourceScanId ? schemaPages : null
+
+  const updateSchemaPages = useCallback((update: (pages: LaunchScanPage[]) => LaunchScanPage[]) => {
+    setSchemaPages((current) => (current?.pages ? { ...current, pages: update(current.pages) } : current))
+  }, [])
+
+  // Pollen zolang de laatste scan loopt; daarna checklist, nulmetingen en fasestatus verversen.
   const { failing: pollingFailed } = usePolling(
     async () => {
       const next = await loadLatest()
       if (!next || !isActive(next.status)) {
         await loadChecklist()
+        await loadNulmetingen().catch(() => undefined)
         onChange()
       }
     },
-    latest !== null && isActive(latest.status),
+    !!latest && isActive(latest.status),
     3000
   )
 
-  async function startScan() {
+  /** Start een nieuwe scan vanuit het venster; slaat eerst een gewijzigde webshop-keuze op. */
+  async function startScan(choice: WebshopChoice): Promise<string | null> {
     setBusy(true)
     setError(null)
     try {
+      if (choice !== webshopChoiceOf(checklist)) {
+        const is_webshop = choice === "auto" ? null : choice === "ja"
+        setChecklist(
+          await apiFetch<Checklist>(`/customers/${customerId}/webshop`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ is_webshop }),
+          })
+        )
+      }
       await apiFetch<LaunchScanDetail>(`/customers/${customerId}/geo-scans`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       })
       await loadLatest()
+      onChange()
+      return null
     } catch (err) {
-      setError((err as Error).message)
+      return (err as Error).message
     } finally {
       setBusy(false)
     }
@@ -142,6 +224,7 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
     try {
       await apiFetch(`/scans/${latest.id}/cancel`, { method: "POST" })
       await loadLatest()
+      onChange()
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -150,7 +233,7 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
   }
 
   async function deleteScan() {
-    if (!latest || !window.confirm("Deze GEO/SEO-scan verwijderen? Handmatige afvinkstatussen blijven bewaard.")) return
+    if (!latest || !window.confirm("Deze GEO-scan verwijderen? Afgevinkte punten en notities blijven bewaard.")) return
     setBusy(true)
     try {
       await apiFetch(`/scans/${latest.id}`, { method: "DELETE" })
@@ -163,211 +246,148 @@ export function GeoWorkspace({ customerId, onChange }: { customerId: string; onC
     }
   }
 
-  async function setWebshop(value: string) {
-    const is_webshop = value === "auto" ? null : value === "ja"
-    try {
-      setChecklist(
-        await apiFetch<Checklist>(`/customers/${customerId}/webshop`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ is_webshop }),
-        })
-      )
-    } catch (err) {
-      setError((err as Error).message)
-    }
+  /** Na een wijziging in de Checklist: opnieuw laden en de fasebalk (aantallen) laten verversen. */
+  const onChecklistChanged = useCallback(async () => {
+    await loadChecklist()
+    onChange(true)
+  }, [loadChecklist, onChange])
+
+  const completedScan = checklist?.scan ?? null
+  const stats = useMemo(() => (checklist ? checklistStats(checklist.sections) : null), [checklist])
+  const schemaCounts = useMemo(
+    () => (schemaState?.pages ? schemaSummary(schemaState.pages) : null),
+    [schemaState]
+  )
+
+  // Zonder voltooide scan (of op slot) is alleen de checklist beschikbaar.
+  const tab: GeoTabKey = completedScan && !locked ? storedTab : "checklist"
+
+  function selectTab(next: GeoTabKey) {
+    if (next === "checklist") setChecklistFocus(null)
+    if (next === "schema") setSchemaFocus(null)
+    setTab(next)
   }
 
-  const running = latest ? isActive(latest.status) : false
-  const completedScan = checklist?.scan ?? null
-  // Zonder voltooide scan is alleen de checklist beschikbaar.
-  const tab: TabKey = completedScan ? storedTab : "checklist"
+  function openChecklist(focus: GeoChecklistFocus | null) {
+    setChecklistFocus((current) => ({
+      section: focus?.section ?? null,
+      group: focus?.group ?? null,
+      nonce: (current?.nonce ?? 0) + 1,
+    }))
+    setTab("checklist")
+  }
+
+  function openSchema(focus: SchemaTabFocus | null) {
+    setSchemaFocus(focus)
+    setTab("schema")
+  }
+
+  // Datums van de nulmetingen: waar de scan op bouwt, de laatste voltooide en een eventuele nieuwere.
+  const sourceNulmeting = completedScan ? nulmetingen?.find((s) => s.id === completedScan.source_scan_id) : undefined
+  const sourceDate = sourceNulmeting ? shortDate(sourceNulmeting.completed_at ?? sourceNulmeting.created_at) : null
+  const lastDone = nulmetingen?.find((s) => s.status === "completed")
+  const newest = nulmetingen?.find((s) => s.status !== "failed" && s.status !== "canceled")
+  const stale =
+    completedScan && newest && completedScan.source_scan_id !== newest.id
+      ? { newerDate: shortDate(newest.completed_at ?? newest.created_at) }
+      : null
+
+  const reportForScan = report && completedScan && report.id === completedScan.id ? report : null
+  const noScanNotice = !completedScan ? (
+    <p className="text-[13px] text-muted-foreground">
+      {locked
+        ? "De automatische punten worden gecontroleerd na de nulmeting en de GEO-scan; handmatige punten kun je nu al afvinken."
+        : "Nog geen GEO-scan. Start een scan om de automatische punten te laten controleren; handmatige punten kun je nu al afvinken."}
+    </p>
+  ) : undefined
 
   return (
-    <div className="space-y-4">
-      <PhasePanel
-        title="Fase 2 · GEO/SEO-checklist"
-        description={
-          <>
-            Bouwt voort op de laatste nulmeting: controleert de sitemaps (formaat, grootte, URL&apos;s buiten de
-            site), schema.org per paginatype, entiteit- en vertrouwenssignalen (sameAs, KvK/BTW, voorwaarden en
-            privacy), crawlbaarheid (canonicals, klikdiepte, verweesde pagina&apos;s, nofollow en niet-crawlbare
-            links) en AI-toegang (robots.txt, CDN/Cloudflare, llms.txt). Lokale vermeldingen (NAP, Bedrijfsprofiel)
-            en handmatige punten vink je hier af; die status blijft per klant bewaard.
-          </>
-        }
-        aside={
-          checklist &&
-          !running && (
-            <div className="flex items-center gap-3">
-              <PercentRing percent={checklist.percent} size={64} />
-              <div className="text-sm">
-                <p className="font-medium">
-                  {checklist.done} / {checklist.total}
-                </p>
-                <p className="text-xs text-muted-foreground">punten afgerond</p>
-              </div>
-            </div>
-          )
-        }
-      >
-        <PanelRow className="space-y-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            {latest ? (
-              <>
-                <ScanStatusBadge status={latest.status} />
-                <span className="text-muted-foreground">
-                  {latest.status === "completed"
-                    ? `Gescand ${formatDateTime(latest.completed_at ?? latest.created_at)}`
-                    : `Gestart ${formatDateTime(latest.created_at)}`}
-                </span>
-              </>
-            ) : (
-              <span className="text-muted-foreground">Nog niet gescand.</span>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {latest && running && (
-                <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                  <Square aria-hidden="true" /> Annuleren
-                </Button>
-              )}
-              {latest && (latest.status === "failed" || latest.status === "canceled") && (
-                <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy}>
-                  <Trash2 aria-hidden="true" /> Verwijderen
-                </Button>
-              )}
-              {completedScan && !running && (
-                <Button size="sm" variant="outline" asChild>
-                  <a href={`${API_BASE}/scans/${completedScan.id}/export?kind=checklist`}>
-                    <Download aria-hidden="true" /> Checklist (CSV)
-                  </a>
-                </Button>
-              )}
-              {!running && (
-                <Button size="sm" variant="outline" asChild>
-                  <Link href={`/dashboard/livegang/seo-geo/${customerId}/checklist/print`} target="_blank">
-                    <Printer aria-hidden="true" /> Printversie / PDF
-                  </Link>
-                </Button>
-              )}
-            </div>
-          </div>
-          {latest && running && <ScanProgress scan={latest} steps={GEO_STEPS} bare />}
-          <PollingFailedNotice failing={pollingFailed} />
-          {latest?.status === "failed" && (
-            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
-          )}
-        </PanelRow>
-
-        <PanelRow tone="muted">
-          <div className="flex flex-wrap items-end gap-3">
-            <Button onClick={startScan} disabled={busy || running} className="font-semibold">
-              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
-              {running ? "Scan loopt…" : completedScan ? "Opnieuw scannen" : "Start GEO/SEO-scan"}
-            </Button>
-            {checklist && (
-              <label className="space-y-1">
-                <span className="block text-xs text-muted-foreground">Webshop</span>
-                <select
-                  value={checklist.webshop_override === null ? "auto" : checklist.webshop_override ? "ja" : "nee"}
-                  onChange={(e) => void setWebshop(e.target.value)}
-                  className="block h-9 rounded-lg border bg-card px-2 text-sm"
-                  title={checklist.webshop_reasons.join(", ") || undefined}
-                >
-                  <option value="auto">
-                    Automatisch ({checklist.webshop_detected === null ? "nog niet gescand" : checklist.webshop_detected ? "webshop" : "geen webshop"})
-                  </option>
-                  <option value="ja">Ja, webshop</option>
-                  <option value="nee">Geen webshop</option>
-                </select>
-              </label>
-            )}
-          </div>
-        </PanelRow>
-
-        {!running && report?.warnings && report.warnings.length > 0 && (
-          <PanelRow tone="warning">
-            <ul className="space-y-1 text-xs">
-              {report.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          </PanelRow>
-        )}
-
-        {error && <PanelRow tone="error">{error}</PanelRow>}
-      </PhasePanel>
-
-      {checklist && !running && (
-        <PanelTabs
-          tabs={TABS.map((t) => ({ key: t.key, label: t.label, disabled: t.key !== "checklist" && !completedScan }))}
-          active={tab}
-          onSelect={setTab}
+    <div className="space-y-5">
+      {!locked && (
+        <GeoScanRegel
+          latest={latest}
+          completedScan={completedScan}
+          isWebshop={checklist ? checklist.is_webshop : null}
+          sourceDate={sourceDate}
+          stale={stale}
+          warnings={reportForScan?.warnings ?? []}
+          busy={busy}
+          error={error}
+          pollingFailed={pollingFailed}
+          csvHref={completedScan ? `${API_BASE}/scans/${completedScan.id}/export?kind=checklist` : null}
+          printHref={`/dashboard/livegang/seo-geo/${customerId}/checklist/print`}
+          onNewScan={() => setDialogOpen(true)}
+          onCancel={() => void cancelScan()}
+          onDelete={() => void deleteScan()}
         />
       )}
+      {locked && error && <p role="alert" className="text-[13px] text-red-700 dark:text-red-400">{error}</p>}
 
-      {/* Tijdens een nieuwe scan horen de resultaten van de vorige scan niet in beeld. */}
-      {running && (
-        <p className="text-[13px] text-muted-foreground">
-          Nieuwe scan loopt — de resultaten verschijnen hier zodra de scan klaar is.
-        </p>
-      )}
-
-      {checklist && !running && (
-        <section className="space-y-4">
-          {tab === "checklist" && (
-            <>
-              {!completedScan && (
-                <Notice tone="neutral">
-                  Nog geen GEO/SEO-scan. Start een scan om de automatische punten te laten controleren; handmatige
-                  punten kun je nu al afvinken.
-                </Notice>
-              )}
-              <ChecklistTab checklist={checklist} customerId={customerId} onChanged={loadChecklist} />
-            </>
-          )}
-          {tab === "schema" && completedScan && checklist.source_scan_id && (
-            <SchemaTab
-              geoScanId={completedScan.id}
-              sourceScanId={checklist.source_scan_id}
-              pageTypes={checklist.page_types}
-              onChanged={loadChecklist}
+      {checklist && stats && (
+        <>
+          {!locked && (
+            <PanelTabs
+              tabs={GEO_TABS.map((t) => ({
+                key: t.key,
+                label: t.label,
+                disabled: t.key !== "checklist" && !completedScan,
+                count: t.key === "checklist" ? stats.open : t.key === "schema" ? (schemaCounts?.missing ?? null) : null,
+              }))}
+              active={tab}
+              onSelect={selectTab}
             />
           )}
-          {tab === "issues" && completedScan && <IssuesTab scanId={completedScan.id} customerId={customerId} />}
-          {tab === "visibility" &&
-            completedScan &&
-            // `report` is het detail van de voltooide scan; tot hij bij deze scan hoort nog even laden.
-            (report?.id === completedScan.id ? (
-              <AiVisibilityTab scanId={completedScan.id} snapshot={report.proranktracker} />
-            ) : (
-              <p className="text-sm text-muted-foreground">Laden…</p>
-            ))}
-          {tab === "report" && (
-            <ResultCard
-              id="geo-rapport"
-              title={
-                <span className="flex items-center gap-2">
-                  <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> GEO/SEO-rapport (AI-agent)
-                </span>
-              }
-            >
-              {report?.ai_summary ? (
-                <article className="prose prose-sm max-w-none leading-7 dark:prose-invert">
-                  <ReactMarkdown>{report.ai_summary}</ReactMarkdown>
-                </article>
-              ) : (
-                <p className="text-[13px] text-muted-foreground">Er is geen AI-rapport gegenereerd (zie waarschuwingen).</p>
-              )}
-              {report?.agent_trace?.steps && (
-                <p className="text-xs text-muted-foreground">
-                  <Pill>{report.agent_trace.model}</Pill> {report.agent_trace.steps.length} tool-aanroepen ·{" "}
-                  {(report.agent_trace.usage?.input_tokens ?? 0) + (report.agent_trace.usage?.output_tokens ?? 0)} tokens
-                </p>
-              )}
-            </ResultCard>
+
+          {tab === "overview" && completedScan && (
+            <GeoOverviewTab
+              checklist={checklist}
+              stats={stats}
+              report={reportForScan}
+              schemaPages={schemaState?.pages ?? null}
+              siteName={checklist.base_url ? hostOf(checklist.base_url) : checklist.customer_name}
+              aiVisibilityHref={customerHref("aiZichtbaarheid", customerId)}
+              onOpenChecklist={openChecklist}
+              onOpenSchema={openSchema}
+              onChangeWebshop={() => setDialogOpen(true)}
+            />
           )}
-        </section>
+
+          {tab === "checklist" && (
+            <ChecklistView
+              checklist={checklist}
+              customerId={customerId}
+              onChanged={onChecklistChanged}
+              phase1Href={(group) => phase1IssuesHref(customerId, group)}
+              focus={checklistFocus}
+              notice={noScanNotice}
+            />
+          )}
+
+          {tab === "schema" && completedScan && sourceScanId && (
+            <SchemaTab
+              geoScanId={completedScan.id}
+              sourceScanId={sourceScanId}
+              pages={schemaState?.pages ?? null}
+              total={schemaState?.total ?? 0}
+              loadError={schemaState?.error ?? null}
+              updatePages={updateSchemaPages}
+              onChanged={onChecklistChanged}
+              focus={schemaFocus}
+            />
+          )}
+        </>
+      )}
+
+      {!locked && (
+        <GeoNewScanDialog
+          key={dialogOpen ? "open" : "closed"}
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          busy={busy}
+          checklist={checklist}
+          nulmetingDate={lastDone ? shortDate(lastDone.completed_at ?? lastDone.created_at) : null}
+          onStart={startScan}
+        />
       )}
     </div>
   )

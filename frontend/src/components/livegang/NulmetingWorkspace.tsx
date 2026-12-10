@@ -56,6 +56,12 @@ function tabFromUrl(
   return { tab: "overview", view, rewrite: null }
 }
 
+/** Hoofdregel uit `?hoofdregel=` (bijv. "T5", vanuit de checklist van fase 2), of null als die er niet (goed) staat. */
+function groupFromUrl(value: string | null): string | null {
+  const group = value?.trim().toUpperCase() ?? ""
+  return /^[A-Z]{1,2}\d+$/.test(group) ? group : null
+}
+
 /** Fase 1 · Nulmeting & AI scan. */
 export function NulmetingWorkspace({ customerId, onChange }: { customerId: string; onChange: () => void }) {
   const [scans, setScans] = useState<LaunchScan[] | null>(null)
@@ -65,16 +71,22 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
   // tijdens de eerste render nog op het vorige adres.
   const searchParams = useSearchParams()
   const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab"), searchParams.get("weergave")))
-  const [tab, setTabState] = useState<Phase1TabKey>(fromUrl.tab)
+  // `?hoofdregel=T5`: Actiepunten openen, gefilterd op die hoofdregel.
+  const [urlGroup] = useState(() => groupFromUrl(searchParams.get("hoofdregel")))
+  const [tab, setTabState] = useState<Phase1TabKey>(urlGroup ? "issues" : fromUrl.tab)
   // Weergave waarmee de tab Pagina's opent (uit `?weergave=`, of "snelheid" bij het oude `?tab=vitals`).
   const [pagesView, setPagesView] = useState<PagesView | undefined>(fromUrl.view)
   // Filter waarmee de tab Actiepunten opent na een sprong vanuit Overzicht of Pagina's.
-  const [issuesFocus, setIssuesFocus] = useState<IssuesFocus | null>(null)
+  const [issuesFocus, setIssuesFocus] = useState<IssuesFocus | null>(() =>
+    urlGroup ? { group: urlGroup, nonce: 1 } : null
+  )
 
-  // Oude `?tab=`-waarde omgezet: het adres één keer bijwerken.
+  // Oude `?tab=`-waarde omgezet: het adres één keer bijwerken. `?hoofdregel=` is na het toepassen
+  // weg uit het adres (het filter staat dan in de tab zelf).
   useEffect(() => {
-    if (fromUrl.rewrite) writeUrlParams(fromUrl.rewrite)
-  }, [fromUrl])
+    if (urlGroup) writeUrlParams({ tab: "issues", hoofdregel: null })
+    else if (fromUrl.rewrite) writeUrlParams(fromUrl.rewrite)
+  }, [fromUrl, urlGroup])
 
   const setTab = (next: Phase1TabKey, view?: PagesView) => {
     if (next === "pages") {

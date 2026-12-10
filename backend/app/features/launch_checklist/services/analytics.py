@@ -59,7 +59,7 @@ CATEGORY_LABELS: dict[str, str] = {
     "content": "Content",
     "ai": "AI-vindbaarheid",
     "schema": "Schema.org",
-    "entiteit": "Entiteit & merkvertrouwen",
+    "entiteit": "Entiteit & vertrouwen",
 }
 # Categorieën in de volgorde waarin ze in ISSUE_TYPES voorkomen.
 ISSUE_CATEGORIES: list[str] = list(dict.fromkeys(meta["category"] for meta in ISSUE_TYPES.values()))
