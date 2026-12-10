@@ -1,81 +1,123 @@
 "use client"
 
-import ReactMarkdown from "react-markdown"
-import { Bot, Download, Loader2, Play, Printer, Square, Trash2 } from "lucide-react"
-import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { Button } from "@/components/ui/button"
-import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { ChecklistView, type ChecklistItemAction } from "@/components/livegang/scan/ChecklistView"
 import { ContentGapTab } from "@/components/livegang/ContentGapTab"
 import { ContentPagesTab } from "@/components/livegang/ContentPagesTab"
-import { IssuesTab } from "@/components/livegang/IssuesTab"
+import { checklistStats } from "@/components/livegang/scan/checklist-logic"
+import { ChecklistView, type ChecklistItemAction } from "@/components/livegang/scan/ChecklistView"
 import {
-  CompactStat,
-  CONTENT_STEPS,
-  isActive,
-  PanelRow,
-  PanelTabs,
-  PercentRing,
-  PhasePanel,
-  Pill,
-  PollingFailedNotice,
-  ScanProgress,
-  ScanStatusBadge,
-  StatGrid,
-} from "@/components/livegang/shared"
+  contentItems,
+  GAP_TYPE_LABELS,
+  isAnalysisBusy,
+  NEW_CONTENT_SECTION,
+  type ContentChecklistFocus,
+  type ContentGapFocus,
+  type ContentPagesFocus,
+  type PagesFilter,
+} from "@/components/livegang/scan/content-logic"
+import { ContentItemPages, ContentItemSuggestions } from "@/components/livegang/scan/ContentItemPanel"
+import { ContentOverviewTab } from "@/components/livegang/scan/ContentOverviewTab"
+import { ContentScanRegel, type AnalysisProgress } from "@/components/livegang/scan/ContentScanRegel"
+import { shortDate } from "@/components/livegang/scan/GeoScanRegel"
+import { isActive, PanelTabs } from "@/components/livegang/shared"
 import {
   API_BASE,
   apiFetch,
-  formatDateTime,
+  phase1IssuesHref,
   syncMondayLinks,
   type ChecklistItem,
   type ContentChecklist,
+  type ContentPage,
+  type ContentSuggestion,
   type LaunchScan,
   type LaunchScanDetail,
-  type ScanStatus,
 } from "@/lib/launch-checklist"
 import { usePolling } from "@/hooks/use-polling"
-import { pickUrlChoice, writeUrlParams } from "@/lib/url-state"
+import { writeUrlParams } from "@/lib/url-state"
 
 const TABS = [
+  { key: "overview", label: "Overzicht" },
   { key: "checklist", label: "Checklist" },
-  { key: "pages", label: "Pagina's & voorstellen" },
+  { key: "pages", label: "Pagina's" },
   { key: "new", label: "Nieuwe content" },
-  { key: "issues", label: "Actiepunten" },
-  { key: "report", label: "Rapport" },
 ] as const
 
 type TabKey = (typeof TABS)[number]["key"]
-const TAB_KEYS = TABS.map((t) => t.key)
-const ANALYSIS_STEPS: ScanStatus[] = ["analyzing"]
+const TAB_KEYS: readonly string[] = TABS.map((t) => t.key)
 
-export function ContentWorkspace({ customerId, onChange }: { customerId: string; onChange: (counts?: boolean) => void }) {
+/** Oude `?tab=`-waarden van vóór het herontwerp en waar ze nu uitkomen. */
+const LEGACY_TABS: Record<string, TabKey> = {
+  issues: "checklist",
+  report: "overview",
+}
+
+function tabFromUrl(value: string | null): { tab: TabKey; rewrite: boolean } {
+  if (value && TAB_KEYS.includes(value)) return { tab: value as TabKey, rewrite: false }
+  if (value && value in LEGACY_TABS) return { tab: LEGACY_TABS[value], rewrite: true }
+  return { tab: "overview", rewrite: false }
+}
+
+/** Gegevens die bij één scan horen; bij een andere scan tellen ze niet meer. */
+type ScanData<T> = { scanId: string; value: T | null; error: string | null }
+
+/** Pagina's van de lopende AI-analyse (ook die al klaar zijn), om de voortgang te tellen. */
+type AnalysisRun = { scanId: string; ids: Set<string> }
+
+/**
+ * Fase 3 · Content & onpage: scanregel, tabs Overzicht / Checklist / Pagina's / Nieuwe content. Met `locked`
+ * (fase 2 nog niet afgerond) alleen de Checklist, zonder scanregel: de punten zijn dan al te bekijken en af te vinken.
+ */
+export function ContentWorkspace({
+  customerId,
+  onChange,
+  locked = false,
+}: {
+  customerId: string
+  /** Fasestatus verversen; `true` = ook de aantallen in de fasebalk meteen (na een wijziging in de Checklist). */
+  onChange: (counts?: boolean) => void
+  locked?: boolean
+}) {
   const [checklist, setChecklist] = useState<ContentChecklist | null>(null)
-  const [latest, setLatest] = useState<LaunchScanDetail | null>(null)
+  // undefined = nog aan het laden; null = nog nooit gescand.
+  const [latest, setLatest] = useState<LaunchScanDetail | null | undefined>(undefined)
   const [report, setReport] = useState<LaunchScanDetail | null>(null)
+  const [nulmetingen, setNulmetingen] = useState<LaunchScan[] | null>(null)
+  const [pagesState, setPagesState] = useState<ScanData<ContentPage[]> | null>(null)
+  const [gapState, setGapState] = useState<ScanData<ContentSuggestion[]> | null>(null)
+  const [run, setRun] = useState<AnalysisRun | null>(null)
+
   // Tabblad uit het adres van de router: bij navigeren binnen de app staat window.location
   // tijdens de eerste render nog op het vorige adres.
   const searchParams = useSearchParams()
-  const [storedTab, setTabState] = useState<TabKey>(() => pickUrlChoice(searchParams.get("tab"), TAB_KEYS, "checklist"))
+  const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab")))
+  const [storedTab, setTabState] = useState<TabKey>(fromUrl.tab)
+  const [checklistFocus, setChecklistFocus] = useState<(ContentChecklistFocus & { nonce: number }) | null>(null)
+  const [pagesFocus, setPagesFocus] = useState<ContentPagesFocus | null>(null)
+  const [gapFocus, setGapFocus] = useState<ContentGapFocus | null>(null)
+
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  // Verhoogt na elke afgeronde scan/analyse, zodat pagina's en voorstellen opnieuw geladen worden.
+  const [refreshKey, setRefreshKey] = useState(0)
+  const reportKeyRef = useRef<string | null>(null)
+  const nonceRef = useRef(0)
+
+  // Oude `?tab=`-waarde omgezet: het adres één keer bijwerken.
+  useEffect(() => {
+    if (fromUrl.rewrite) writeUrlParams({ tab: fromUrl.tab })
+  }, [fromUrl])
+
   const setTab = (next: TabKey) => {
     setTabState(next)
     writeUrlParams({ tab: next })
   }
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // Verhoogt na elke afgeronde scan/analyse, zodat de tabbladen hun data herladen.
-  const [refreshKey, setRefreshKey] = useState(0)
-  const reportKeyRef = useRef<string | null>(null)
-  // Checklistpunt waar de gebruiker vanuit de checklist op doorklikte.
-  const [focusItem, setFocusItem] = useState<string | null>(null)
 
   const loadChecklist = useCallback(async () => {
     const data = await apiFetch<ContentChecklist>(`/customers/${customerId}/content-checklist`)
     setChecklist(data)
-    // Rapport en waarschuwingen horen bij de scan en wijzigen na elke AI-analyse.
+    // Rapport, meldingen en tokens horen bij de scan en wijzigen na elke AI-analyse.
     const key = data.scan ? `${data.scan.id}:${data.scan.updated_at}` : null
     if (key === null) {
       reportKeyRef.current = null
@@ -88,12 +130,6 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
     return data
   }, [customerId])
 
-  /** Na een wijziging in de Checklist: opnieuw laden en de aantallen in de fasebalk meteen verversen. */
-  const onChecklistChanged = useCallback(async () => {
-    await loadChecklist()
-    onChange(true)
-  }, [loadChecklist, onChange])
-
   const loadLatest = useCallback(async () => {
     const result = await apiFetch<{ items: LaunchScan[] }>(
       `/scans?customer_website_id=${encodeURIComponent(customerId)}&phase=3&limit=20`
@@ -104,9 +140,30 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
     return detail
   }, [customerId])
 
+  /** Nulmetingen van de klant: datum van de bron en of de scan op een oudere nulmeting bouwt. */
+  const loadNulmetingen = useCallback(async () => {
+    const result = await apiFetch<{ items: LaunchScan[] }>(
+      `/scans?customer_website_id=${encodeURIComponent(customerId)}&phase=1&limit=20`
+    )
+    setNulmetingen(result.items.filter((s) => (s.phase ?? 1) === 1))
+  }, [customerId])
+
+  const loadPages = useCallback(async (scanId: string) => {
+    const data = await apiFetch<{ items: ContentPage[] }>(`/scans/${scanId}/content-pages`)
+    setPagesState({ scanId, value: data.items, error: null })
+    return data.items
+  }, [])
+
+  const loadGap = useCallback(async (scanId: string) => {
+    const data = await apiFetch<{ items: ContentSuggestion[] }>(`/scans/${scanId}/suggestions?scope=new`)
+    setGapState({ scanId, value: data.items, error: null })
+  }, [])
+
   useEffect(() => {
     Promise.all([loadChecklist(), loadLatest()]).catch((err: Error) => setError(err.message))
-  }, [loadChecklist, loadLatest])
+    // Zonder nulmetingen alleen geen datums en geen melding "verouderd"; geen harde fout.
+    loadNulmetingen().catch(() => setNulmetingen([]))
+  }, [loadChecklist, loadLatest, loadNulmetingen])
 
   // In Monday verwijderde items: koppeling opruimen en de checklist verversen.
   useEffect(() => {
@@ -119,21 +176,54 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
     }
   }, [customerId, loadChecklist])
 
-  // Pollen zolang de scan of de AI-analyse loopt; daarna alles verversen.
+  const scan = checklist?.scan ?? null
+  const scanId = locked ? null : (scan?.id ?? null)
+
+  // Pagina's en voorstellen voor nieuwe content van de scan: opnieuw bij een andere scan en na elke analyse.
+  useEffect(() => {
+    if (!scanId) return
+    loadPages(scanId).catch((err: Error) => setPagesState({ scanId, value: null, error: err.message }))
+    loadGap(scanId).catch((err: Error) => setGapState({ scanId, value: null, error: err.message }))
+  }, [scanId, refreshKey, loadPages, loadGap])
+
+  const pagesData = scanId && pagesState?.scanId === scanId ? pagesState : null
+  const gapData = scanId && gapState?.scanId === scanId ? gapState : null
+  const pages = pagesData?.value ?? null
+  const gapSuggestions = gapData?.value ?? null
+
+  const running = latest ? isActive(latest.status) : false
+  // De AI-analyse draait op de al voltooide scan: de resultaten blijven zichtbaar.
+  const analysing = running && latest?.status === "analyzing" && latest.id === scan?.id
+  const scanning = running && !analysing
+
+  /** Pagina's die in de wachtrij staan of geanalyseerd worden bij de lopende analyse optellen. */
+  const trackRun = useCallback((id: string, items: ContentPage[]) => {
+    const busyIds = items.filter(isAnalysisBusy).map((p) => p.id)
+    setRun((current) => {
+      if (current?.scanId === id && busyIds.every((pid) => current.ids.has(pid))) return current
+      const ids = new Set(current?.scanId === id ? current.ids : [])
+      busyIds.forEach((pid) => ids.add(pid))
+      return { scanId: id, ids }
+    })
+  }, [])
+
+  // Pollen zolang de scan of de AI-analyse loopt; tijdens de analyse ook de pagina's; daarna alles verversen.
   const { failing: pollingFailed } = usePolling(
     async () => {
       const next = await loadLatest()
-      if (!next || !isActive(next.status)) {
-        await loadChecklist()
-        setRefreshKey((k) => k + 1)
-        onChange()
+      if (next && isActive(next.status)) {
+        if (next.status === "analyzing" && scanId && next.id === scanId) trackRun(scanId, await loadPages(scanId))
+        return
       }
+      await loadChecklist()
+      setRefreshKey((k) => k + 1)
+      onChange()
     },
-    latest !== null && isActive(latest.status),
+    !!latest && isActive(latest.status),
     3000
   )
 
-  async function run(action: () => Promise<unknown>) {
+  async function perform(action: () => Promise<unknown>) {
     setBusy(true)
     setError(null)
     try {
@@ -146,9 +236,9 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
   }
 
   const startScan = () =>
-    run(async () => {
+    perform(async () => {
       if (
-        checklist?.scan &&
+        scan &&
         !window.confirm(
           "Opnieuw scannen? De site wordt opnieuw opgehaald en de checklist begint met een nieuwe scan. " +
             "AI-voorstellen van de huidige scan worden niet meegenomen; handmatige afvinkstatussen blijven bewaard."
@@ -161,281 +251,283 @@ export function ContentWorkspace({ customerId, onChange }: { customerId: string;
         body: "{}",
       })
       await loadLatest()
+      onChange()
     })
 
   const cancelScan = () =>
-    run(async () => {
+    perform(async () => {
       if (!latest) return
       await apiFetch(`/scans/${latest.id}/cancel`, { method: "POST" })
       await Promise.all([loadLatest(), loadChecklist()])
       setRefreshKey((k) => k + 1)
+      onChange()
     })
 
   const deleteScan = () =>
-    run(async () => {
+    perform(async () => {
       if (!latest || !window.confirm("Deze content-scan verwijderen? Handmatige afvinkstatussen blijven bewaard.")) return
       await apiFetch(`/scans/${latest.id}`, { method: "DELETE" })
       await Promise.all([loadLatest(), loadChecklist()])
       onChange()
     })
 
-  const scan = checklist?.scan ?? null
-
   // Geen try/catch: de aanroepende tab toont de foutmelding.
   const startAnalysis = useCallback(
     async (pageIds: string[], runGap: boolean) => {
-      if (!scan) return
-      await apiFetch<LaunchScanDetail>(`/scans/${scan.id}/content-analysis`, {
+      if (!scanId) return
+      await apiFetch<LaunchScanDetail>(`/scans/${scanId}/content-analysis`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ page_ids: pageIds, run_gap: runGap }),
       })
-      await loadLatest()
+      setRun({ scanId, ids: new Set(pageIds) })
+      await Promise.all([loadLatest(), loadPages(scanId)])
     },
-    [scan, loadLatest]
+    [scanId, loadLatest, loadPages]
   )
 
-  const itemLabels = useMemo(
-    () =>
-      Object.fromEntries(
-        (checklist?.sections ?? []).flatMap((s) => s.items).map((i) => [i.key, i.label])
-      ) as Record<string, string>,
-    [checklist]
+  /** Na een wijziging in de Checklist of aan een voorstel: opnieuw laden en de aantallen in de fasebalk verversen. */
+  const onChecklistChanged = useCallback(async () => {
+    await loadChecklist()
+    onChange(true)
+  }, [loadChecklist, onChange])
+
+  /** Na een wijziging in het paneel van een pagina: pagina's (open voorstellen) en checklist verversen. */
+  const onPagesChanged = useCallback(() => {
+    if (scanId) void loadPages(scanId).catch(() => {})
+    void onChecklistChanged().catch(() => {})
+  }, [scanId, loadPages, onChecklistChanged])
+
+  const onGapUpdated = useCallback(
+    (next: ContentSuggestion) => {
+      setGapState((current) =>
+        current?.value ? { ...current, value: current.value.map((s) => (s.id === next.id ? next : s)) } : current
+      )
+      void onChecklistChanged().catch(() => {})
+    },
+    [onChecklistChanged]
   )
 
-  // Vanuit een checklistpunt naar de plek waar de voorstellen of pagina's staan.
+  const stats = useMemo(() => (checklist ? checklistStats(checklist.sections) : null), [checklist])
+  const items = useMemo(() => (checklist ? contentItems(checklist.sections) : []), [checklist])
+
+  // Zonder voltooide scan, tijdens een nieuwe scan of op slot is alleen de Checklist beschikbaar.
+  const tab: TabKey = scan && !locked && !scanning ? storedTab : "checklist"
+
+  function nextNonce() {
+    nonceRef.current += 1
+    return nonceRef.current
+  }
+
+  // Zelf een tab kiezen: zonder het filter van een eerdere sprong.
+  function selectTab(next: TabKey) {
+    if (next === "checklist") setChecklistFocus(null)
+    if (next === "pages") setPagesFocus(null)
+    if (next === "new") setGapFocus(null)
+    setTab(next)
+  }
+
+  function openChecklist(focus: ContentChecklistFocus | null) {
+    setChecklistFocus({ section: focus?.section ?? null, group: focus?.group ?? null, nonce: nextNonce() })
+    setTab("checklist")
+  }
+
+  function openPages(focus: Omit<ContentPagesFocus, "nonce">) {
+    setPagesFocus({ ...focus, nonce: nextNonce() })
+    setTab("pages")
+  }
+
+  function openNew(focus: Omit<ContentGapFocus, "nonce">) {
+    setGapFocus({ ...focus, nonce: nextNonce() })
+    setTab("new")
+  }
+
+  function sectionOf(item: ChecklistItem): string | undefined {
+    return checklist?.sections.find((s) => s.items.some((i) => i.key === item.key))?.key
+  }
+
+  // Vanuit een checklistpunt (menu ⋯ en paneel) naar de plek waar de pagina's of voorstellen staan.
   function itemAction(item: ChecklistItem): ChecklistItemAction | null {
-    if (!scan || item.mode === "manual") return null
+    if (!scan || locked || scanning || item.mode === "manual") return null
     const details = (item.auto?.details ?? {}) as { suggestions?: number; with_problems?: number }
-    const section = checklist?.sections.find((s) => s.items.some((i) => i.key === item.key))?.key
-    if (section === "nieuw") {
+    if (sectionOf(item) === NEW_CONTENT_SECTION) {
       return {
-        label: details.suggestions ? `Bekijk ${details.suggestions} voorstellen` : "Naar nieuwe content",
-        onClick: () => {
-          setFocusItem(item.key)
-          setTab("new")
-        },
+        label: details.suggestions ? `Bekijk ${details.suggestions} voorstellen` : "Naar Nieuwe content",
+        onClick: () => openNew({ item: item.key }),
       }
     }
     if (!details.with_problems) return null
     return {
-      label: `Bekijk ${details.with_problems} pagina's`,
-      onClick: () => {
-        setFocusItem(item.key)
-        setTab("pages")
-      },
+      label: "Bekijk de pagina's",
+      onClick: () => openPages({ item: item.key }),
     }
   }
 
-  const running = latest ? isActive(latest.status) : false
-  // De AI-analyse draait op een al voltooide scan: de resultaten blijven zichtbaar.
-  const analysing = running && latest?.status === "analyzing" && latest.id === scan?.id
-  const scanning = running && !analysing
-  // Zonder scan is alleen de checklist beschikbaar.
-  const tab: TabKey = scan ? storedTab : "checklist"
+  // Paneel van een checklistpunt: de pagina's of voorstellen met dit punt.
+  function itemDetails(item: ChecklistItem): React.ReactNode {
+    if (!scan || locked || scanning || item.mode === "manual") return undefined
+    if (sectionOf(item) === NEW_CONTENT_SECTION) {
+      if (!(item.key in GAP_TYPE_LABELS)) return undefined
+      return (
+        <ContentItemSuggestions
+          itemKey={item.key}
+          suggestions={gapSuggestions}
+          gapAnalysed={Boolean(checklist?.gap_analyzed_at)}
+          onOpenSuggestion={(id) => openNew({ item: item.key, suggestionId: id })}
+          onOpenAll={() => openNew({ item: item.key })}
+        />
+      )
+    }
+    // Punten die niet per pagina gelden (bijv. titels uit fase 1 opnieuw controleren): het bewijs van de scan.
+    if (pages && !pages.some((p) => p.checks[item.key])) return undefined
+    return (
+      <ContentItemPages
+        itemKey={item.key}
+        pages={pages}
+        onOpenPage={(pageId) => openPages({ item: item.key, pageId })}
+        onOpenAll={() => openPages({ item: item.key })}
+      />
+    )
+  }
+
+  // Datums van de nulmetingen: waar de scan op bouwt en een eventuele nieuwere.
+  const sourceNulmeting = scan ? nulmetingen?.find((s) => s.id === scan.source_scan_id) : undefined
+  const sourceDate = sourceNulmeting ? shortDate(sourceNulmeting.completed_at ?? sourceNulmeting.created_at) : null
+  const newest = nulmetingen?.find((s) => s.status !== "failed" && s.status !== "canceled")
+  const stale =
+    scan && newest && scan.source_scan_id !== newest.id ? { newerDate: shortDate(newest.completed_at ?? newest.created_at) } : null
+
+  const analysis: AnalysisProgress = useMemo(() => {
+    const pending = pages?.filter(isAnalysisBusy).length ?? 0
+    if (!pages || !run || run.scanId !== scanId) return { total: 0, done: 0, pending }
+    const inRun = pages.filter((p) => run.ids.has(p.id))
+    return { total: inRun.length, done: inRun.filter((p) => !isAnalysisBusy(p)).length, pending }
+  }, [pages, run, scanId])
+
+  const reportForScan = report && scan && report.id === scan.id ? report : null
   const summary = checklist?.summary ?? null
-  const usage = report?.agent_trace?.analysis_usage
+  const gapOpen = gapSuggestions?.filter((s) => s.status === "open").length ?? null
+
+  const noScanNotice = !scan ? (
+    <p className="text-[13px] text-muted-foreground">
+      {locked
+        ? "De automatische punten worden gecontroleerd na de content-scan; handmatige punten kun je nu al afvinken."
+        : "Nog geen content-scan. Start een scan om de automatische punten te laten controleren; handmatige punten kun je nu al afvinken."}
+    </p>
+  ) : undefined
 
   return (
-    <div className="space-y-4">
-      <PhasePanel
-        title="Fase 3 · Contentcreatie & onpage optimalisatie"
-        description={
-          <>
-            Stap 1: de scan haalt alle pagina&apos;s opnieuw op en controleert meta titels en descriptions (tekens en
-            pixels), koppen, scanbaarheid, FAQ, afbeeldingen, interne links en of de bevindingen uit fase 1 zijn
-            verwerkt. Stap 2: jij kiest de pagina&apos;s waarvoor de AI-agents concrete herschrijfvoorstellen maken en
-            krijgt voorstellen voor nieuwe content.
-          </>
-        }
-        aside={
-          checklist &&
-          !scanning && (
-            <div className="flex items-center gap-3">
-              <PercentRing percent={checklist.percent} size={64} />
-              <div className="text-sm">
-                <p className="font-medium">
-                  {checklist.done} / {checklist.total}
-                </p>
-                <p className="text-xs text-muted-foreground">punten afgerond</p>
-              </div>
-            </div>
-          )
-        }
-      >
-        <PanelRow className="space-y-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            {latest ? (
-              <>
-                <ScanStatusBadge status={latest.status} />
-                <span className="text-muted-foreground">
-                  {analysing
-                    ? "AI-analyse van de geselecteerde pagina's"
-                    : latest.status === "completed"
-                      ? `Gescand ${formatDateTime(latest.completed_at ?? latest.created_at)}`
-                      : `Gestart ${formatDateTime(latest.created_at)}`}
-                </span>
-              </>
-            ) : (
-              <span className="text-muted-foreground">Nog niet gescand.</span>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {latest && running && (
-                <Button size="sm" variant="ghost" onClick={() => void cancelScan()} disabled={busy}>
-                  <Square aria-hidden="true" /> {analysing ? "Analyse stoppen" : "Annuleren"}
-                </Button>
-              )}
-              {latest && (latest.status === "failed" || latest.status === "canceled") && (
-                <Button size="sm" variant="ghost" onClick={() => void deleteScan()} disabled={busy}>
-                  <Trash2 aria-hidden="true" /> Verwijderen
-                </Button>
-              )}
-              {scan && !scanning && (
-                <>
-                  <Button size="sm" variant="outline" asChild>
-                    <a href={`${API_BASE}/scans/${scan.id}/export?kind=checklist`}>
-                      <Download aria-hidden="true" /> Checklist (CSV)
-                    </a>
-                  </Button>
-                  <Button size="sm" variant="outline" asChild>
-                    <a href={`${API_BASE}/scans/${scan.id}/export?kind=suggestions`}>
-                      <Download aria-hidden="true" /> Voorstellen (CSV)
-                    </a>
-                  </Button>
-                </>
-              )}
-              {!scanning && (
-                <Button size="sm" variant="outline" asChild>
-                  <Link href={`/dashboard/livegang/seo-geo/${customerId}/checklist/print?fase=3`} target="_blank">
-                    <Printer aria-hidden="true" /> Printversie / PDF
-                  </Link>
-                </Button>
-              )}
-            </div>
-          </div>
-          {latest && running && (
-            <ScanProgress scan={latest} steps={analysing ? ANALYSIS_STEPS : CONTENT_STEPS} bare />
-          )}
-          <PollingFailedNotice failing={pollingFailed} />
-          {latest?.status === "failed" && (
-            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
-          )}
-        </PanelRow>
-
-        {scan && summary && !scanning && (
-          <StatGrid className="grid-cols-2 sm:grid-cols-4">
-            <CompactStat label="Pagina's gescand" value={summary.pages_fetched} />
-            <CompactStat label="Met verbeterpunten" value={summary.pages_with_problems} />
-            <CompactStat label="Door AI geanalyseerd" value={summary.pages_analysed} />
-            <CompactStat label="Open AI-voorstellen" value={summary.suggestions_open} />
-          </StatGrid>
-        )}
-
-        <PanelRow tone="muted">
-          <Button onClick={() => void startScan()} disabled={busy || running} className="font-semibold">
-            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
-            {scanning ? "Scan loopt…" : scan ? "Opnieuw scannen" : "Start content-scan"}
-          </Button>
-        </PanelRow>
-
-        {!scanning && report?.warnings && report.warnings.length > 0 && (
-          <PanelRow tone="warning">
-            <ul className="space-y-1 text-xs">
-              {report.warnings.map((w, index) => (
-                <li key={`${index}-${w}`}>{w}</li>
-              ))}
-            </ul>
-          </PanelRow>
-        )}
-
-        {error && <PanelRow tone="error">{error}</PanelRow>}
-      </PhasePanel>
-
-      {checklist && !scanning && (
-        <PanelTabs
-          tabs={TABS.map((t) => ({ key: t.key, label: t.label, disabled: t.key !== "checklist" && !scan }))}
-          active={tab}
-          onSelect={setTab}
+    <div className="space-y-5">
+      {!locked && (
+        <ContentScanRegel
+          latest={latest}
+          completedScan={scan}
+          analysing={analysing}
+          analysis={analysis}
+          pagesFetched={summary?.pages_fetched ?? null}
+          pagesAnalysed={summary?.pages_analysed ?? null}
+          sourceDate={sourceDate}
+          stale={stale}
+          warnings={reportForScan?.warnings ?? []}
+          busy={busy}
+          error={error}
+          pollingFailed={pollingFailed}
+          checklistCsvHref={scan ? `${API_BASE}/scans/${scan.id}/export?kind=checklist` : null}
+          suggestionsCsvHref={scan ? `${API_BASE}/scans/${scan.id}/export?kind=suggestions` : null}
+          printHref={`/dashboard/livegang/seo-geo/${customerId}/checklist/print?fase=3`}
+          onNewScan={() => void startScan()}
+          onCancel={() => void cancelScan()}
+          onDelete={() => void deleteScan()}
         />
       )}
-
-      {/* Tijdens een nieuwe scan horen de resultaten van de vorige scan niet in beeld. */}
-      {scanning && (
-        <p className="text-[13px] text-muted-foreground">
-          Nieuwe scan loopt — de resultaten verschijnen hier zodra de scan klaar is.
+      {locked && error && (
+        <p role="alert" className="text-[13px] text-red-700 dark:text-red-400">
+          {error}
         </p>
       )}
 
-      {checklist && !scanning && (
-        <section className="space-y-4">
-          {tab === "checklist" && (
-            <>
-              {!scan && (
-                <Notice tone="neutral">
-                  Nog geen content-scan. Start een scan om de automatische punten te laten controleren; handmatige
-                  punten kun je nu al afvinken.
-                </Notice>
-              )}
-              <ChecklistView
-                checklist={checklist}
-                customerId={customerId}
-                path="content-checklist"
-                itemAction={itemAction}
-                onChanged={onChecklistChanged}
-              />
-            </>
+      {checklist && stats && (
+        <>
+          {!locked && (
+            <PanelTabs
+              tabs={TABS.map((t) => ({
+                key: t.key,
+                label: t.label,
+                disabled: t.key !== "checklist" && (!scan || scanning),
+                count:
+                  t.key === "checklist"
+                    ? stats.open
+                    : t.key === "pages"
+                      ? (summary?.pages_with_problems ?? null)
+                      : t.key === "new"
+                        ? gapOpen
+                        : null,
+              }))}
+              active={tab}
+              onSelect={selectTab}
+            />
           )}
+
+          {tab === "overview" && scan && (
+            <ContentOverviewTab
+              checklist={checklist}
+              stats={stats}
+              items={items}
+              pages={pages}
+              gapSuggestions={gapSuggestions}
+              report={reportForScan}
+              onOpenChecklist={openChecklist}
+              onOpenPages={(filter: PagesFilter) => openPages({ filter })}
+              onOpenNew={(item) => openNew({ item })}
+            />
+          )}
+
+          {tab === "checklist" && (
+            <ChecklistView
+              checklist={checklist}
+              customerId={customerId}
+              path="content-checklist"
+              itemAction={itemAction}
+              itemDetails={itemDetails}
+              phase1Href={(group) => phase1IssuesHref(customerId, group)}
+              onChanged={onChecklistChanged}
+              focus={checklistFocus}
+              notice={noScanNotice}
+            />
+          )}
+
           {tab === "pages" && scan && (
             <ContentPagesTab
+              key={scan.id}
               scanId={scan.id}
-              itemLabels={itemLabels}
+              customerId={customerId}
+              pages={pages}
+              loadError={pagesData?.error ?? null}
+              items={items}
               analysing={running}
               gapAnalysed={Boolean(checklist.gap_analyzed_at)}
               maxPages={checklist.max_pages_per_analysis}
-              refreshKey={refreshKey}
-              itemFilter={focusItem}
-              onClearItemFilter={() => setFocusItem(null)}
+              focus={pagesFocus}
               onStart={startAnalysis}
-              onChanged={onChecklistChanged}
+              onChanged={onPagesChanged}
             />
           )}
+
           {tab === "new" && scan && (
             <ContentGapTab
-              scanId={scan.id}
+              key={scan.id}
+              suggestions={gapSuggestions}
+              loadError={gapData?.error ?? null}
+              items={items}
               analysed={Boolean(checklist.gap_analyzed_at)}
               analysing={running}
-              refreshKey={refreshKey}
-              focusKey={focusItem}
+              focus={gapFocus}
               onRun={() => startAnalysis([], true)}
-              onChanged={onChecklistChanged}
+              onUpdated={onGapUpdated}
             />
           )}
-          {tab === "issues" && scan && <IssuesTab key={refreshKey} scanId={scan.id} customerId={customerId} />}
-          {tab === "report" && (
-            <section className="space-y-3">
-              <h3 className="flex items-center gap-2 text-base font-semibold">
-                <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> Rapport content &amp; onpage (AI-agent)
-              </h3>
-              {report?.ai_summary ? (
-                <article className="prose prose-sm max-w-none rounded-xl border bg-card px-6 py-5 leading-7 dark:prose-invert">
-                  <ReactMarkdown>{report.ai_summary}</ReactMarkdown>
-                </article>
-              ) : (
-                <p className="text-[13px] text-muted-foreground">
-                  Het rapport wordt geschreven na de eerste AI-analyse (tabblad Pagina&apos;s &amp; voorstellen).
-                </p>
-              )}
-              {usage && (
-                <p className="text-xs text-muted-foreground">
-                  {report?.agent_trace?.model && <Pill>{report.agent_trace.model}</Pill>} {usage.calls} AI-aanroepen ·{" "}
-                  {(usage.input_tokens + usage.output_tokens).toLocaleString("nl-NL")} tokens (alle analyses van deze scan)
-                </p>
-              )}
-            </section>
-          )}
-        </section>
+        </>
       )}
     </div>
   )
 }
-

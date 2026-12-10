@@ -1346,10 +1346,12 @@ def generate_geo_issues(checklist: dict[str, dict[str, Any]], manual_states: dic
     return issues
 
 
-def geo_issue_status(current: str, manual_status: str | None, *, linked: bool) -> str | None:
-    """Status van het `geo_<punt>`-actiepunt na een handmatige status op het checklistpunt.
+def checklist_issue_status(current: str, manual_status: str | None, *, linked: bool) -> str | None:
+    """Status van een actiepunt na een handmatige status op zijn checklistpunt.
 
-    Checklist en actiepunten zijn in fase 2 één lijst; de werkvoorraad leest de actiepunten.
+    Eén status per checklistpunt (fase 2, 3 en 4): fase 2 heeft één `geo_<punt>`-actiepunt,
+    fase 3 en 4 één per pagina (issue_type = sleutel van het punt). De werkvoorraad, de
+    Monday-push en de CSV-export lezen de actiepunten, dus die volgen de checklist.
     afgerond → opgelost, nvt → genegeerd, open/automatisch → weer open (doorgezet bij een
     Monday-koppeling), alleen als het opgelost of genegeerd was. None = niets veranderen.
     """
@@ -1362,6 +1364,10 @@ def geo_issue_status(current: str, manual_status: str | None, *, linked: bool) -
     else:
         return None
     return None if target == current else target
+
+
+# Oude naam (fase 2), blijft werken voor bestaande aanroepen.
+geo_issue_status = checklist_issue_status
 
 
 # --- fase 3: content & onpage ---------------------------------------------

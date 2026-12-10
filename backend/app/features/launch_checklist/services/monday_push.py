@@ -15,6 +15,11 @@ actiepunten gaan de AI-voorstellen voor die pagina mee in de toelichting.
 Fase-4 checklistpunten horen bij een ronde (kwartaal): elke ronde krijgt eigen
 items, met de ronde in de naam.
 
+Een checklistpunt van fase 3 of 4 is één Monday-item met de pagina's waar het
+speelt in de toelichting (gecapt, met het totaal); de status hoort bij het punt,
+niet bij de pagina. De actiepunten per pagina van dat punt krijgen de koppeling
+naar dat item (zie _link_page_issues).
+
 De livegangchecklist (oplevering van een nieuwe website, scans met phase = 5)
 heeft een eigen groep op hetzelfde bord. Die scan levert geen actiepunten op,
 alleen checklistpunten; de bevindingen staan in het automatische resultaat.
@@ -47,6 +52,7 @@ from app.db.models import (
 )
 from app.features.launch_checklist.services.checklist_view import (
     latest_completed_geo,
+    latest_completed_scan,
     latest_content_scan,
     latest_golive_scan,
     latest_quarterly_scan,
@@ -444,18 +450,165 @@ def golive_details_html(key: str, auto: dict[str, Any]) -> str:
     return ""
 
 
+_BAD_CHECK = ("error", "warning")
+
+
+def _pages_list(title: str, rows: list[str], total: int | None = None) -> str:
+    """Paginalijst met het aantal in de kop; gecapt zoals `_list_html`."""
+    if not rows:
+        return ""
+    count = max(total or 0, len(rows))
+    return _list_html(f"{title} ({count})", rows, count)
+
+
+def content_pages_html(db: Session, scan: LaunchScan | None, key: str) -> str:
+    """Fase 3: de pagina's waar dit checklistpunt speelt, voor het Monday-item van het punt.
+
+    Uit de regelcontrole per pagina (`LaunchContentPage.checks`, fout eerst) plus pagina's
+    met open AI-voorstellen voor dit punt; samen hetzelfde aantal als 'met verbeterpunten'
+    in de checklist. Pad met de melding van de controle, gecapt op MAX_EVIDENCE, met totaal.
+    Leeg voor sitebrede punten (geen controle per pagina).
+    """
+    if scan is None:
+        return ""
+    pages = (
+        db.query(LaunchContentPage.id, LaunchContentPage.path, LaunchContentPage.url, LaunchContentPage.checks)
+        .filter(LaunchContentPage.scan_id == scan.id)
+        .all()
+    )
+    with_suggestions = {
+        row[0]
+        for row in db.query(LaunchContentSuggestion.content_page_id)
+        .filter(
+            LaunchContentSuggestion.scan_id == scan.id,
+            LaunchContentSuggestion.item_key == key,
+            LaunchContentSuggestion.status == "open",
+            LaunchContentSuggestion.content_page_id.isnot(None),
+        )
+        .distinct()
+    }
+    found: list[tuple[int, str, str]] = []
+    for page in pages:
+        check = (page.checks or {}).get(key) if isinstance(page.checks, dict) else None
+        status = check.get("status") if isinstance(check, dict) else None
+        path = page.path or page.url
+        if status in _BAD_CHECK:
+            message = check.get("message")
+            found.append((_BAD_CHECK.index(status), path, f"{path}: {message}" if message else path))
+        elif page.id in with_suggestions:
+            found.append((2, path, f"{path}: open AI-voorstellen"))
+    found.sort(key=lambda r: (r[0], r[1]))
+    return _pages_list("Pagina's met verbeterpunten", [line for _rank, _path, line in found])
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) else 0
+
+
+def quarterly_pages_html(key: str, auto: dict[str, Any]) -> str:
+    """Fase 4: de pagina's (en sitemaps) uit de details van het punt, zoals de actiepunten ze maken.
+
+    Zie `issues.generate_quarterly_issues`: nieuwe pagina's met problemen, schemafouten,
+    Search Console (niet geïndexeerd, rich results, sitemaps) en Bing (crawlfouten,
+    sitemaps). Platte tekst, gecapt op MAX_EVIDENCE, met het aantal in de kop.
+    """
+    details = auto.get("details") if isinstance(auto.get("details"), dict) else {}
+    if not details or auto.get("status") in ("ok", "nvt", "unknown"):
+        return ""
+    if key == "c4_new_pages":
+        new = [r for r in _dicts(details.get("new")) if r.get("result") in _BAD_CHECK]
+        broken = _dicts(details.get("broken"))
+        return _pages_list(
+            "Nieuwe pagina's met problemen",
+            [f"{r.get('path') or r.get('url')}: {', '.join(r.get('problems') or []) or 'controleren'}" for r in new],
+        ) + _pages_list(
+            "Pagina's die eerder werkten en nu een fout geven",
+            [f"{r.get('path') or r.get('url')}: geeft {r.get('status_code') or 'fout'} (was {r.get('before')})"
+             for r in broken],
+            _count(details.get("broken_total")),
+        )
+    if key == "c4_schema_validation":
+        from app.features.launch_checklist.services.schema_validate import describe_problem
+
+        lines = []
+        for row in _dicts(details.get("pages")):
+            parts = [describe_problem(p) for p in _dicts(row.get("problems"))]
+            if row.get("invalid_blocks"):
+                parts.insert(0, f"{row['invalid_blocks']}× ongeldige JSON-LD")
+            if row.get("lost_types"):
+                parts.append("schema-types verdwenen: " + ", ".join(str(t) for t in row["lost_types"]))
+            lines.append(f"{row.get('path') or row.get('url')}: {'; '.join(parts) or 'controleren'}")
+        return _pages_list(
+            "Pagina's met schemaproblemen", lines,
+            _count(details.get("error_pages")) + _count(details.get("warning_pages")),
+        )
+    if key == "c4_search_console":
+        not_indexed = sorted(_dicts(details.get("not_indexed")), key=lambda r: r.get("state") != "blocked")
+        rich = [r for r in _dicts(details.get("rich_results")) if r.get("errors")]
+        sitemaps = _dicts(details.get("sitemaps"))
+        return "".join((
+            _pages_list("Niet geïndexeerd door Google",
+                        [f"{r.get('url')}: {r.get('reason') or 'onbekende reden'}" for r in not_indexed]),
+            _pages_list("Rich-results-fouten volgens Google", [
+                f"{r.get('url')}: {_count(r.get('errors'))} {'fout' if r.get('errors') == 1 else 'fouten'}"
+                + (f" ({', '.join(str(t) for t in r['types'])})" if r.get("types") else "")
+                for r in rich
+            ]),
+            _pages_list("Sitemaps met meldingen in Search Console", [
+                f"{r.get('path')}: {_count(r.get('errors'))} fout(en), {_count(r.get('warnings'))} waarschuwing(en)"
+                for r in sitemaps
+            ]),
+        ))
+    if key == "c4_bing_webmaster":
+        # Zonder koppeling of zonder site in het Bing-account zijn er geen lijsten.
+        if details.get("state") != "ok":
+            return ""
+        crawl = _dicts(details.get("crawl_issues"))
+        return _pages_list(
+            "URL's met een crawlfout in Bing",
+            [f"{r.get('url')}: {', '.join(str(i.get('label') or '') for i in _dicts(r.get('issues'))) or 'crawlfout'}"
+             for r in crawl],
+            _count(details.get("crawl_issues_total")),
+        ) + _pages_list(
+            "Sitemaps met fouten in Bing",
+            [f"{r.get('url')}: status {r.get('status') or 'onbekend'}" for r in _dicts(details.get("sitemaps"))],
+        )
+    return ""
+
+
+def _page_free_evidence(evidence: list[Any], phase: int) -> list[Any]:
+    """Bevindingen zonder de regels die de paginalijst al toont.
+
+    Fase 3: de bevindingen zijn alleen URL's. Fase 4: een regel per pagina of sitemap
+    eindigt op ' · <url>'; regels zonder pagina (bijv. een daling in klikken) blijven.
+    """
+    if phase == 3:
+        return []
+    return [e for e in evidence if " · " not in str(e)]
+
+
 def checklist_body(
     item: dict[str, Any], section_label: str, customer: CustomerWebsite, phase: int = 2,
-    period: str = "",
+    period: str = "", *, pages_html: str = "",
 ) -> str:
+    """Toelichting bij een checklistpunt: één Monday-item per punt.
+
+    Fase 3 en 4 zetten de pagina's waar het punt speelt in de toelichting: fase 3 via
+    `pages_html` (uit de database, zie `content_pages_html`), fase 4 uit de details van het
+    punt (`quarterly_pages_html`).
+    """
     parts: list[str] = []
     if item.get("description"):
         parts.append(f"<p>{html.escape(item['description'])}</p>")
     auto = item.get("auto") if isinstance(item.get("auto"), dict) else {}
     if auto.get("message"):
         parts.append(_p("Scanresultaat", auto["message"]))
+    if phase == 4 and not pages_html:
+        pages_html = quarterly_pages_html(item["key"], auto)
     if isinstance(auto.get("evidence"), list):
-        parts.append(_evidence_html(auto["evidence"]))
+        evidence = _page_free_evidence(auto["evidence"], phase) if pages_html else auto["evidence"]
+        parts.append(_evidence_html(evidence))
+    parts.append(pages_html)
     if phase == GOLIVE_PHASE:
         parts.append(golive_details_html(item["key"], auto))
     if item.get("note"):
@@ -619,6 +772,35 @@ def _geo_issue(db: Session, scan: LaunchScan | None, key: str) -> LaunchScanIssu
         )
         .first()
     )
+
+
+def _link_page_issues(
+    db: Session, scans: list[LaunchScan | None], key: str, *, item_id: str, url: str | None,
+    pushed_at: datetime,
+) -> int:
+    """Fase 3 en 4: koppel de actiepunten per pagina van een checklistpunt aan zijn Monday-item.
+
+    Eén Monday-item per checklistpunt, met de pagina's erin; zo tellen de paginakaarten in
+    de werkvoorraad als doorgezet. Zelfde scans en issue_type (= sleutel van het punt) als
+    de statussync in de router. Opgeloste en genegeerde punten en punten die al een eigen
+    Monday-item hebben (eerder als subitem doorgezet) blijven zoals ze zijn.
+    """
+    scan_ids = sorted({scan.id for scan in scans if scan is not None})
+    if not scan_ids:
+        return 0
+    rows = (
+        db.query(LaunchScanIssue)
+        .filter(
+            LaunchScanIssue.scan_id.in_(scan_ids),
+            LaunchScanIssue.issue_type == key,
+            LaunchScanIssue.status.notin_(("opgelost", "genegeerd")),
+            LaunchScanIssue.external_item_id.is_(None),
+        )
+        .all()
+    )
+    for row in rows:
+        _link_issue(row, item_id=item_id, url=url, pushed_at=pushed_at)
+    return len(rows)
 
 
 def _fail_rest(outcomes: list[PushOutcome], refs: list[str], message: str) -> None:
@@ -793,15 +975,21 @@ def push_checklist_items(
     keys = list(dict.fromkeys(item_keys))
     if phase != 4:
         period = ""
+    content_scan: LaunchScan | None = None
+    # Fase 3 en 4: scans waarvan de actiepunten per pagina aan het item van het punt hangen.
+    page_scans: list[LaunchScan | None] = []
     if phase == 4:
         geo = None
-        merged = merged_quarterly_checklist(
-            db, customer.id, latest_quarterly_scan(db, customer.id, period), period
-        )
+        quarterly = latest_quarterly_scan(db, customer.id, period)
+        page_scans = [quarterly]
+        merged = merged_quarterly_checklist(db, customer.id, quarterly, period)
     elif phase == 3:
-        # Fase-3 actiepunten zijn per pagina; die delen geen item met het checklistpunt.
+        # De pagina's staan in de toelichting van het punt (content_pages_html); hun
+        # actiepunten krijgen de koppeling naar dat ene item.
         geo = None
-        merged = merged_content_checklist(db, customer.id, latest_content_scan(db, customer.id))
+        content_scan = latest_content_scan(db, customer.id)
+        page_scans = [content_scan, latest_completed_scan(db, customer.id, 3)]
+        merged = merged_content_checklist(db, customer.id, content_scan)
     elif phase == GOLIVE_PHASE:
         # Geen actiepunten bij de livegangscan; zonder scan alleen de handmatige status.
         geo = None
@@ -826,6 +1014,10 @@ def push_checklist_items(
         item, section_label = entry
         state = _state_for(db, customer.id, key, period)
         if state is not None and state.external_item_id:
+            # Pagina's die er na het doorzetten bij kwamen (nieuwe scan) alsnog koppelen.
+            if _link_page_issues(db, page_scans, key, item_id=state.external_item_id,
+                                 url=state.external_url, pushed_at=state.pushed_at or _now()):
+                db.commit()
             outcomes.append(PushOutcome(key, "skipped", "Al doorgezet.", state.external_url))
             continue
         issue = _geo_issue(db, geo, key)
@@ -841,10 +1033,11 @@ def push_checklist_items(
         name = checklist_item_name(item)
         if period:
             name = f"{name} ({period_label(period)})"[:MAX_ITEM_NAME]
+        pages_html = content_pages_html(db, content_scan, key) if phase == 3 else ""
         try:
             created, warning = _create(
                 board, _group_id(customer, phase), name,
-                checklist_body(item, section_label, customer, phase, period),
+                checklist_body(item, section_label, customer, phase, period, pages_html=pages_html),
             )
         except MondayServiceError as exc:
             db.rollback()
@@ -858,6 +1051,7 @@ def push_checklist_items(
                     pushed_at=pushed_at, user_id=user_id, period=period)
         if issue is not None:
             _link_issue(issue, item_id=created.id, url=created.url, pushed_at=pushed_at)
+        _link_page_issues(db, page_scans, key, item_id=created.id, url=created.url, pushed_at=pushed_at)
         db.commit()
         outcomes.append(PushOutcome(key, "pushed", warning, created.url))
     return PushResult(board_url=customer.monday_board_url, outcomes=outcomes)

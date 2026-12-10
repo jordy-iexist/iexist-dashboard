@@ -1,7 +1,7 @@
 /**
- * Bouwstenen en secties voor "voor tegen na"-vergelijkingen. Gebruikt door de
- * fase 4-tab Vergelijking (`QuarterlyDetails`) en door Analytics > Vergelijken
- * (scan A tegen B). De secties krijgen alleen het deel van de vergelijking dat
+ * Bouwstenen en secties voor "voor tegen na"-vergelijkingen. Gebruikt door
+ * Analytics > Vergelijken (scan A tegen B); de fase 4-tab Vergelijking
+ * (`scan/QuarterlyComparisonTab`) gebruikt alleen nog `formatNumber`. De secties krijgen alleen het deel van de vergelijking dat
  * ze tonen, zodat ze met zowel `QuarterlyComparison` als de compare-respons werken.
  * Zonder `labels` tonen ze de teksten van de fase 4-tab ("Vorige"/"Nu").
  */

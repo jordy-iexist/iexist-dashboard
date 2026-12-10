@@ -1,87 +1,109 @@
 "use client"
 
-import ReactMarkdown from "react-markdown"
-import { Bot, Check, Copy, Download, Loader2, Play, Printer, Square, Trash2 } from "lucide-react"
-import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { Button } from "@/components/ui/button"
-import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { BingWebmasterSetting } from "@/components/livegang/BingWebmasterSetting"
+import { quarterlyItemDetails } from "@/components/livegang/QuarterlyDetails"
+import { checklistStats } from "@/components/livegang/scan/checklist-logic"
 import { ChecklistView } from "@/components/livegang/scan/ChecklistView"
-import { IssuesTab } from "@/components/livegang/IssuesTab"
-import { ComparisonTab, quarterlyItemDetails } from "@/components/livegang/QuarterlyDetails"
-import { SearchConsoleSetting } from "@/components/livegang/SearchConsoleSetting"
-import {
-  isActive,
-  PanelRow,
-  PanelTabs,
-  PercentRing,
-  PhasePanel,
-  Pill,
-  QUARTERLY_STEPS,
-  PollingFailedNotice,
-  ScanProgress,
-  ScanStatusBadge,
-} from "@/components/livegang/shared"
+import { QuarterlyComparisonTab } from "@/components/livegang/scan/QuarterlyComparisonTab"
+import { QuarterlyOverviewTab, type QuarterlyChecklistFocus } from "@/components/livegang/scan/QuarterlyOverviewTab"
+import { QuarterlyScanRegel } from "@/components/livegang/scan/QuarterlyScanRegel"
+import { baseLabel, bingMissingConnection, previousScannedPeriod } from "@/components/livegang/scan/quarterly-logic"
+import { openScanSettings } from "@/components/livegang/scan/ScanSettingsDialog"
+import { isActive, PanelTabs } from "@/components/livegang/shared"
 import {
   API_BASE,
   apiFetch,
-  formatDateTime,
-  periodLabel,
   periodQuery,
   syncMondayLinks,
+  type ChecklistItem,
   type LaunchScan,
   type LaunchScanDetail,
   type QuarterlyChecklist,
 } from "@/lib/launch-checklist"
 import { usePolling } from "@/hooks/use-polling"
-import { pickUrlChoice, writeUrlParams } from "@/lib/url-state"
+import { writeUrlParams } from "@/lib/url-state"
 
 const TABS = [
+  { key: "overview", label: "Overzicht" },
   { key: "checklist", label: "Checklist" },
   { key: "comparison", label: "Vergelijking" },
-  { key: "issues", label: "Actiepunten" },
-  { key: "report", label: "Rapportage" },
 ] as const
 
 type TabKey = (typeof TABS)[number]["key"]
-const TAB_KEYS = TABS.map((t) => t.key)
+const TAB_KEYS: readonly string[] = TABS.map((t) => t.key)
+
+/** Oude `?tab=`-waarden van vóór het herontwerp en waar ze nu uitkomen. */
+const LEGACY_TABS: Record<string, TabKey> = {
+  issues: "checklist",
+  report: "overview",
+}
+
+function tabFromUrl(value: string | null): { tab: TabKey; rewrite: boolean } {
+  if (value && TAB_KEYS.includes(value)) return { tab: value as TabKey, rewrite: false }
+  if (value && value in LEGACY_TABS) return { tab: LEGACY_TABS[value], rewrite: true }
+  return { tab: "overview", rewrite: false }
+}
+
 const PERIOD_PATTERN = /^\d{4}-Q[1-4]$/
 
 function initialPeriod(value: string | null): string | null {
   return value && PERIOD_PATTERN.test(value) ? value : null
 }
 
-export function QuarterlyWorkspace({ customerId, onChange }: { customerId: string; onChange: (counts?: boolean) => void }) {
+/**
+ * Fase 4 · Kwartaal: scanregel met de ronde, tabs Overzicht / Checklist / Vergelijking. De afvinkstatus geldt
+ * per ronde. Met `locked` (fase 3 nog niet klaar) alleen de Checklist van de huidige ronde, zonder scanregel.
+ */
+export function QuarterlyWorkspace({
+  customerId,
+  onChange,
+  locked = false,
+}: {
+  customerId: string
+  /** Fasestatus verversen; `true` = ook de aantallen in de fasebalk meteen (na een wijziging in de Checklist). */
+  onChange: (counts?: boolean) => void
+  locked?: boolean
+}) {
   const [checklist, setChecklist] = useState<QuarterlyChecklist | null>(null)
-  const [latest, setLatest] = useState<LaunchScanDetail | null>(null)
+  // undefined = nog aan het laden; null = nog nooit gescand.
+  const [latest, setLatest] = useState<LaunchScanDetail | null | undefined>(undefined)
   const [report, setReport] = useState<LaunchScanDetail | null>(null)
+
   // Ronde en tabblad uit het adres van de router: bij navigeren binnen de app staat
   // window.location tijdens de eerste render nog op het vorige adres.
   const searchParams = useSearchParams()
-  // null = de huidige ronde (die bepaalt de backend).
-  const [period, setPeriodState] = useState<string | null>(() => initialPeriod(searchParams.get("ronde")))
-  const [storedTab, setTabState] = useState<TabKey>(() => pickUrlChoice(searchParams.get("tab"), TAB_KEYS, "checklist"))
+  // null = de huidige ronde (die bepaalt de backend). Op slot altijd de huidige ronde.
+  const [period, setPeriodState] = useState<string | null>(() => (locked ? null : initialPeriod(searchParams.get("ronde"))))
+  const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab")))
+  const [storedTab, setTabState] = useState<TabKey>(fromUrl.tab)
+  const [checklistFocus, setChecklistFocus] = useState<(QuarterlyChecklistFocus & { nonce: number }) | null>(null)
+
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reportIdRef = useRef<string | null>(null)
 
-  const setTab = (next: TabKey) => {
+  // Oude `?tab=`-waarde omgezet: het adres één keer bijwerken.
+  useEffect(() => {
+    if (fromUrl.rewrite && !locked) writeUrlParams({ tab: fromUrl.tab })
+  }, [fromUrl, locked])
+
+  const setTab = useCallback((next: TabKey) => {
     setTabState(next)
     writeUrlParams({ tab: next })
-  }
-  const setPeriod = (next: string | null) => {
+  }, [])
+
+  const setPeriod = useCallback((next: string | null) => {
     setPeriodState(next)
     writeUrlParams({ ronde: next })
-  }
+  }, [])
 
   const loadChecklist = useCallback(async () => {
     const data = await apiFetch<QuarterlyChecklist>(`/customers/${customerId}/quarterly-checklist${periodQuery(period)}`)
     setChecklist(data)
-    // Het rapport hoort bij de scan: alleen opnieuw ophalen als de scan wisselt.
+    // Het rapport hoort bij de scan: alleen opnieuw ophalen als de scan wisselt, niet bij elke afgevinkte regel.
     const scanId = data.scan?.id ?? null
     if (scanId === null) {
       reportIdRef.current = null
@@ -93,12 +115,6 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
     }
     return data
   }, [customerId, period])
-
-  /** Na een wijziging in de Checklist: opnieuw laden en de aantallen in de fasebalk meteen verversen. */
-  const onChecklistChanged = useCallback(async () => {
-    await loadChecklist()
-    onChange(true)
-  }, [loadChecklist, onChange])
 
   const loadLatest = useCallback(async () => {
     const result = await apiFetch<{ items: LaunchScan[] }>(
@@ -134,9 +150,15 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
         onChange()
       }
     },
-    latest !== null && isActive(latest.status),
+    !!latest && isActive(latest.status),
     3000
   )
+
+  /** Na een wijziging in de Checklist: opnieuw laden en de aantallen in de fasebalk meteen verversen. */
+  const onChecklistChanged = useCallback(async () => {
+    await loadChecklist()
+    onChange(true)
+  }, [loadChecklist, onChange])
 
   async function startScan() {
     setBusy(true)
@@ -146,6 +168,7 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
       // Een nieuwe scan hoort altijd bij de huidige ronde.
       if (period !== null) setPeriod(null)
       await loadLatest()
+      onChange()
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -159,6 +182,7 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
     try {
       await apiFetch(`/scans/${latest.id}/cancel`, { method: "POST" })
       await loadLatest()
+      onChange()
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -166,11 +190,11 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
     }
   }
 
-  async function deleteScan() {
-    if (!latest || !window.confirm("Deze kwartaalscan verwijderen? Handmatige afvinkstatussen van de ronde blijven bewaard.")) return
+  async function deleteScan(scanId: string) {
+    if (!window.confirm("Deze kwartaalscan verwijderen? Afgevinkte punten en notities van de ronde blijven bewaard.")) return
     setBusy(true)
     try {
-      await apiFetch(`/scans/${latest.id}`, { method: "DELETE" })
+      await apiFetch(`/scans/${scanId}`, { method: "DELETE" })
       await Promise.all([loadLatest(), loadChecklist()])
       onChange()
     } catch (err) {
@@ -180,245 +204,142 @@ export function QuarterlyWorkspace({ customerId, onChange }: { customerId: strin
     }
   }
 
+  const completedScan = checklist?.scan ?? null
+  const reportForScan = report && completedScan && report.id === completedScan.id ? report : null
+
   async function copyReport() {
-    if (!report?.ai_summary) return
+    const text = reportForScan?.ai_summary
+    if (!text) return
     try {
-      await navigator.clipboard.writeText(report.ai_summary)
+      await navigator.clipboard.writeText(text)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
       setError("Kopiëren naar het klembord is mislukt.")
     }
   }
+  const stats = useMemo(() => (checklist ? checklistStats(checklist.sections) : null), [checklist])
 
-  const running = latest ? isActive(latest.status) : false
-  const completedScan = checklist?.scan ?? null
-  const viewingCurrent = !checklist || checklist.period === checklist.current_period
-  const currentScanned = checklist?.periods.find((p) => p.period === checklist.current_period)?.scanned ?? false
-  // Zonder voltooide scan in deze ronde is alleen de checklist beschikbaar.
-  const tab: TabKey = completedScan ? storedTab : "checklist"
+  // Zonder voltooide scan in deze ronde (of op slot) is alleen de checklist beschikbaar.
+  const tab: TabKey = completedScan && !locked ? storedTab : "checklist"
+
+  function selectTab(next: TabKey) {
+    if (next === "checklist") setChecklistFocus(null)
+    setTab(next)
+  }
+
+  function openChecklist(focus: QuarterlyChecklistFocus | null) {
+    setChecklistFocus((current) => ({
+      section: focus?.section ?? null,
+      group: focus?.group ?? null,
+      nonce: (current?.nonce ?? 0) + 1,
+    }))
+    setTab("checklist")
+  }
+
+  // Wat "Scan verwijderen" weghaalt: een mislukte of geannuleerde scan van de huidige ronde, anders de getoonde scan.
+  const current = checklist?.current_period ?? null
+  const viewingCurrent = !!checklist && checklist.period === checklist.current_period
+  const failedHere =
+    !!latest &&
+    viewingCurrent &&
+    (latest.status === "failed" || latest.status === "canceled") &&
+    (latest.period ?? current) === current
+  const deleteTarget = failedHere ? latest : completedScan
+
+  const comparison = checklist?.comparison ?? null
+  const itemDetails = (item: ChecklistItem) =>
+    quarterlyItemDetails(item, { onOpenComparison: completedScan && !locked ? () => selectTab("comparison") : undefined })
+
+  const noScanNotice =
+    checklist && !completedScan ? (
+      <p className="text-[13px] text-muted-foreground">
+        {locked
+          ? `Nog geen scan in ${checklist.period_label}. De ronde start je zodra fase 3 klaar is; handmatige punten kun je nu al afvinken.`
+          : `Nog geen scan in ${checklist.period_label}. Start de ronde om de automatische punten te laten controleren; handmatige punten kun je nu al afvinken.`}
+      </p>
+    ) : undefined
 
   return (
-    <div className="space-y-4">
-      <PhasePanel
-        title="Fase 4 · Kwartaal GEO-werkzaamheden"
-        description={
-          <>
-            Elk kwartaal een nieuwe ronde: herhaalt de nulmeting, controleert nieuwe pagina&apos;s op 404&apos;s en
-            indexeerbaarheid, valideert alle JSON-LD en vergelijkt AI-vindbaarheid, actiepunten, posities en backlinks met
-            de vorige ronde. Met de Search Console-koppeling komen daar klikken, vertoningen, sitemaps en de indexstatus
-            van nieuwe pagina&apos;s bij. Daarna schrijft een AI-agent een conceptrapport. De afvinkstatus geldt per ronde.
-          </>
-        }
-        aside={
-          checklist &&
-          !running && (
-            <div className="flex items-center gap-3">
-              <PercentRing percent={checklist.percent} size={64} />
-              <div className="text-sm">
-                <p className="font-medium">
-                  {checklist.done} / {checklist.total}
-                </p>
-                <p className="text-xs text-muted-foreground">punten afgerond in {checklist.period_label}</p>
-              </div>
-            </div>
-          )
-        }
-      >
-        <PanelRow className="space-y-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            {checklist && (
-              <label className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">Ronde</span>
-                <select
-                  value={checklist.period}
-                  onChange={(e) => setPeriod(e.target.value === checklist.current_period ? null : e.target.value)}
-                  className="h-8 rounded-lg border bg-card px-2 text-sm"
-                  disabled={running}
-                >
-                  {checklist.periods.map((option) => (
-                    <option key={option.period} value={option.period}>
-                      {option.label}
-                      {option.period === checklist.current_period ? " (huidig)" : ""}
-                      {option.scanned ? "" : " · niet gescand"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {latest ? (
-              <>
-                <ScanStatusBadge status={latest.status} />
-                <span className="text-muted-foreground">
-                  {latest.status === "completed"
-                    ? `Laatste scan ${formatDateTime(latest.completed_at ?? latest.created_at)} (${periodLabel(latest.period)})`
-                    : `Gestart ${formatDateTime(latest.created_at)}`}
-                </span>
-              </>
-            ) : (
-              <span className="text-muted-foreground">Nog geen kwartaalscan.</span>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {latest && running && (
-                <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                  <Square aria-hidden="true" /> Annuleren
-                </Button>
-              )}
-              {latest && (latest.status === "failed" || latest.status === "canceled") && (
-                <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy}>
-                  <Trash2 aria-hidden="true" /> Verwijderen
-                </Button>
-              )}
-              {completedScan && !running && (
-                <Button size="sm" variant="outline" asChild>
-                  <a href={`${API_BASE}/scans/${completedScan.id}/export?kind=checklist`}>
-                    <Download aria-hidden="true" /> Checklist (CSV)
-                  </a>
-                </Button>
-              )}
-              {checklist && !running && (
-                <Button size="sm" variant="outline" asChild>
-                  <Link href={`/dashboard/livegang/seo-geo/${customerId}/checklist/print?fase=4&ronde=${checklist.period}`} target="_blank">
-                    <Printer aria-hidden="true" /> Printversie / PDF
-                  </Link>
-                </Button>
-              )}
-            </div>
-          </div>
-          {latest && running && <ScanProgress scan={latest} steps={QUARTERLY_STEPS} bare />}
-          <PollingFailedNotice failing={pollingFailed} />
-          {latest?.status === "failed" && (
-            <Notice tone="red">Scan mislukt: {latest.error_message ?? "onbekende fout"}</Notice>
-          )}
-        </PanelRow>
-
-        <PanelRow tone="muted">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={startScan} disabled={busy || running} className="font-semibold">
-              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
-              {running
-                ? "Scan loopt…"
-                : currentScanned
-                  ? "Opnieuw scannen"
-                  : `Start ronde ${checklist ? periodLabel(checklist.current_period) : ""}`.trim()}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              {viewingCurrent
-                ? "Opnieuw scannen na een wijziging (bijv. voor de schema-validatie) houdt de afvinkstatus van deze ronde."
-                : `Je bekijkt een eerdere ronde. Een nieuwe scan hoort bij ${checklist ? periodLabel(checklist.current_period) : "de huidige ronde"}.`}
-            </p>
-          </div>
-        </PanelRow>
-
-        <PanelRow tone="muted">
-          <SearchConsoleSetting customerId={customerId} />
-        </PanelRow>
-
-        <PanelRow tone="muted">
-          <BingWebmasterSetting customerId={customerId} />
-        </PanelRow>
-
-        {!running && report?.warnings && report.warnings.length > 0 && (
-          <PanelRow tone="warning">
-            <ul className="space-y-1 text-xs">
-              {report.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          </PanelRow>
-        )}
-
-        {error && <PanelRow tone="error">{error}</PanelRow>}
-      </PhasePanel>
-
-      {checklist && !running && (
-        <PanelTabs
-          tabs={TABS.map((t) => ({ key: t.key, label: t.label, disabled: t.key !== "checklist" && !completedScan }))}
-          active={tab}
-          onSelect={setTab}
+    <div className="space-y-5">
+      {!locked && (
+        <QuarterlyScanRegel
+          checklist={checklist}
+          latest={latest}
+          previousPeriod={checklist ? previousScannedPeriod(checklist, checklist.current_period) : null}
+          base={baseLabel(comparison)}
+          missing={{
+            searchConsole: !!comparison && !comparison.search_console,
+            bing: bingMissingConnection(comparison),
+          }}
+          warnings={reportForScan?.warnings ?? []}
+          hasReport={!!reportForScan?.ai_summary}
+          busy={busy}
+          error={error}
+          pollingFailed={pollingFailed}
+          csvHref={completedScan ? `${API_BASE}/scans/${completedScan.id}/export?kind=checklist` : null}
+          printHref={`/dashboard/livegang/seo-geo/${customerId}/checklist/print?fase=4&ronde=${checklist?.period ?? ""}`}
+          onSelectPeriod={setPeriod}
+          onStart={() => void startScan()}
+          onCancel={() => void cancelScan()}
+          onDelete={deleteTarget ? () => void deleteScan(deleteTarget.id) : null}
+          onCopyReport={() => void copyReport()}
+          onOpenSettings={openScanSettings}
         />
       )}
-
-      {/* Tijdens een nieuwe scan horen de resultaten van de vorige scan niet in beeld. */}
-      {running && (
-        <p className="text-[13px] text-muted-foreground">
-          Nieuwe scan loopt — de resultaten verschijnen hier zodra de scan klaar is.
+      {locked && error && (
+        <p role="alert" className="text-[13px] text-red-700 dark:text-red-400">
+          {error}
         </p>
       )}
 
-      {checklist && !running && (
-        <section className="space-y-4">
+      {checklist && stats && (
+        <>
+          {!locked && (
+            <PanelTabs
+              tabs={TABS.map((t) => ({
+                key: t.key,
+                label: t.label,
+                disabled: t.key !== "checklist" && !completedScan,
+                count: t.key === "checklist" ? stats.open : null,
+              }))}
+              active={tab}
+              onSelect={selectTab}
+            />
+          )}
+
+          {tab === "overview" && completedScan && (
+            <QuarterlyOverviewTab
+              checklist={checklist}
+              stats={stats}
+              report={reportForScan}
+              copied={copied}
+              onCopyReport={() => void copyReport()}
+              onOpenChecklist={openChecklist}
+              onOpenComparison={() => selectTab("comparison")}
+              onOpenSettings={openScanSettings}
+              onSelectPeriod={setPeriod}
+            />
+          )}
+
           {tab === "checklist" && (
-            <>
-              {!completedScan && (
-                <Notice tone="neutral">
-                  Nog geen scan in {checklist.period_label}. Start een scan om de automatische punten te laten controleren;
-                  handmatige punten kun je nu al afvinken.
-                </Notice>
-              )}
-              <ChecklistView
-                key={checklist.period}
-                checklist={checklist}
-                customerId={customerId}
-                path="quarterly-checklist"
-                period={checklist.period}
-                itemDetails={quarterlyItemDetails}
-                onChanged={onChecklistChanged}
-              />
-            </>
+            <ChecklistView
+              key={checklist.period}
+              checklist={checklist}
+              customerId={customerId}
+              path="quarterly-checklist"
+              period={checklist.period}
+              itemDetails={itemDetails}
+              onChanged={onChecklistChanged}
+              focus={checklistFocus}
+              notice={noScanNotice}
+            />
           )}
-          {tab === "comparison" && completedScan && <ComparisonTab checklist={checklist} />}
-          {tab === "issues" && completedScan && <IssuesTab scanId={completedScan.id} customerId={customerId} />}
-          {tab === "report" && (
-            <section className="space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <h3 className="flex items-center gap-2 text-base font-semibold">
-                  <Bot className="size-4 text-muted-foreground" aria-hidden="true" /> Conceptrapport {checklist.period_label} (AI-agent)
-                </h3>
-                {report?.ai_summary && (
-                  <Button size="sm" variant="outline" className="ml-auto" onClick={() => void copyReport()}>
-                    {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />} {copied ? "Gekopieerd" : "Kopieer (Markdown)"}
-                  </Button>
-                )}
-              </div>
-              <p className="text-[13px] text-muted-foreground">
-                Concept op basis van{" "}
-                {[
-                  "de scan",
-                  "de SEO-tracker",
-                  "Ahrefs",
-                  checklist.sources?.search_console ? "Search Console" : null,
-                  checklist.sources?.bing_webmaster ? "Bing Webmaster" : null,
-                ]
-                  .filter(Boolean)
-                  .join(", ")}
-                . Vul de cijfers uit{" "}
-                {[
-                  checklist.sources?.search_console ? null : "Search Console",
-                  "GA4",
-                  checklist.sources?.bing_webmaster ? null : "Bing Webmaster",
-                  "ProRankTracker",
-                ]
-                  .filter(Boolean)
-                  .join(", ")}{" "}
-                zelf aan en vink daarna &quot;Maandrapportage opstellen&quot; af.
-              </p>
-              {report?.ai_summary ? (
-                <article className="prose prose-sm max-w-none rounded-xl border bg-card px-6 py-5 leading-7 dark:prose-invert">
-                  <ReactMarkdown>{report.ai_summary}</ReactMarkdown>
-                </article>
-              ) : (
-                <p className="text-[13px] text-muted-foreground">Er is geen conceptrapport gegenereerd (zie waarschuwingen).</p>
-              )}
-              {report?.agent_trace?.steps && (
-                <p className="text-xs text-muted-foreground">
-                  <Pill>{report.agent_trace.model}</Pill> {report.agent_trace.steps.length} tool-aanroepen ·{" "}
-                  {(report.agent_trace.usage?.input_tokens ?? 0) + (report.agent_trace.usage?.output_tokens ?? 0)} tokens
-                </p>
-              )}
-            </section>
+
+          {tab === "comparison" && completedScan && (
+            <QuarterlyComparisonTab checklist={checklist} onOpenSettings={openScanSettings} />
           )}
-        </section>
+        </>
       )}
     </div>
   )

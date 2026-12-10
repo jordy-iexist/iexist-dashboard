@@ -155,7 +155,7 @@ from app.features.launch_checklist.services.content_rebuild import (
     reset_unfinished_analysis,
 )
 from app.features.launch_checklist.services.geo_rebuild import rebuild_checklist
-from app.features.launch_checklist.services.issues import ISSUE_TYPES, geo_issue_status
+from app.features.launch_checklist.services.issues import ISSUE_TYPES, checklist_issue_status
 from app.features.launch_checklist.services.page_types import PAGE_TYPES
 from app.features.launch_checklist.services.scan_catalog import code_label, entry_for, types_in_group
 from app.features.launch_checklist.services.scan_changes import build_changes
@@ -887,22 +887,49 @@ async def get_checklist(
     return _build_checklist(db, _get_customer(db, customer_id))
 
 
-def _sync_geo_issues(db: Session, customer_id: str, item_key: str, manual_status: str | None) -> None:
-    """Status van het `geo_<punt>`-actiepunt in de laatste fase-2 scan gelijk trekken met de
-    checklist (de werkvoorraad leest die actiepunten)."""
-    geo = _latest_completed_geo(db, customer_id)
-    if geo is None:
+def _sync_checklist_issues(
+    db: Session, scans: list[LaunchScan | None], issue_type: str, manual_status: str | None
+) -> None:
+    """Status van de actiepunten van een checklistpunt gelijk trekken met de checklist.
+
+    Eén status per checklistpunt: de werkvoorraad, de Monday-push en de CSV-export lezen
+    de actiepunten. Fase 2 heeft één `geo_<punt>`-actiepunt in de laatste fase-2 scan,
+    fase 3 en 4 één actiepunt per pagina (issue_type = sleutel van het punt).
+    """
+    scan_ids = sorted({scan.id for scan in scans if scan is not None})
+    if not scan_ids:
         return
     rows = (
         db.query(LaunchScanIssue)
-        .filter(LaunchScanIssue.scan_id == geo.id, LaunchScanIssue.issue_type == f"geo_{item_key}")
+        .filter(LaunchScanIssue.scan_id.in_(scan_ids), LaunchScanIssue.issue_type == issue_type)
         .all()
     )
+    now = _now()
     for issue in rows:
-        target = geo_issue_status(issue.status, manual_status, linked=bool(issue.external_item_id))
+        target = checklist_issue_status(issue.status, manual_status, linked=bool(issue.external_item_id))
         if target is not None:
             issue.status = target
-            issue.updated_at = _now()
+            issue.updated_at = now
+
+
+def _sync_geo_issues(db: Session, customer_id: str, item_key: str, manual_status: str | None) -> None:
+    """Fase 2: het `geo_<punt>`-actiepunt in de laatste voltooide fase-2 scan."""
+    _sync_checklist_issues(db, [_latest_completed_geo(db, customer_id)], f"geo_{item_key}", manual_status)
+
+
+def _sync_content_issues(db: Session, customer_id: str, item_key: str, manual_status: str | None) -> None:
+    """Fase 3: de actiepunten per pagina van het punt in de fase-3 scan die de checklist toont
+    (ook tijdens een AI-analyse) én in de laatste voltooide fase-3 scan, die de werkvoorraad leest.
+    Meestal is dat dezelfde scan."""
+    scans = [_latest_content_scan(db, customer_id), latest_completed_scan(db, customer_id, 3)]
+    _sync_checklist_issues(db, scans, item_key, manual_status)
+
+
+def _sync_quarterly_issues(
+    db: Session, customer_id: str, item_key: str, period: str, manual_status: str | None
+) -> None:
+    """Fase 4: de actiepunten van het punt in de laatste voltooide fase-4 scan van die ronde."""
+    _sync_checklist_issues(db, [latest_quarterly_scan(db, customer_id, period)], item_key, manual_status)
 
 
 @router.patch("/customers/{customer_id}/checklist/{item_key}", response_model=ChecklistItemOut)
@@ -1447,6 +1474,7 @@ async def update_content_checklist_item(
     fields = payload.model_fields_set
     if "manual_status" in fields:
         state.manual_status = payload.manual_status
+        _sync_content_issues(db, customer.id, item_key, payload.manual_status)
     if "note" in fields:
         state.note = (payload.note or "").strip() or None
     state.updated_by = user_id
@@ -1841,6 +1869,7 @@ async def update_quarterly_checklist_item(
     fields = payload.model_fields_set
     if "manual_status" in fields:
         state.manual_status = payload.manual_status
+        _sync_quarterly_issues(db, customer.id, item_key, round_, payload.manual_status)
     if "note" in fields:
         state.note = (payload.note or "").strip() or None
     state.updated_by = user_id
