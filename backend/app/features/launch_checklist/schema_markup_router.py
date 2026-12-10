@@ -30,6 +30,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.core.dependencies import require_user_id
 from app.db.models import LaunchScan, LaunchScanPage
 from app.db.session import get_db
+from app.features.launch_checklist.claude_errors import claude_http_error
 from app.features.launch_checklist.services.rankmath_schema import (
     PlacementState,
     RankMathPlacementBlocked,
@@ -52,7 +53,7 @@ from app.features.launch_checklist.services.schema_markup import (
     generate_schema_markup,
     stored_result,
 )
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 
 router = APIRouter(prefix="/api/launch-checklist", tags=["launch-checklist-schema-markup"])
 
@@ -237,11 +238,8 @@ def create_schema_markup(
         result = generate_schema_markup(
             db, page, user_id=user_id, regenerate=bool(payload and payload.regenerate)
         )
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="Er is geen OpenAI API-key ingesteld. Voeg je key toe bij Instellingen en probeer het opnieuw.",
-        ) from exc
+    except AnthropicServiceError as exc:
+        raise claude_http_error(exc, "Het schema kon niet worden gemaakt.") from exc
     except SchemaMarkupPageGoneError as exc:
         raise HTTPException(
             status_code=404,

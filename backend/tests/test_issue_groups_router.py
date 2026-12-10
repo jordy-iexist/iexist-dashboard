@@ -110,6 +110,43 @@ class IssueGroupsRouterTest(unittest.TestCase):
         issue = next(i for i in data["issues"] if i["issue_type"] == UNKNOWN)
         self.assertEqual((issue["issue_group"], issue["issue_group_label"]), ("X", "Overig"))
 
+    def test_code_label_is_text_of_the_check(self):
+        data = self.get()
+        groups = {g["issue_type"]: g for g in data["groups"]}
+        issues = {i["issue_type"]: i for i in data["issues"]}
+        self.assertEqual(groups["h1_missing"]["code_label"], "H1 ontbreekt (geen H1 op de pagina)")
+        self.assertEqual(issues["h1_missing"]["code_label"], "H1 ontbreekt (geen H1 op de pagina)")
+        self.assertEqual(issues["fetch_error"]["code_label"], "Pagina geeft 5xx-fout of geen antwoord")
+        # Onder "Overig" hoort geen controle uit de scanlijst.
+        self.assertIsNone(groups[UNKNOWN]["code_label"])
+        self.assertIsNone(issues[UNKNOWN]["code_label"])
+
+    def test_code_label_on_main_rule_is_text_of_main_rule(self):
+        self.db.add(LaunchScanIssue(
+            id=str(uuid.uuid4()), scan_id=self.scan.id, issue_type="canonical_mismatch", category="techniek",
+            severity="middel", title="t", description="d", url="https://www.klant.nl/g/", status="open",
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.db.commit()
+        group = next(g for g in self.get()["groups"] if g["issue_type"] == "canonical_mismatch")
+        self.assertEqual((group["code"], group["code_label"]), ("T5", "Canonical wijst naar andere URL"))
+
+    def test_open_by_severity_counts_only_open(self):
+        h1 = [i for i in self.db.query(LaunchScanIssue).all() if i.issue_type == "h1_missing"]
+        h1[0].status = "opgelost"
+        self.db.add(LaunchScanIssue(
+            id=str(uuid.uuid4()), scan_id=self.scan.id, issue_type="h1_missing", category="on-page",
+            severity="laag", title="t", description="d", url="https://www.klant.nl/g/", status="open",
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.db.commit()
+        groups = {g["issue_type"]: g for g in self.get()["groups"]}
+        group = groups["h1_missing"]
+        self.assertEqual((group["count"], group["open"]), (3, 2))
+        self.assertEqual(group["open_by_severity"], {"hoog": 1, "middel": 0, "laag": 1})
+        self.assertEqual(sum(group["open_by_severity"].values()), group["open"])
+        self.assertEqual(groups["title_missing"]["open_by_severity"], {"hoog": 0, "middel": 0, "laag": 1})
+
     def test_filter_on_issue_group(self):
         data = self.get(issue_group="O3")
         self.assertEqual(data["total"], 3)

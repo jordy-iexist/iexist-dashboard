@@ -20,10 +20,7 @@ import {
   ChevronRight,
   List,
   Gauge,
-  ListTodo,
   FilePen,
-  CalendarRange,
-  Activity,
   ClipboardCheck,
   MousePointerClick,
   Building2,
@@ -92,12 +89,7 @@ import {
   fetchCustomerOptions,
   type CustomerOption,
 } from "@/components/klanten/CustomerSwitcher";
-import {
-  SEO_GEO_BASE_URL,
-  SEO_GEO_SECTIONS,
-  seoGeoSectionHref,
-  type SeoGeoSlug,
-} from "@/lib/seo-geo-sections";
+import { SEO_GEO_BASE_URL, seoGeoSectionHref } from "@/lib/seo-geo-sections";
 import { settingsNavGroups } from "@/components/settings/settings-nav-items";
 import { BOARD_PARAMS, WORK_BOARD_URL, workBoardHref } from "@/lib/work-queue";
 import { PROPOSALS_URL, proposalsHref } from "@/lib/proposals";
@@ -146,16 +138,6 @@ const CHOOSE_OPPORTUNITIES_INACTIVE_URL = "#kansen-kiezen";
 const MONITORING_INACTIVE_URL = "#monitoring";
 // Past op geen enkel pad: zonder actieve klant is "Aanpassingen" nooit actief.
 const CHANGES_INACTIVE_URL = "#aanpassingen";
-
-// Iconen van de subpagina's van de SEO/GEO-scan (derde niveau in het menu).
-const SEO_GEO_SECTION_ICONS: Record<SeoGeoSlug, LucideIcon> = {
-  nulmeting: Gauge,
-  "geo-checklist": ListTodo,
-  content: FilePen,
-  kwartaal: CalendarRange,
-  monitor: Activity,
-  aanpassingen: ClipboardCheck,
-};
 
 // Shopify-admin look: compact items, light pill for active, no sub-menu guide line
 const itemClass =
@@ -649,19 +631,8 @@ export function AppSidebar({
           title: "SEO/GEO-scan",
           url: SEO_GEO_URL,
           href: hrefFor("seoGeo", SEO_GEO_URL),
+          // Gewone link: de subpagina's (fases, Monitor, Aanpassingen) staan in de fasebalk op de pagina.
           icon: Search,
-          // Zonder actieve klant geen subpagina's: dan is het item de link naar de klantenlijst.
-          children: activeCustomerId
-            ? SEO_GEO_SECTIONS.map((section) => {
-                const href = seoGeoSectionHref(activeCustomerId, section.slug);
-                return {
-                  title: section.menuTitle,
-                  url: href,
-                  href,
-                  icon: SEO_GEO_SECTION_ICONS[section.slug],
-                };
-              })
-            : undefined,
         },
         {
           title: "Search Console",

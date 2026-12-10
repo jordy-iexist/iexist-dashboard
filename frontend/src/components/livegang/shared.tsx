@@ -299,7 +299,8 @@ export function PanelTabs<K extends string>({
   active,
   onSelect,
 }: {
-  tabs: { key: K; label: React.ReactNode; disabled?: boolean }[]
+  /** `count`: optioneel aantal achter de naam (gedempt), bijv. het aantal open actiepunten. */
+  tabs: { key: K; label: React.ReactNode; disabled?: boolean; count?: number | null }[]
   active: K
   onSelect: (key: K) => void
 }) {
@@ -320,6 +321,11 @@ export function PanelTabs<K extends string>({
           )}
         >
           {t.label}
+          {typeof t.count === "number" && (
+            <span className={cn("ml-1.5 text-xs font-normal tabular-nums", active === t.key ? "opacity-70" : "opacity-80")}>
+              {t.count.toLocaleString("nl-NL")}
+            </span>
+          )}
         </button>
       ))}
     </div>

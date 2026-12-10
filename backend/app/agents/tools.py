@@ -1,4 +1,4 @@
-"""Tool-definitie voor agents: een Python-functie + JSON-schema."""
+"""Tool-definitie voor agents: een Python-functie + JSON-schema (Claude-toolformaat)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,11 +15,16 @@ class Tool:
     fn: ToolFn
 
     def schema(self) -> dict[str, Any]:
+        """Tool-definitie in Claude-vorm.
+
+        Bewust zonder `strict: true`: meerdere tools gebruiken `minimum`/`maximum` (strict-schema's
+        ondersteunen geen numerieke grenzen) en hebben optionele parameters. `run` laat
+        onbekende argumenten al weg, en een fout gaat als `is_error`-resultaat terug naar het model.
+        """
         return {
-            "type": "function",
             "name": self.name,
             "description": self.description,
-            "parameters": self.parameters,
+            "input_schema": self.parameters,
         }
 
     def run(self, context: Any, arguments: dict[str, Any]) -> Any:

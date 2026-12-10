@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.core.config import settings as app_settings
 from app.core.dependencies import require_user_id, utc_now_iso
 from app.db.models import (
     CustomerWebsite,
@@ -51,18 +50,41 @@ from app.features.landing_pages.services.generation.csv import (
     parse_csv,
     validate_landing_page_mapping,
 )
-from app.features.landing_pages.services.generation.openai import (
-    DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS,
-    DEFAULT_LANDING_PAGE_REASONING_EFFORT,
+from app.features.landing_pages.services.generation.claude import (
     SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT,
+    effective_landing_page_max_output_tokens,
+    effective_landing_page_reasoning_effort,
 )
-from app.features.settings.services import (
-    MissingUserOpenAIKeyError,
-    resolve_openai_api_key,
-)
+from app.services.anthropic import is_configured as claude_is_configured
 from app.worker.tasks import generate_landing_page_task
 
 router = APIRouter(tags=["landing-pages"])
+
+CLAUDE_NOT_CONFIGURED_MESSAGE = (
+    "Claude is niet gekoppeld: ANTHROPIC_API_KEY ontbreekt in de backend-configuratie."
+)
+
+
+def _build_settings_response(
+    user_settings: LandingPageGenerationSettings | None,
+) -> LandingPageGenerationSettingsResponse:
+    # Een oude waarde (bv. "minimal") tonen we als leeg: de generatie gebruikt dan de standaard.
+    stored_effort = user_settings.reasoning_effort if user_settings else None
+    effective_effort = effective_landing_page_reasoning_effort(stored_effort)
+    return LandingPageGenerationSettingsResponse(
+        system_prompt=user_settings.system_prompt if user_settings else None,
+        reasoning_effort=effective_effort if stored_effort == effective_effort else None,
+        max_output_tokens=user_settings.max_output_tokens if user_settings else None,
+        effective_system_prompt=(
+            user_settings.system_prompt
+            if user_settings and user_settings.system_prompt
+            else DEFAULT_SYSTEM_PROMPT.strip()
+        ),
+        effective_reasoning_effort=effective_effort,
+        effective_max_output_tokens=effective_landing_page_max_output_tokens(
+            user_settings.max_output_tokens if user_settings else None
+        ),
+    )
 
 
 def _customer_names(db: Session, customer_ids: list[str | None]) -> dict[str, str]:
@@ -93,10 +115,8 @@ async def upload_landing_page_csv(
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Bestand moet een CSV zijn.")
 
-    try:
-        resolve_openai_api_key(user_id, db)
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not claude_is_configured():
+        raise HTTPException(status_code=400, detail=CLAUDE_NOT_CONFIGURED_MESSAGE)
 
     try:
         mapping_payload = json.loads(mapping)
@@ -205,10 +225,8 @@ async def manual_landing_page_upload(
     db: Session = Depends(get_db),
 ):
     """Accept pre-filled rows (no CSV file) and queue landing page generation jobs."""
-    try:
-        resolve_openai_api_key(user_id, db)
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not claude_is_configured():
+        raise HTTPException(status_code=400, detail=CLAUDE_NOT_CONFIGURED_MESSAGE)
 
     if not payload.rows:
         raise HTTPException(status_code=400, detail="Voeg minimaal één rij toe.")
@@ -540,32 +558,7 @@ async def get_landing_page_generation_settings(
         .filter(LandingPageGenerationSettings.user_id == user_id)
         .first()  # type: ignore[assignment]
     )
-    return LandingPageGenerationSettingsResponse(
-        system_prompt=user_settings.system_prompt if user_settings else None,
-        reasoning_effort=user_settings.reasoning_effort if user_settings else None,
-        model=user_settings.model if user_settings else None,
-        max_output_tokens=user_settings.max_output_tokens if user_settings else None,
-        effective_system_prompt=(
-            user_settings.system_prompt
-            if user_settings and user_settings.system_prompt
-            else DEFAULT_SYSTEM_PROMPT.strip()
-        ),
-        effective_reasoning_effort=(
-            user_settings.reasoning_effort
-            if user_settings and user_settings.reasoning_effort
-            else DEFAULT_LANDING_PAGE_REASONING_EFFORT
-        ),
-        effective_model=(
-            user_settings.model
-            if user_settings and user_settings.model
-            else app_settings.openai_blog_model
-        ),
-        effective_max_output_tokens=(
-            user_settings.max_output_tokens
-            if user_settings and user_settings.max_output_tokens is not None
-            else DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS
-        ),
-    )
+    return _build_settings_response(user_settings)
 
 
 @router.put("/api/landing-pages/settings", response_model=LandingPageGenerationSettingsResponse)
@@ -583,7 +576,6 @@ async def update_landing_page_generation_settings(
     if user_settings:
         user_settings.system_prompt = payload.system_prompt
         user_settings.reasoning_effort = payload.reasoning_effort
-        user_settings.model = payload.model
         user_settings.max_output_tokens = payload.max_output_tokens
         user_settings.updated_at = now
     else:
@@ -592,7 +584,6 @@ async def update_landing_page_generation_settings(
             user_id=user_id,
             system_prompt=payload.system_prompt,
             reasoning_effort=payload.reasoning_effort,
-            model=payload.model,
             max_output_tokens=payload.max_output_tokens,
             updated_at=now,
         )
@@ -600,32 +591,7 @@ async def update_landing_page_generation_settings(
     db.commit()
     db.refresh(user_settings)
 
-    return LandingPageGenerationSettingsResponse(
-        system_prompt=user_settings.system_prompt,
-        reasoning_effort=user_settings.reasoning_effort,
-        model=user_settings.model,
-        max_output_tokens=user_settings.max_output_tokens,
-        effective_system_prompt=(
-            user_settings.system_prompt
-            if user_settings.system_prompt
-            else DEFAULT_SYSTEM_PROMPT.strip()
-        ),
-        effective_reasoning_effort=(
-            user_settings.reasoning_effort
-            if user_settings.reasoning_effort
-            else DEFAULT_LANDING_PAGE_REASONING_EFFORT
-        ),
-        effective_model=(
-            user_settings.model
-            if user_settings.model
-            else app_settings.openai_blog_model
-        ),
-        effective_max_output_tokens=(
-            user_settings.max_output_tokens
-            if user_settings.max_output_tokens is not None
-            else DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS
-        ),
-    )
+    return _build_settings_response(user_settings)
 
 
 # ---------------------------------------------------------------------------

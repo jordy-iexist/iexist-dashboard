@@ -93,7 +93,7 @@ class AnthropicClientTests(unittest.TestCase):
     def test_success_returns_parsed_usage_model_and_sends_right_arguments(self):
         fake = FakeClient(_response(usage=_usage(cache_read_input_tokens=10)))
 
-        result = _call(fake, effort="low", max_tokens=8000)
+        result = _call(fake, effort="low", max_tokens=8000, model="claude-opus-5-5")
 
         self.assertIsInstance(result.parsed, Classification)
         self.assertEqual(result.parsed.pages[0].kind, "dienstpagina")
@@ -132,7 +132,7 @@ class AnthropicClientTests(unittest.TestCase):
             self.assertNotIn(forbidden, fake.calls[0])
         fake = FakeClient()
         _call(fake, model=None)
-        self.assertEqual(fake.calls[0]["model"], "claude-opus-5-5")
+        self.assertEqual(fake.calls[0]["model"], "claude-sonnet-5-5")  # DEFAULT_MODEL uit ai_models
 
     def test_cost_usd_sonnet(self):
         usage = {"input_tokens": 1_000_000, "output_tokens": 100_000}
@@ -216,7 +216,8 @@ class AnthropicClientTests(unittest.TestCase):
     def test_cost_usd(self):
         usage = {"input_tokens": 1_000_000, "output_tokens": 100_000}
         self.assertAlmostEqual(claude.cost_usd(usage, "claude-opus-5-5"), 4.0 + 2.0)
-        self.assertAlmostEqual(claude.cost_usd(usage), 6.0)  # standaardmodel uit settings
+        self.assertAlmostEqual(claude.cost_usd(usage), 2.0 + 1.0)  # DEFAULT_MODEL (Sonnet 5.5)
+        self.assertAlmostEqual(claude.cost_usd(usage, "claude-haiku-5-5"), 0.10 + 0.05)
         self.assertAlmostEqual(claude.cost_usd(usage, "claude-opus-5"), 5.0 + 2.5)
         self.assertEqual(claude.cost_usd(usage, "onbekend-model"), 0.0)
         cached = {"input_tokens": 0, "output_tokens": 0,

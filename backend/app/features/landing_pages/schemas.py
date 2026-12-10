@@ -1,9 +1,22 @@
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 LANDING_PAGE_MAX_OUTPUT_TOKENS_MIN = 1000
 LANDING_PAGE_MAX_OUTPUT_TOKENS_MAX = 50000
+# Denkdiepte van Claude per gebruiker. Het model zelf staat bureaubreed op
+# Instellingen › Bureau › AI-modellen (functie `landing_page`).
+REASONING_EFFORTS = ("low", "medium", "high")
+
+
+def normalize_reasoning_effort(value: object) -> str | None:
+    """Leeg = standaard (None); anders low/medium/high, hoofdletters en spaties genegeerd."""
+    normalized = str(value or "").strip().lower()
+    if not normalized:
+        return None
+    if normalized not in REASONING_EFFORTS:
+        raise ValueError("Denkdiepte moet low, medium of high zijn.")
+    return normalized
 
 
 class LandingPageManualUploadRequest(BaseModel):
@@ -101,23 +114,26 @@ class LandingPageUpdateRequest(BaseModel):
 class LandingPageGenerationSettingsResponse(BaseModel):
     system_prompt: str | None = None
     reasoning_effort: str | None = None
-    model: str | None = None
     max_output_tokens: int | None = None
     effective_system_prompt: str
     effective_reasoning_effort: str
-    effective_model: str
+    # Wat de generatie echt gebruikt: minimaal 8000 (de denkruimte telt mee).
     effective_max_output_tokens: int
 
 
 class LandingPageGenerationSettingsUpdateRequest(BaseModel):
     system_prompt: str | None = None
     reasoning_effort: str | None = None
-    model: str | None = None
     max_output_tokens: int | None = Field(
         default=None,
         ge=LANDING_PAGE_MAX_OUTPUT_TOKENS_MIN,
         le=LANDING_PAGE_MAX_OUTPUT_TOKENS_MAX,
     )
+
+    @field_validator("reasoning_effort", mode="before")
+    @classmethod
+    def _validate_reasoning_effort(cls, value: object) -> str | None:
+        return normalize_reasoning_effort(value)
 
 
 class DeleteBatchRequest(BaseModel):

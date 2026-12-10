@@ -54,6 +54,12 @@ export type SummaryStats = {
     by_category: Record<string, number>
     by_type: Record<string, number>
   }
+  /**
+   * De scanner werd door de website tegengehouden (firewall of bot-protectie): `pages` van de `total`
+   * pagina's, waarvan `refused` met een verbroken verbinding. Ontbreekt bij oudere scans en backends;
+   * dan herkent `scanBlockedInfo` de melding aan de tekst.
+   */
+  blocked?: { pages: number; total: number; refused: number } | null
 }
 
 export type LaunchScan = {
@@ -88,6 +94,8 @@ export type AiCheck = {
   status: "ok" | "warning" | "error"
   message: string
   details: unknown
+  /** Code van de controle in de scanlijst, bijv. "A2". Ontbreekt bij oudere backends. */
+  code?: string | null
 }
 
 export type AiChecks = {
@@ -486,6 +494,15 @@ export type LaunchScanIssue = {
   /** Blok in de scanlijst, bijv. "on-page" / "On-page". */
   section?: string | null
   section_label?: string | null
+  /** Tekst van de controle in de scanlijst bij `code`, bijv. "Pagina geeft 4xx-fout". Ontbreekt bij oudere backends. */
+  code_label?: string | null
+}
+
+/** Antwoord van `GET /scans/{id}/issues`. `groups` telt over de hele scan, los van de filters. */
+export type LaunchScanIssueList = {
+  issues: LaunchScanIssue[]
+  total: number
+  groups: IssueGroup[]
 }
 
 export type IssueGroup = {
@@ -504,6 +521,59 @@ export type IssueGroup = {
   section?: string | null
   section_label?: string | null
   rank?: number | null
+  /** Zie LaunchScanIssue.code_label. */
+  code_label?: string | null
+  /** Actiepunten met status `open` per ernst (zelfde telling als `open`). Ontbreekt bij oudere backends. */
+  open_by_severity?: Partial<Record<IssueSeverity, number>> | null
+}
+
+/** Voortgang van een checklist of fase: `done` van de `total` punten. */
+export type ScanOverviewProgress = { done: number; total: number }
+
+/**
+ * Stand voor de fasebalk boven de SEO/GEO-scan (`GET /customers/{id}/scan-overview`).
+ * Alles is optioneel: een oudere backend kent het endpoint niet (404) of mist velden.
+ */
+export type ScanOverview = {
+  /** Checklist van fase 2 (GEO/SEO). null = nog geen checklist. */
+  geo?: ScanOverviewProgress | null
+  /** Checklist van fase 3 (content & onpage). */
+  content?: ScanOverviewProgress | null
+  /** Checklist van fase 4 (kwartaal), nieuwste ronde. */
+  quarterly?: (ScanOverviewProgress & { period?: string | null }) | null
+  /** Sitemap-monitor: staat hij aan en hoeveel punten staan er open. */
+  monitor?: { enabled: boolean; open_issues: number } | null
+}
+
+/** Stand voor de fasebalk; geeft null als de backend het endpoint (nog) niet kent of het ophalen mislukt. */
+export async function fetchScanOverview(customerId: string): Promise<ScanOverview | null> {
+  try {
+    return await apiFetch<ScanOverview>(`/customers/${encodeURIComponent(customerId)}/scan-overview`)
+  } catch {
+    return null
+  }
+}
+
+/** Herkenning van "de scanner werd tegengehouden" in de losse meldingen van oudere scans. */
+const BLOCKED_WARNING_PATTERNS = [/verbreekt de verbinding met de scanner \(/i, /wordt waarschijnlijk geblokkeerd/i]
+
+/**
+ * Is de scanner door de website tegengehouden? Leest eerst `summary_stats.blocked`; bij oudere scans de
+ * tekst van de meldingen. `text` is de melding die erbij hoort (voor de vaste regel in de scanregel).
+ */
+export function scanBlockedInfo(
+  scan: Pick<LaunchScan, "summary_stats" | "warnings">
+): { pages: number | null; total: number | null; text: string | null } | null {
+  const text = scan.warnings?.find((w) => BLOCKED_WARNING_PATTERNS.some((p) => p.test(w))) ?? null
+  const blocked = scan.summary_stats?.blocked
+  if (blocked && blocked.pages > 0) return { pages: blocked.pages, total: blocked.total, text }
+  return text ? { pages: null, total: null, text } : null
+}
+
+/** Meldingen van de scan zonder de melding over de tegengehouden scanner (die krijgt een vaste regel). */
+export function otherScanWarnings(scan: Pick<LaunchScan, "summary_stats" | "warnings">): string[] {
+  const blockedText = scanBlockedInfo(scan)?.text
+  return (scan.warnings ?? []).filter((w) => w !== blockedText)
 }
 
 /** Velden die per pagina met de vorige nulmeting worden vergeleken (`GET /scans/{id}/changes`). */

@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import anthropic
 import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -27,7 +28,7 @@ from app.features.launch_checklist.schema_markup_router import router
 from app.features.launch_checklist.services import schema_markup
 from app.features.launch_checklist.services.golive_probes import new_client
 from app.features.launch_checklist.services.page_types import EXPECTED_SCHEMA
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
 URL = "https://www.klant.nl/diensten/dakwerk/"
@@ -563,11 +564,18 @@ class GenerateSchemaMarkupTest(_Base):
                 schema_markup.generate_schema_markup(self.db, self.fresh_page(), user_id="user-1")
 
     def test_agent_is_registered(self):
-        agent = AGENTS["schema_markup"]()
+        with patch("app.agents.schema_markup.agent.resolve_model", return_value="claude-gekozen") as resolve:
+            agent = AGENTS["schema_markup"]()
+        resolve.assert_called_once_with("schema_markup")
+        self.assertEqual(agent.model, "claude-gekozen")
         self.assertEqual((agent.tools, agent.max_steps, agent.reasoning_effort), ([], 1, "high"))
-        # Ruim, omdat reasoning-tokens bij effort "high" meetellen en een afgekapt antwoord wordt geweigerd.
-        self.assertEqual(agent.max_output_tokens, 20000)
+        # Ruim, omdat thinking bij effort "high" meetelt en een afgekapt antwoord wordt geweigerd; niet meer
+        # dan binnen de timeout per (niet-streamende) aanroep past.
+        self.assertEqual(agent.max_output_tokens, 16000)
         schema = agent.output_schema
+        # Het schema moet door de SDK naar een Claude-structured-output-schema om te zetten zijn.
+        transformed = anthropic.transform_schema(schema)
+        self.assertFalse(transformed["additionalProperties"])
         self.assertEqual(set(schema["required"]), set(schema["properties"]))
         self.assertEqual(set(schema["required"]), {"jsonld", "types", "placeholders", "omitted", "notes"})
         self.assertFalse(schema["additionalProperties"])
@@ -658,10 +666,18 @@ class SchemaMarkupEndpointTest(_Base):
                      f"/api/launch-checklist/scans/onbekend/pages/{self.page.id}/schema-markup"):
             self.assertEqual(self.client.post(path, json={}).status_code, 404, path)
         with patch(FETCH, return_value=(_html(), URL)):
-            with patch(RUN_AGENT, side_effect=MissingUserOpenAIKeyError("user-1")):
+            with patch(RUN_AGENT, side_effect=AnthropicServiceError(
+                    "Claude is niet gekoppeld: ANTHROPIC_API_KEY ontbreekt in de backend-configuratie.",
+                    code="not_configured")):
                 response = self.client.post(self.path, json={"regenerate": True})
             self.assertEqual(response.status_code, 400)
-            self.assertIn("OpenAI", response.json()["detail"])
+            self.assertIn("Claude is niet gekoppeld", response.json()["detail"])
+            for code, status in (("rate_limited", 429), ("timeout", 504), ("anthropic_error", 502)):
+                with patch(RUN_AGENT, side_effect=AnthropicServiceError("Ongeldig verzoek aan Claude.", code=code)):
+                    response = self.client.post(self.path, json={"regenerate": True})
+                self.assertEqual(response.status_code, status, code)
+                self.assertIn("Het schema kon niet worden gemaakt.", response.json()["detail"], code)
+                self.assertIn("Claude", response.json()["detail"], code)
             with patch(RUN_AGENT, side_effect=RuntimeError("time-out")):
                 response = self.client.post(self.path, json={"regenerate": True})
             self.assertEqual(response.status_code, 502)

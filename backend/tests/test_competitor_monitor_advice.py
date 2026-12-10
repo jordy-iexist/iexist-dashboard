@@ -42,7 +42,7 @@ class AdviceTests(unittest.TestCase):
         with patch.object(advice.claude, "is_configured", return_value=True), \
                 patch.object(advice.claude, "parse_structured", call):
             self.assertEqual(advice.write_advice(_input()), "Zet pakketten op de pagina.")
-        self.assertEqual(call.call_args.kwargs["model"], advice.settings.competitor_monitor_model)
+        self.assertEqual(call.call_args.kwargs["model"], advice.resolve_model("competitor_monitor"))
         self.assertEqual(call.call_args.kwargs["output_model"], advice.AdviceOut)
 
     def test_errors_give_none(self):

@@ -13,19 +13,23 @@ from app.features.landing_pages.services.generation.csv import (
     build_landing_page_prompt,
     normalize_landing_page_prompt_template,
 )
-from app.features.landing_pages.services.generation.openai import (
-    DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS,
-    DEFAULT_LANDING_PAGE_REASONING_EFFORT,
+from app.features.landing_pages.services.generation.claude import (
     LandingPageOutputValidationError,
+    effective_landing_page_max_output_tokens,
+    effective_landing_page_reasoning_effort,
     generate_landing_page,
     validate_landing_page_output,
     LandingPageGenerationResult,
 )
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 from app.worker._common import PermanentTaskError
 from app.worker.celery_app import celery_app
 
 logger = get_task_logger(__name__)
+
+# Claude-fouten die een herhaling niet oplost (geen/ongeldige sleutel, geen toegang).
+# rate_limited/timeout/connection_error mogen wel opnieuw.
+NON_RETRYABLE_CLAUDE_CODES = frozenset({"not_configured", "unauthorized", "forbidden"})
 
 
 def _parse_requested_length(row_data: dict) -> int | None:
@@ -43,7 +47,7 @@ def _parse_requested_length(row_data: dict) -> int | None:
     bind=True,
     name="app.worker.tasks.generate_landing_page_task",
     autoretry_for=(Exception,),
-    dont_autoretry_for=(MissingUserOpenAIKeyError, PermanentTaskError),
+    dont_autoretry_for=(PermanentTaskError,),
     retry_backoff=True,
     retry_backoff_max=600,
     retry_kwargs={"max_retries": 3},
@@ -101,44 +105,40 @@ def generate_landing_page_task(self, job_id: str):
         )
 
         prompt = build_landing_page_prompt(row_data, prompt_template)
-        effective_model = user_gen_settings.model if user_gen_settings else None
-        effective_reasoning_effort = (
-            user_gen_settings.reasoning_effort
-            if user_gen_settings and user_gen_settings.reasoning_effort
-            else DEFAULT_LANDING_PAGE_REASONING_EFFORT
+        effective_reasoning_effort = effective_landing_page_reasoning_effort(
+            user_gen_settings.reasoning_effort if user_gen_settings else None
         )
-        effective_max_output_tokens = (
-            user_gen_settings.max_output_tokens
-            if user_gen_settings and user_gen_settings.max_output_tokens is not None
-            else DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS
+        effective_max_output_tokens = effective_landing_page_max_output_tokens(
+            user_gen_settings.max_output_tokens if user_gen_settings else None
         )
         requested_length = _parse_requested_length(row_data)
         db.refresh(job)
         if str(job.status or "").lower() == "canceled":
-            logger.info("Job %s was canceled before OpenAI call, skipping.", job_id)
+            logger.info("Job %s was canceled before Claude call, skipping.", job_id)
             return
         logger.info(
-            "Generating landing page for job %s with model=%s reasoning_effort=%s max_output_tokens=%s",
+            "Generating landing page for job %s with reasoning_effort=%s max_output_tokens=%s",
             job_id,
-            effective_model or "default",
             effective_reasoning_effort,
             effective_max_output_tokens,
         )
-        generation_result: LandingPageGenerationResult = generate_landing_page(
-            prompt,
-            user_id=created_by,
-            system_prompt=user_gen_settings.system_prompt if user_gen_settings else None,
-            model=effective_model,
-            reasoning_effort=effective_reasoning_effort,
-            max_output_tokens=effective_max_output_tokens,
-        )
+        try:
+            generation_result: LandingPageGenerationResult = generate_landing_page(
+                prompt,
+                system_prompt=user_gen_settings.system_prompt if user_gen_settings else None,
+                reasoning_effort=effective_reasoning_effort,
+                max_output_tokens=effective_max_output_tokens,
+            )
+        except AnthropicServiceError as claude_exc:
+            if claude_exc.code in NON_RETRYABLE_CLAUDE_CODES:
+                raise PermanentTaskError(claude_exc.message) from claude_exc
+            raise
         raw_content = generation_result.text
         logger.info(
-            "Landing page generated for job %s: attempts=%s was_continued=%s total_reasoning_tokens=%s",
+            "Landing page generated for job %s: attempts=%s was_continued=%s",
             job_id,
             generation_result.attempts,
             generation_result.was_continued,
-            generation_result.total_reasoning_tokens,
         )
         try:
             meta_title, meta_description, slug, body_markdown = validate_landing_page_output(
@@ -161,11 +161,11 @@ def generate_landing_page_task(self, job_id: str):
             len(body_markdown.split()),
         )
 
-        # Cancel kan tijdens de (lange) OpenAI-call binnengekomen zijn:
+        # Cancel kan tijdens de (lange) Claude-call binnengekomen zijn:
         # niets opslaan als de job inmiddels geannuleerd is.
         db.refresh(job)
         if str(job.status or "").lower() == "canceled":
-            logger.info("Job %s was canceled during OpenAI call, discarding result.", job_id)
+            logger.info("Job %s was canceled during Claude call, discarding result.", job_id)
             return
 
         landing_page_id = str(uuid.uuid4())
@@ -194,7 +194,7 @@ def generate_landing_page_task(self, job_id: str):
         logger.error("Failed to generate landing page for job %s: %s", job_id, exc)
         retries = int(getattr(self.request, "retries", 0) or 0)
         max_retries = int(getattr(self, "max_retries", 0) or 0)
-        will_retry = retries < max_retries
+        will_retry = not isinstance(exc, PermanentTaskError) and retries < max_retries
         try:
             db.rollback()
             job_err = db.query(Job).filter(Job.id == job_id).first()

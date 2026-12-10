@@ -5,7 +5,6 @@ Anthropic.
 """
 import unittest
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.features.customers.profile import CustomerProfile
@@ -413,12 +412,9 @@ class WriteTests(unittest.TestCase):
         self.assertIn("<cijfers>", kwargs["prompt"])
 
     def test_report_model(self):
-        with patch.object(agent, "settings", SimpleNamespace(monthly_report_model=" claude-sonnet-5-5 ")):
-            self.assertEqual(agent.report_model(), "claude-sonnet-5-5")
-        with patch.object(agent, "settings", SimpleNamespace(monthly_report_model="")):
-            self.assertIsNone(agent.report_model())
-        with patch.object(agent, "settings", SimpleNamespace()):
-            self.assertIsNone(agent.report_model())
+        with patch.object(agent, "resolve_model", return_value="claude-opus-5-5") as resolve:
+            self.assertEqual(agent.report_model(), "claude-opus-5-5")
+        resolve.assert_called_once_with("monthly_report")
 
     def test_not_configured(self):
         with patch.object(agent.claude, "is_configured", return_value=False), \

@@ -152,10 +152,8 @@ export type LandingPageUploadStatus = {
 export type LandingPageGenerationSettings = {
   system_prompt: string | null
   reasoning_effort: string | null
-  model: string | null
   max_output_tokens: number | null
   effective_system_prompt: string
   effective_reasoning_effort: string
-  effective_model: string
   effective_max_output_tokens: number
 }

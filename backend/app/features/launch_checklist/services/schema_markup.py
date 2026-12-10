@@ -48,7 +48,7 @@ from app.features.launch_checklist.services.schema_validate import (
     extract_jsonld_blocks,
     validate_blocks,
 )
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -1396,9 +1396,10 @@ def generate_schema_markup(
 ) -> SchemaMarkupResult:
     """Geeft het opgeslagen schema terug tenzij `regenerate`; anders ophalen, bepalen en genereren.
 
-    Gooit `MissingUserOpenAIKeyError` als er geen OpenAI-key is, `SchemaMarkupError`
-    als de pagina niet op te halen is of de modelaanroep mislukt, niets oplevert, afgekapt
-    is of geen geldige JSON geeft, en `SchemaMarkupPageGoneError` als de pagina tijdens
+    Gooit `AnthropicServiceError` als Claude niet gekoppeld is (`code="not_configured"`) of de
+    aanroep faalt (rate limit, time-out, …), `SchemaMarkupError`
+    als de pagina niet op te halen is of er bij de modelaanroep iets anders misgaat, of het
+    antwoord leeg, afgekapt of geen geldige JSON is, en `SchemaMarkupPageGoneError` als de pagina tijdens
     de aanroep is verdwenen. Ontbreekt er niets, dan volgt een resultaat met
     `nothing_missing` zonder modelaanroep en zonder iets op te slaan.
 
@@ -1455,15 +1456,16 @@ def generate_schema_markup(
 
     try:
         result = run_agent(AGENTS["schema_markup"](), user_id=user_id, input=brief, context=None)
-    except MissingUserOpenAIKeyError:
+    except AnthropicServiceError:
+        logger.warning("Schema voor pagina %s: Claude-aanroep mislukt", page_id, exc_info=True)
         raise
     except Exception as exc:
         logger.exception("Schema voor pagina %s genereren mislukt", page_id)
-        raise SchemaMarkupError(f"Het AI-model gaf een fout: {exc}") from exc
+        raise SchemaMarkupError(f"Er ging iets mis bij het aanroepen van Claude: {exc}") from exc
     if result.incomplete_reason is not None:
         logger.warning("Schema voor pagina %s afgekapt (%s)", page_id, result.incomplete_reason)
         raise SchemaMarkupError(
-            "Het AI-model heeft het schema niet afgemaakt "
+            "Claude heeft het schema niet afgemaakt "
             f"({_INCOMPLETE_REASONS.get(result.incomplete_reason, result.incomplete_reason)}). "
             "Probeer het opnieuw."
         )

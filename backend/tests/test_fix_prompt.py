@@ -30,7 +30,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.features.launch_checklist.fix_prompt_router import router
 from app.features.launch_checklist.services import fix_prompt
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
 URL = "https://www.klant.nl/diensten/"
@@ -217,8 +217,11 @@ class GenerateFixPromptTest(_Base):
         self.assertIsNone(self.db.get(LaunchScanIssue, issue_id))
 
     def test_agent_is_registered(self):
-        agent = AGENTS["fix_prompt"]()
+        with patch("app.agents.fix_prompt.agent.resolve_model", return_value="claude-gekozen") as resolve:
+            agent = AGENTS["fix_prompt"]()
+        resolve.assert_called_once_with("fix_prompt")
         self.assertEqual((agent.tools, agent.max_steps, agent.output_schema), ([], 1, None))
+        self.assertEqual(agent.model, "claude-gekozen")
 
 
 class FixPromptEndpointTest(_Base):
@@ -252,10 +255,25 @@ class FixPromptEndpointTest(_Base):
     def test_errors(self):
         self.assertEqual(self.client.post("/api/launch-checklist/issues/onbekend/fix-prompt", json={}).status_code,
                          404)
-        with patch(RUN_AGENT, side_effect=MissingUserOpenAIKeyError("user-1")):
+        # Zonder sleutel: 400, zonder modelaanroep.
+        with patch("app.agents.base.is_configured", return_value=False), \
+                patch("app.agents.fix_prompt.agent.resolve_model", return_value="claude-test"):
             response = self.client.post(self.path, json={"regenerate": True})
         self.assertEqual(response.status_code, 400)
-        self.assertIn("OpenAI", response.json()["detail"])
+        self.assertIn("Claude is niet gekoppeld", response.json()["detail"])
+        self.assertNotIn("OpenAI", response.json()["detail"])
+        for code, status, text in (
+            ("rate_limited", 429, "limiet"),
+            ("timeout", 504, "niet op tijd"),
+            ("unauthorized", 502, "API-key"),
+            ("anthropic_error", 502, "Ongeldig verzoek"),
+        ):
+            message = "Anthropic weigert de API-key." if code == "unauthorized" else "Ongeldig verzoek aan Claude."
+            with patch(RUN_AGENT, side_effect=AnthropicServiceError(message, code=code)):
+                response = self.client.post(self.path, json={"regenerate": True})
+            self.assertEqual(response.status_code, status, code)
+            self.assertIn("Claude", response.json()["detail"], code)
+            self.assertIn(text, response.json()["detail"], code)
         with patch(RUN_AGENT, side_effect=RuntimeError("time-out")):
             response = self.client.post(self.path, json={"regenerate": True})
         self.assertEqual(response.status_code, 502)
@@ -264,6 +282,20 @@ class FixPromptEndpointTest(_Base):
             response = self.client.post(self.path, json={"regenerate": True})
         self.assertEqual(response.status_code, 502)
         self.assertIn("niet afgemaakt", response.json()["detail"])
+        self.assertIn("Claude", response.json()["detail"])
+
+    def test_truncated_claude_response_names_claude(self):
+        """Echte `run_agent` met een nep-client: `stop_reason="max_tokens"` wordt een 502 die Claude noemt."""
+        client = _fake_client(_claude_response("max_tokens", "## Context\nhalve opd"))
+        with patch("app.agents.base._make_client", return_value=client), \
+                patch("app.agents.base.is_configured", return_value=True), \
+                patch("app.agents.fix_prompt.agent.resolve_model", return_value="claude-test"):
+            response = self.client.post(self.path, json={"regenerate": True})
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertIn("Claude heeft de opdracht niet afgemaakt (maximale lengte bereikt)", response.json()["detail"])
+        kwargs = client.beta.messages.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], "claude-test")
+        self.assertGreaterEqual(kwargs["max_tokens"], 8000)
 
     def test_issue_deleted_during_model_call_gives_404(self):
         issue_id = self.issue.id
@@ -280,29 +312,39 @@ class FixPromptEndpointTest(_Base):
         self.assertIn("verwijderd", response.json()["detail"])
 
 
+def _claude_response(stop_reason: str, text: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)], usage=None, model="claude-test",
+    )
+
+
+def _fake_client(response: SimpleNamespace) -> MagicMock:
+    client = MagicMock()
+    client.beta.messages.create.return_value = response
+    return client
+
+
 class RunAgentIncompleteTest(unittest.TestCase):
     """`run_agent` meldt een afgekapt eindantwoord via `incomplete_reason`, zonder ander gedrag."""
 
     def _run(self, response):
-        client = MagicMock()
-        client.with_options.return_value = client
-        client.responses.create.return_value = response
-        agent = Agent(name="t", instructions="i", tools=[], model="gpt-test", max_steps=1)
-        with patch("app.agents.base._build_openai_client", return_value=client):
+        agent = Agent(name="t", instructions="i", tools=[], model="claude-test", max_steps=1)
+        with patch("app.agents.base._make_client", return_value=_fake_client(response)), \
+                patch("app.agents.base.is_configured", return_value=True):
             return run_agent(agent, user_id="user-1", input="x", context=None)
 
     def test_incomplete_response_is_flagged(self):
-        result = self._run(SimpleNamespace(
-            status="incomplete", incomplete_details=SimpleNamespace(reason="max_output_tokens"),
-            output=[], output_text="half", usage=None,
-        ))
+        result = self._run(_claude_response("max_tokens", "half"))
         self.assertEqual(result.output, "half")
         self.assertEqual(result.stopped_reason, "completed")
         self.assertEqual(result.incomplete_reason, "max_output_tokens")
 
+    def test_refusal_is_flagged_as_content_filter(self):
+        result = self._run(_claude_response("refusal", ""))
+        self.assertEqual(result.incomplete_reason, "content_filter")
+
     def test_completed_response_is_not_flagged(self):
-        result = self._run(SimpleNamespace(status="completed", incomplete_details=None, output=[],
-                                           output_text="klaar", usage=None))
+        result = self._run(_claude_response("end_turn", "klaar"))
         self.assertEqual(result.output, "klaar")
         self.assertIsNone(result.incomplete_reason)
 

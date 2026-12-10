@@ -1,56 +1,60 @@
 "use client"
 
-import { Download, Loader2, Play, Square, Trash2 } from "lucide-react"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useState } from "react"
 
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import { AiChecksTab } from "@/components/livegang/AiChecksTab"
-import { AiReviewStatus, isAiReviewActive } from "@/components/livegang/AiReviewStatus"
-import { AiVisibilityTab } from "@/components/livegang/AiVisibilityTab"
-import { BrowserCheckStatus, isBrowserCheckActive } from "@/components/livegang/BrowserCheckStatus"
-import { InventoryTab } from "@/components/livegang/InventoryTab"
-import { IssuesTab } from "@/components/livegang/IssuesTab"
+import { isAiReviewActive } from "@/components/livegang/AiReviewStatus"
+import { isBrowserCheckActive } from "@/components/livegang/BrowserCheckStatus"
 import { OverviewTab } from "@/components/livegang/OverviewTab"
 import { ScanChangesTab } from "@/components/livegang/ScanChangesTab"
 import {
-  isActive,
-  PanelRow,
-  PanelTabs,
-  PhasePanel,
-  PollingFailedNotice,
-  ScanProgress,
-  ScanStatusBadge,
-} from "@/components/livegang/shared"
-import { VitalsTab } from "@/components/livegang/VitalsTab"
+  LEGACY_PHASE1_TABS,
+  PHASE1_TABS,
+  type IssueFacets,
+  type IssuesFocus,
+  type PagesView,
+  type Phase1TabKey,
+} from "@/components/livegang/scan/contracts"
+import { PagesTab } from "@/components/livegang/scan/PagesTab"
+import { Phase1IssuesTab } from "@/components/livegang/scan/Phase1IssuesTab"
+import { ScanRegel } from "@/components/livegang/scan/ScanRegel"
+import { isActive, PanelTabs } from "@/components/livegang/shared"
 import {
-  API_BASE,
   apiFetch,
   ApiError,
-  formatDateTime,
   startAiReview,
   startBrowserCheck,
-  STATUS_LABELS,
   type LaunchScan,
   type LaunchScanDetail,
+  type LaunchScanIssueList,
 } from "@/lib/launch-checklist"
+import { customerHref } from "@/lib/active-customer"
 import { usePolling } from "@/hooks/use-polling"
-import { pickUrlChoice, writeUrlParams } from "@/lib/url-state"
+import { readUrlChoice, writeUrlParams } from "@/lib/url-state"
 
-const TABS = [
-  { key: "overview", label: "Overzicht" },
-  { key: "issues", label: "Actiepunten" },
-  { key: "inventory", label: "Inventaris" },
-  { key: "changes", label: "Wijzigingen" },
-  { key: "vitals", label: "Core Web Vitals" },
-  { key: "ai", label: "AI-vindbaarheid" },
-  { key: "visibility", label: "AI-zichtbaarheid" },
-] as const
+const TAB_KEYS = PHASE1_TABS.map((t) => t.key)
+const PAGES_VIEWS: readonly PagesView[] = ["algemeen", "snelheid"]
 
-type TabKey = (typeof TABS)[number]["key"]
-const TAB_KEYS = TABS.map((t) => t.key)
+/**
+ * Tabblad (en weergave van Pagina's) uit het adres. Oude waarden van vóór het herontwerp worden omgezet
+ * (`inventory`/`vitals` → Pagina's, `visibility` → Overzicht); `rewrite` zegt dat het adres moet worden bijgewerkt.
+ */
+function tabFromUrl(
+  tabParam: string | null,
+  viewParam: string | null
+): { tab: Phase1TabKey; view: PagesView | undefined; rewrite: Record<string, string> | null } {
+  const view = PAGES_VIEWS.includes(viewParam as PagesView) ? (viewParam as PagesView) : undefined
+  if (tabParam && TAB_KEYS.includes(tabParam as Phase1TabKey)) {
+    return { tab: tabParam as Phase1TabKey, view, rewrite: null }
+  }
+  if (tabParam && tabParam in LEGACY_PHASE1_TABS) {
+    const tab = LEGACY_PHASE1_TABS[tabParam]
+    if (tabParam === "vitals") return { tab, view: "snelheid", rewrite: { tab, weergave: "snelheid" } }
+    return { tab, view, rewrite: { tab } }
+  }
+  return { tab: "overview", view, rewrite: null }
+}
 
 /** Fase 1 · Nulmeting & AI scan. */
 export function NulmetingWorkspace({ customerId, onChange }: { customerId: string; onChange: () => void }) {
@@ -60,13 +64,37 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
   // Tabblad uit het adres van de router: bij navigeren binnen de app staat window.location
   // tijdens de eerste render nog op het vorige adres.
   const searchParams = useSearchParams()
-  const [tab, setTabState] = useState<TabKey>(() => pickUrlChoice(searchParams.get("tab"), TAB_KEYS, "overview"))
-  const setTab = (next: TabKey) => {
+  const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab"), searchParams.get("weergave")))
+  const [tab, setTabState] = useState<Phase1TabKey>(fromUrl.tab)
+  // Weergave waarmee de tab Pagina's opent (uit `?weergave=`, of "snelheid" bij het oude `?tab=vitals`).
+  const [pagesView, setPagesView] = useState<PagesView | undefined>(fromUrl.view)
+  // Filter waarmee de tab Actiepunten opent na een sprong vanuit Overzicht of Pagina's.
+  const [issuesFocus, setIssuesFocus] = useState<IssuesFocus | null>(null)
+
+  // Oude `?tab=`-waarde omgezet: het adres één keer bijwerken.
+  useEffect(() => {
+    if (fromUrl.rewrite) writeUrlParams(fromUrl.rewrite)
+  }, [fromUrl])
+
+  const setTab = (next: Phase1TabKey, view?: PagesView) => {
+    if (next === "pages") {
+      // Zonder opgegeven weergave: wat er in het adres staat (de tab Pagina's houdt die zelf bij).
+      setPagesView(view ?? readUrlChoice<PagesView>("weergave", PAGES_VIEWS, "algemeen"))
+    }
     setTabState(next)
-    writeUrlParams({ tab: next })
+    writeUrlParams(next === "pages" && view ? { tab: next, weergave: view } : { tab: next })
   }
-  const [maxPages, setMaxPages] = useState(500)
-  const [vitalsMax, setVitalsMax] = useState(100)
+  /** Tab gekozen in de tabbalk: Actiepunten opent dan zonder filter van een eerdere sprong. */
+  const selectTab = (next: Phase1TabKey) => {
+    if (next === "issues") setIssuesFocus(null)
+    setTab(next)
+  }
+  /** Naar Actiepunten met een filter; een nieuwe `nonce` past het opnieuw toe, ook bij hetzelfde filter. */
+  const openIssues = (focus: Omit<IssuesFocus, "nonce">) => {
+    setIssuesFocus((current) => ({ ...focus, nonce: (current?.nonce ?? 0) + 1 }))
+    setTab("issues")
+  }
+
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Browsercontrole: startverzoek loopt, melding na het starten (bij de scan waar hij bij hoort) en een
@@ -76,6 +104,10 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
   const [issuesRefresh, setIssuesRefresh] = useState(0)
   // AI-beoordeling: teller die de inventaris (labels per pagina) laat verversen zodra de beoordeling klaar is.
   const [inventoryRefresh, setInventoryRefresh] = useState(0)
+  // Tellingen van de actiepunten (tabnaam en Overzicht), per scan; `data` null = ophalen mislukt.
+  const [facets, setFacets] = useState<{ scanId: string; data: IssueFacets | null } | null>(null)
+  // Ophogen na een wijziging in Actiepunten (status, Monday): de tellingen opnieuw ophalen.
+  const [facetsRefresh, setFacetsRefresh] = useState(0)
 
   const loadScans = useCallback(async () => {
     const result = await apiFetch<{ items: LaunchScan[] }>(
@@ -186,7 +218,8 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
     }
   }
 
-  async function startScan() {
+  /** Nieuwe scan starten (vanuit het venster); geeft bij een fout de melding terug, die het venster toont. */
+  async function startScan(maxPages: number, vitalsMax: number): Promise<string | null> {
     setBusy(true)
     setError(null)
     try {
@@ -198,8 +231,9 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
       await loadScans()
       setTab("overview")
       setSelectedId(created.id)
+      return null
     } catch (err) {
-      setError((err as Error).message)
+      return (err as Error).message
     } finally {
       setBusy(false)
     }
@@ -233,139 +267,94 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
     }
   }
 
-  const running = scan ? isActive(scan.status) : false
   const anyRunning = scans?.some((s) => isActive(s.status)) ?? false
   const hasResults = scan !== null && (scan.status === "completed" || scan.status === "analyzing" || scan.status === "vitals")
+  const scanId = scan?.id ?? null
+  const scanStatus = scan?.status ?? null
+
+  // Tellingen van de actiepunten: één keer per scan, opnieuw bij een andere status (bijv. klaar met de
+  // AI-analyse), na de browsercontrole of AI-beoordeling (issuesRefresh) en na een wijziging in Actiepunten.
+  useEffect(() => {
+    if (!scanId || !hasResults) return
+    let cancelled = false
+    apiFetch<LaunchScanIssueList>(`/scans/${scanId}/issues?limit=1`)
+      .then((result) => {
+        if (cancelled) return
+        const groups = result.groups ?? []
+        setFacets({ scanId, data: { groups, open: groups.reduce((sum, g) => sum + (g.open ?? 0), 0) } })
+      })
+      .catch(() => {
+        // Geen harde fout: de tabnaam zonder aantal en het Overzicht zonder die blokken.
+        if (!cancelled) setFacets({ scanId, data: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [scanId, scanStatus, hasResults, issuesRefresh, facetsRefresh])
+
+  const currentFacets = scan && facets?.scanId === scan.id ? facets.data : null
+  const refreshFacets = useCallback(() => setFacetsRefresh((n) => n + 1), [])
 
   return (
-    <div className="space-y-6">
-      <PhasePanel
-        title="Fase 1 · Nulmeting & AI scan"
-        description={
-          <>
-            Haalt de sitemap op, maakt een site-inventaris (statuscodes, indexeerbaarheid, title/meta/H1, links,
-            afbeeldingen, structured data), meet de Core Web Vitals per pagina (mobiel), controleert de
-            AI-vindbaarheid en laat de Nulmeting-agent een rapport met actiepunten schrijven.
-          </>
-        }
-      >
-        {scans && scans.length === 0 && (
-          <PanelRow>
-            <span className="text-muted-foreground">Nog geen scans voor deze klant: start hieronder de eerste scan.</span>
-          </PanelRow>
-        )}
-
-        {scan && (
-          <PanelRow className="space-y-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <ScanStatusBadge status={scan.status} />
-              <span className="text-muted-foreground">
-                Gestart {formatDateTime(scan.created_at)}
-                {scan.completed_at && ` · klaar ${formatDateTime(scan.completed_at)}`}
-              </span>
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {scans && scans.length > 1 && (
-                  <select
-                    value={selectedId ?? ""}
-                    onChange={(e) => setSelectedId(e.target.value)}
-                    aria-label="Scangeschiedenis"
-                    title="Scangeschiedenis"
-                    className="h-8 rounded-lg border bg-card px-2 text-[13px]"
-                  >
-                    {scans.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {formatDateTime(s.created_at)} · {STATUS_LABELS[s.status]}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {running ? (
-                  <Button size="sm" variant="ghost" onClick={cancelScan} disabled={busy}>
-                    <Square aria-hidden="true" /> Annuleren
-                  </Button>
-                ) : (
-                  <>
-                    {scan.status === "completed" && (
-                      <>
-                        <Button size="sm" variant="outline" asChild>
-                          <a href={`${API_BASE}/scans/${scan.id}/export?kind=inventory`}>
-                            <Download aria-hidden="true" /> Inventaris (CSV)
-                          </a>
-                        </Button>
-                        <Button size="sm" variant="outline" asChild>
-                          <a href={`${API_BASE}/scans/${scan.id}/export?kind=issues`}>
-                            <Download aria-hidden="true" /> Actiepunten (CSV)
-                          </a>
-                        </Button>
-                      </>
-                    )}
-                    <Button size="sm" variant="ghost" onClick={deleteScan} disabled={busy} title="Scan verwijderen">
-                      <Trash2 aria-hidden="true" /> Verwijderen
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-            {running && <ScanProgress scan={scan} bare />}
-            <PollingFailedNotice failing={pollingFailed || followPollingFailed} />
-            {scan.status === "failed" && (
-              <Notice tone="red">Scan mislukt: {scan.error_message ?? "onbekende fout"}</Notice>
-            )}
-            {/* Ontbreekt het veld helemaal, dan kent de backend de browsercontrole niet: niets tonen. */}
-            {scan.status === "completed" && scan.browser_check !== undefined && (
-              <BrowserCheckStatus
-                check={scan.browser_check}
-                busy={browserBusy}
-                notice={browserNotice?.scanId === scan.id ? browserNotice.text : null}
-                onStart={runBrowserCheck}
-              />
-            )}
-            {/* Alleen als de backend de AI-beoordeling kent en er ooit een is gestart; starten gaat vanuit de Inventaris. */}
-            {scan.status === "completed" && scan.ai_review_available !== undefined && scan.ai_review && (
-              <AiReviewStatus review={scan.ai_review} />
-            )}
-          </PanelRow>
-        )}
-
-        <PanelRow tone="muted">
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="space-y-1">
-              <span className="block text-xs text-muted-foreground">Max. pagina&apos;s</span>
-              <Input type="number" min={1} max={2000} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value) || 1)} className="w-28 bg-card" />
-            </label>
-            <label className="space-y-1">
-              <span className="block text-xs text-muted-foreground">Max. CWV-metingen</span>
-              <Input type="number" min={0} max={500} value={vitalsMax} onChange={(e) => setVitalsMax(Math.max(0, Number(e.target.value) || 0))} className="w-28 bg-card" />
-            </label>
-            <Button onClick={startScan} disabled={busy || anyRunning} className="font-semibold">
-              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
-              {anyRunning ? "Scan loopt…" : "Start nieuwe scan"}
-            </Button>
-          </div>
-        </PanelRow>
-
-        {error && <PanelRow tone="error">{error}</PanelRow>}
-      </PhasePanel>
-
-      {hasResults && (
-        <PanelTabs
-          tabs={TABS.map((t) => ({
-            key: t.key,
-            label:
-              t.key === "issues" && scan.summary_stats?.issues ? `${t.label} (${scan.summary_stats.issues.total})` : t.label,
-          }))}
-          active={tab}
-          onSelect={setTab}
-        />
-      )}
+    <div className="space-y-5">
+      <ScanRegel
+        scans={scans}
+        scan={scan}
+        selectedId={selectedId}
+        onSelectScan={setSelectedId}
+        busy={busy}
+        anyRunning={anyRunning}
+        error={error}
+        pollingFailed={pollingFailed || followPollingFailed}
+        onStartScan={startScan}
+        onCancelScan={cancelScan}
+        onDeleteScan={deleteScan}
+        browserCheck={{
+          busy: browserBusy,
+          notice: scan && browserNotice?.scanId === scan.id ? browserNotice.text : null,
+          onStart: runBrowserCheck,
+        }}
+        onChooseAiReviewPages={() => setTab("pages")}
+      />
 
       {scan && hasResults && (
         <>
-          {tab === "overview" && <OverviewTab scan={scan} />}
-          {tab === "issues" && <IssuesTab scanId={scan.id} customerId={customerId} refreshKey={issuesRefresh} />}
+          <PanelTabs
+            tabs={PHASE1_TABS.map((t) => ({
+              key: t.key,
+              label: t.label,
+              count:
+                t.key === "issues"
+                  ? (currentFacets?.open ?? null)
+                  : t.key === "pages"
+                    ? (scan.summary_stats?.total_urls ?? null)
+                    : null,
+            }))}
+            active={tab}
+            onSelect={selectTab}
+          />
+
+          {tab === "overview" && (
+            <OverviewTab
+              scan={scan}
+              facets={currentFacets}
+              onOpenIssues={openIssues}
+              onOpenTab={setTab}
+              aiVisibilityHref={customerHref("aiZichtbaarheid", customerId)}
+            />
+          )}
+          {tab === "issues" && (
+            <Phase1IssuesTab
+              scanId={scan.id}
+              customerId={customerId}
+              refreshKey={issuesRefresh}
+              focus={issuesFocus}
+              onChanged={refreshFacets}
+            />
+          )}
           {/* key: selectie, filter en bladzijde beginnen opnieuw bij een andere scan (de pagina-id's horen bij de scan). */}
-          {tab === "inventory" && (
-            <InventoryTab
+          {tab === "pages" && (
+            <PagesTab
               key={scan.id}
               scanId={scan.id}
               hasAhrefs={Boolean(scan.ahrefs)}
@@ -380,13 +369,14 @@ export function NulmetingWorkspace({ customerId, onChange }: { customerId: strin
                     }
                   : undefined
               }
+              measuring={scan.status === "vitals"}
+              initialView={pagesView}
+              onOpenIssues={(pageUrl) => openIssues({ pageUrl })}
             />
           )}
+          {tab === "ai" && <AiChecksTab checks={scan.ai_checks} />}
           {/* key: filter en bladzijde beginnen opnieuw bij een andere scan. */}
           {tab === "changes" && <ScanChangesTab key={scan.id} scanId={scan.id} />}
-          {tab === "vitals" && <VitalsTab scanId={scan.id} measuring={scan.status === "vitals"} />}
-          {tab === "ai" && <AiChecksTab checks={scan.ai_checks} />}
-          {tab === "visibility" && <AiVisibilityTab scanId={scan.id} snapshot={scan.proranktracker} />}
         </>
       )}
     </div>

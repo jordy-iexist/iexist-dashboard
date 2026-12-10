@@ -745,6 +745,15 @@ def entry_for(issue_type: str) -> CatalogEntry:
     return ENTRIES.get(code_for(issue_type) or "", FALLBACK)
 
 
+def code_label(entry: CatalogEntry) -> str | None:
+    """Tekst van de controle bij de code van `entry`, voor naast de code in de UI.
+
+    Bij een type op een hoofdregel zelf ("T5") is dat de tekst van de hoofdregel; onder
+    "Overig" (X) None, want daar hoort geen controle uit het document bij.
+    """
+    return None if entry.code == FALLBACK_GROUP else entry.label
+
+
 def types_in_group(group: str, issue_types: list[str] | None = None) -> list[str]:
     """Alle issue_types van één hoofdregel (bijv. "O3").
 

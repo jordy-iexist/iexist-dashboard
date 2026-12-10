@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 
 from celery.exceptions import SoftTimeLimitExceeded
+from pydantic import BaseModel
 
 from app.core.config import settings
 from app.features.launch_checklist.services.geo_extract import all_types
@@ -187,51 +188,70 @@ Kies per pagina precies één type uit: dienst, landing, product, categorie, blo
 - vacature: één vacature.
 - over_ons: over het bedrijf, team of een teamlid.
 - overzicht: overzicht van meerdere diensten/blogs/vacatures.
-Antwoord ALLEEN met een JSON-object {"<id>": "<type>", ...}."""
+Geef in `pages` voor elke pagina het `id` uit de invoer en het gekozen `type`."""
 
-_LLM_ALLOWED = {"dienst", "landing", "product", "categorie", "blog", "vacature", "over_ons", "contact", "overzicht", "juridisch", "overig"}
+LLMPageType = Literal[
+    "dienst", "landing", "product", "categorie", "blog", "vacature", "over_ons", "contact", "overzicht",
+    "juridisch", "overig",
+]
+_LLM_ALLOWED = set(get_args(LLMPageType))
+LLM_CHUNK_SIZE = 150
+# Inclusief thinking (effort "low"): 150 pagina's × ~20 tokens ≈ 3000 tokens antwoord.
+LLM_MAX_TOKENS = 8000
 
 
-def classify_with_llm(items: list[dict[str, Any]], *, user_id: str) -> dict[str, str]:
-    """items: [{id, url, title, h1}] → {id: type}. Faalt stil (lege dict)."""
+class _PageTypeLabel(BaseModel):
+    id: str
+    type: LLMPageType
+
+
+class _PageTypeLabels(BaseModel):
+    pages: list[_PageTypeLabel]
+
+
+def classify_with_llm(items: list[dict[str, Any]], *, user_id: str | None = None) -> dict[str, str]:
+    """items: [{id, url, title, h1}] → {id: type}. Faalt stil: een mislukt blok levert niets op.
+
+    Claude met de bureausleutel (`resolve_model("page_types")`); `user_id` wordt niet meer
+    gebruikt en blijft voor de aanroepers. Per blok van `LLM_CHUNK_SIZE` pagina's één aanroep,
+    begrensd door `launch_scan_ai_timeout_seconds` / `launch_scan_ai_max_retries`.
+    """
+    del user_id
     if not items:
         return {}
-    from app.services.openai.client import _build_openai_client, model_supports_reasoning, response_output_text
+    from app.services import anthropic as claude
+    from app.services.ai_models import resolve_model
 
+    model = resolve_model("page_types")
     out: dict[str, str] = {}
-    for start in range(0, len(items), 150):
-        chunk = items[start: start + 150]
+    for start in range(0, len(items), LLM_CHUNK_SIZE):
+        chunk = items[start: start + LLM_CHUNK_SIZE]
         lines = [
             json.dumps({"id": str(i["id"]), "url": i["url"], "title": (i.get("title") or "")[:120],
                         "h1": (i.get("h1") or "")[:120]}, ensure_ascii=False)
             for i in chunk
         ]
         try:
-            # Begrensd per aanroep (zie settings.launch_scan_openai_timeout_seconds).
-            client = _build_openai_client(user_id).with_options(
-                timeout=settings.launch_scan_openai_timeout_seconds,
-                max_retries=settings.launch_scan_openai_max_retries,
-            )
-            model = settings.launch_scan_openai_model
-            # Expliciet "low": zonder waarde kiest het model zelf (gpt-6.2-sol: medium) en dat
-            # denkwerk telt mee in max_output_tokens. "none" kent gpt-6.2-sol niet.
-            reasoning = {"reasoning": {"effort": "low"}} if model_supports_reasoning(model) else {}
-            response = client.responses.create(
+            result = claude.parse_structured(
+                system=_LLM_INSTRUCTIONS,
+                prompt="\n".join(lines),
+                output_model=_PageTypeLabels,
+                effort="low",
+                max_tokens=LLM_MAX_TOKENS,
                 model=model,
-                instructions=_LLM_INSTRUCTIONS,
-                input="\n".join(lines),
-                max_output_tokens=4000,
-                **reasoning,
+                timeout=settings.launch_scan_ai_timeout_seconds,
+                max_retries=settings.launch_scan_ai_max_retries,
             )
-            text = response_output_text(response)
-            match = re.search(r"\{.*\}", text, re.DOTALL)
-            data = json.loads(match.group(0)) if match else {}
         except SoftTimeLimitExceeded:  # time-out van de taak: niet inslikken
             raise
-        except Exception as exc:  # geen key / API-fout / kapotte JSON
-            logger.warning("Paginatype-classificatie via LLM mislukt: %s", exc)
+        except claude.AnthropicServiceError as exc:  # geen sleutel / API-fout / afgekapt / ongeldig antwoord
+            logger.warning("Paginatype-classificatie via Claude mislukt (%s): %s", exc.code, exc.message)
             continue
-        for key, value in (data or {}).items():
-            if isinstance(value, str) and value in _LLM_ALLOWED:
-                out[str(key)] = value
+        except Exception as exc:  # onverwacht: de classificatie is een verrijking, nooit fataal
+            logger.warning("Paginatype-classificatie via Claude mislukt: %s", exc)
+            continue
+        known = {str(i["id"]) for i in chunk}
+        for label in result.parsed.pages:
+            if label.id in known and label.type in _LLM_ALLOWED:
+                out[label.id] = label.type
     return out

@@ -1,6 +1,6 @@
 """Content brief en concepttekst voor één zoekwoord, op basis van een afgeronde concurrentieanalyse.
 
-Een eigen agent met een eigen opdracht en een eigen model (`settings.content_brief_model`,
+Een eigen agent met een eigen opdracht en een eigen model (`resolve_model("content_brief")`,
 standaard Sonnet 5.5), los van de analyse-aanroepen. Twee Claude-aanroepen via
 `parse_structured`, geen tools en geen agent-lus: alle invoer geven wij mee.
 
@@ -44,7 +44,6 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.competitor_analysis.schemas import (
     AiOverview,
     Brief,
@@ -67,6 +66,7 @@ from app.features.customers.profile import (
 )
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 # --- Instellingen -----------------------------------------------------------------------------
 
@@ -120,9 +120,9 @@ OwnState = Literal["page", "new", "unreadable"]
 State = Literal["ok", "not_configured"]
 
 
-def brief_model() -> str | None:
-    """Het model van deze agent; leeg = het standaardmodel van de client."""
-    return (settings.content_brief_model or "").strip() or None
+def brief_model() -> str:
+    """Het model van deze agent: de keuze op Instellingen › Bureau › AI-modellen."""
+    return resolve_model("content_brief")
 
 
 def _get(obj: Any, name: str) -> Any:

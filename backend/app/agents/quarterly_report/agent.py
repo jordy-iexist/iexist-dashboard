@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.agents.base import Agent
 from app.agents.quarterly_report.tools import QUARTERLY_REPORT_TOOLS
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 INSTRUCTIONS = """Je bent een senior SEO/GEO-specialist bij een Nederlands online marketingbureau.
 Je schrijft een conceptrapport bij fase 4 van de livegang-checklist: de kwartaal GEO-werkzaamheden. GEO =
@@ -66,8 +66,9 @@ def build_quarterly_report_agent() -> Agent:
         name="quarterly_report",
         instructions=INSTRUCTIONS,
         tools=list(QUARTERLY_REPORT_TOOLS),
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_quarterly"),
         max_steps=16,
-        max_output_tokens=8000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=12000,
         reasoning_effort="low",
     )

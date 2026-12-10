@@ -103,11 +103,11 @@ class FilterAndGroupTest(unittest.TestCase):
         items = [cand(f"zw {n}") for n in range(1, 701)]
         items[0], items[1] = cand("dakgoot"), cand("schoenen")
         with patch.object(gap_ai.claude, "parse_structured", call), \
-                patch.object(research_ai, "settings", SimpleNamespace(research_model="")):
+                patch.object(research_ai, "resolve_model", return_value="claude-sonnet-5-5"):
             result, usage, model = gap_ai.filter_and_group(items, services=SERVICES, company_type="Dakdekker",
                                                            service_area="Utrecht")
         kwargs = call.call_args.kwargs
-        self.assertEqual((kwargs["effort"], kwargs["max_tokens"], kwargs["model"]), ("medium", 27000, None))
+        self.assertEqual((kwargs["effort"], kwargs["max_tokens"], kwargs["model"]), ("medium", 27000, "claude-sonnet-5-5"))
         self.assertIn("[600] zw 600", kwargs["prompt"])
         self.assertNotIn("[601]", kwargs["prompt"])
         self.assertEqual((result.assignment, result.exclusions), ({"dakgoot": "t1"}, {"schoenen": "geen_dienst"}))

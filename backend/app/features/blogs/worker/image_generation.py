@@ -14,7 +14,7 @@ from app.features.blogs.services.generation import (
     should_generate_image_from_row_data,
 )
 from app.core.config import settings as app_settings
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.openai import OpenAINotConfiguredError, is_openai_configured
 from app.worker._common import build_title, utc_now_iso
 from app.worker.celery_app import celery_app
 
@@ -220,7 +220,8 @@ def enqueue_blog_image_generation(blog_id: str) -> str:
     bind=True,
     name="app.worker.tasks.generate_blog_image_task",
     autoretry_for=(Exception,),
-    dont_autoretry_for=(MissingUserOpenAIKeyError,),
+    # Zonder OPENAI_API_KEY helpt opnieuw proberen niet: de job faalt meteen met een duidelijke melding.
+    dont_autoretry_for=(OpenAINotConfiguredError,),
     retry_backoff=True,
     retry_backoff_max=600,
     retry_kwargs={"max_retries": 2},
@@ -267,6 +268,8 @@ def generate_blog_image_task(self, blog_id: str, image_job_id: str | None = None
             raise ValueError(
                 f"Gebruiker ontbreekt voor afbeelding generatie van blog {blog_id}."
             )
+        if not is_openai_configured():
+            raise OpenAINotConfiguredError()
 
         job = (
             db.query(Job).filter(Job.id == blog.job_id).first() if blog.job_id else None
@@ -295,7 +298,6 @@ def generate_blog_image_task(self, blog_id: str, image_job_id: str | None = None
         image_size = gen_settings.image_size if gen_settings else None
         image_bytes, mime_type, revised_prompt = generate_blog_image(
             image_prompt,
-            user_id=user_id,
             size=image_size,
             model=gen_settings.image_model if gen_settings else None,
             quality=gen_settings.image_quality if gen_settings else None,
@@ -359,7 +361,9 @@ def generate_blog_image_task(self, blog_id: str, image_job_id: str | None = None
         if image_job_id:
             retries = int(getattr(self.request, "retries", 0) or 0)
             max_retries = int(getattr(self, "max_retries", 0) or 0)
-            will_retry = retries < max_retries
+            will_retry = (
+                not isinstance(exc, OpenAINotConfiguredError) and retries < max_retries
+            )
             try:
                 current_job = db.query(Job).filter(Job.id == image_job_id).first()
                 if not current_job or str(current_job.status or "").lower() != "canceled":

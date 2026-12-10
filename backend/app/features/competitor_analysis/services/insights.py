@@ -40,6 +40,7 @@ from app.features.competitor_analysis.services.estimate import runs_analysis
 from app.features.launch_checklist.services.discovery import url_key
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 # --- Instellingen -----------------------------------------------------------------------------
 
@@ -293,6 +294,7 @@ def classify_pages(pages: Sequence[Any], *, client: Any = None) -> ClassifyResul
             output_model=ClassifyOutput,
             effort=CLASSIFY_EFFORT,
             max_tokens=max_tokens,
+            model=resolve_model("competitor_analysis"),
             client=client,
         )
     except AnthropicServiceError as exc:
@@ -799,6 +801,7 @@ def analyze_keyword(
             output_model=prepared.output_model,
             effort=ANALYZE_EFFORT,
             max_tokens=ANALYZE_MAX_TOKENS,
+            model=resolve_model("competitor_analysis"),
             client=client,
         )
     except AnthropicServiceError as exc:

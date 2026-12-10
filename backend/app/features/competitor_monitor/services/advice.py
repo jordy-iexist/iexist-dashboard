@@ -16,13 +16,13 @@ from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.features.competitor_monitor.schemas import ChangeDetail, ChangeKeyword
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.site_changes.services.changes import APPROVED, OPEN
 from app.features.site_changes.services.sources import collect_entries
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ def write_advice(data: AdviceInput, *, client: Any = None) -> str | None:
             output_model=AdviceOut,
             effort=EFFORT,
             max_tokens=MAX_TOKENS,
-            model=settings.competitor_monitor_model,
+            model=resolve_model("competitor_monitor"),
             client=client,
             timeout=TIMEOUT_SECONDS,
             max_retries=0,

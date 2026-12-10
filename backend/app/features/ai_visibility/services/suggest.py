@@ -27,7 +27,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.customers.profile import CustomerProfile
 from app.features.customers.search_console_insights import brand_terms, compact
 from app.features.keywords.services import cluster_collect, cluster_compute
@@ -36,6 +35,7 @@ from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
 from app.services.proranktracker import client as prt
 from app.services.proranktracker.client import ProRankTrackerServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +72,8 @@ class SuggestError(Exception):
         self.code = code
 
 
-def _model() -> str | None:
-    return (settings.anthropic_ai_visibility_model or "").strip() or None
+def _model() -> str:
+    return resolve_model("ai_visibility")
 
 
 def _now_iso() -> str:

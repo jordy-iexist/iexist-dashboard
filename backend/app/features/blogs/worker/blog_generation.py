@@ -14,7 +14,7 @@ from app.features.blogs.services.generation import (
     normalize_prompt_template,
     should_generate_image_from_row_data,
 )
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 from app.worker._common import PermanentTaskError
 from app.worker.celery_app import celery_app
 from app.features.blogs.worker.image_generation import (
@@ -24,12 +24,16 @@ from app.features.blogs.worker.image_generation import (
 
 logger = get_task_logger(__name__)
 
+# Claude-fouten die een herhaling niet oplost (geen/ongeldige sleutel, geen toegang).
+# rate_limited/timeout/connection_error mogen wel opnieuw.
+NON_RETRYABLE_CLAUDE_CODES = frozenset({"not_configured", "unauthorized", "forbidden"})
+
 
 @celery_app.task(
     bind=True,
     name="app.worker.tasks.generate_blog_task",
     autoretry_for=(Exception,),
-    dont_autoretry_for=(MissingUserOpenAIKeyError, PermanentTaskError),
+    dont_autoretry_for=(PermanentTaskError,),
     retry_backoff=True,
     retry_backoff_max=600,
     retry_kwargs={"max_retries": 3},
@@ -88,21 +92,24 @@ def generate_blog_task(self, job_id: str):
         prompt = build_blog_prompt(prompt_template, row_data)
         db.refresh(job)
         if str(job.status or "").lower() == "canceled":
-            logger.info("Job %s was canceled before OpenAI call, skipping.", job_id)
+            logger.info("Job %s was canceled before Claude call, skipping.", job_id)
             return
-        content = generate_blog(
-            prompt,
-            user_id=created_by,
-            system_prompt=user_gen_settings.system_prompt if user_gen_settings else None,
-            model=user_gen_settings.model if user_gen_settings else None,
-            reasoning_effort=user_gen_settings.reasoning_effort if user_gen_settings else None,
-            max_output_tokens=user_gen_settings.max_output_tokens if user_gen_settings else None,
-        )
-        # Cancel kan tijdens de (lange) OpenAI-call binnengekomen zijn:
+        try:
+            content = generate_blog(
+                prompt,
+                system_prompt=user_gen_settings.system_prompt if user_gen_settings else None,
+                reasoning_effort=user_gen_settings.reasoning_effort if user_gen_settings else None,
+                max_output_tokens=user_gen_settings.max_output_tokens if user_gen_settings else None,
+            )
+        except AnthropicServiceError as claude_exc:
+            if claude_exc.code in NON_RETRYABLE_CLAUDE_CODES:
+                raise PermanentTaskError(claude_exc.message) from claude_exc
+            raise
+        # Cancel kan tijdens de (lange) Claude-call binnengekomen zijn:
         # niets opslaan als de job inmiddels geannuleerd is.
         db.refresh(job)
         if str(job.status or "").lower() == "canceled":
-            logger.info("Job %s was canceled during OpenAI call, discarding result.", job_id)
+            logger.info("Job %s was canceled during Claude call, discarding result.", job_id)
             return
 
         blog_id = str(uuid.uuid4())
@@ -141,7 +148,7 @@ def generate_blog_task(self, job_id: str):
         logger.error("Failed to generate blog for job %s: %s", job_id, exc)
         retries = int(getattr(self.request, "retries", 0) or 0)
         max_retries = int(getattr(self, "max_retries", 0) or 0)
-        will_retry = retries < max_retries
+        will_retry = not isinstance(exc, PermanentTaskError) and retries < max_retries
         try:
             db.rollback()
             job_err = db.query(Job).filter(Job.id == job_id).first()

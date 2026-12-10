@@ -161,37 +161,12 @@ class Settings(BaseSettings):
         le=320,
         validation_alias="SEO_META_DESCRIPTION_MAX_CHARS",
     )
-    seo_meta_openai_model: str = Field(
-        default="gpt-5.2",
-        validation_alias="SEO_META_OPENAI_MODEL",
-    )
-    openai_blog_model: str = Field(
-        default="gpt-6-luna",
-        validation_alias="OPENAI_BLOG_MODEL",
-    )
-    openai_blog_reasoning_effort: str = Field(
-        default="medium",
-        validation_alias="OPENAI_BLOG_REASONING_EFFORT",
-    )
-    openai_blog_max_output_tokens: int = Field(
-        default=4000,
-        ge=1,
-        validation_alias="OPENAI_BLOG_MAX_OUTPUT_TOKENS",
-    )
-    openai_seo_meta_reasoning_effort: str = Field(
-        default="low",
-        validation_alias="OPENAI_SEO_META_REASONING_EFFORT",
-    )
 
     pagespeed_api_key: str = Field(
         default="",
         validation_alias=AliasChoices("PAGESPEED_API_KEY", "GOOGLE_PAGESPEED_API_KEY"),
     )
-    launch_scan_openai_model: str = Field(
-        default="gpt-6.2-sol",
-        validation_alias="LAUNCH_SCAN_OPENAI_MODEL",
-    )
-    # Grens per OpenAI-aanroep in de livegang-scans (agentstappen en paginatype-classificatie).
+    # Grens per AI-aanroep in de livegang-scans (agentstappen en paginatype-classificatie).
     # De SDK-standaard is 600 s per poging met 2 herhalingen: ~30 min zonder levensteken,
     # precies de grens waarop de herstelcheck een scan als vastgelopen afbreekt
     # (scan_recovery.STALE_SCAN_AFTER). Met deze waarden duurt één aanroep hooguit
@@ -200,17 +175,22 @@ class Settings(BaseSettings):
     # en de grootste rapportagent schrijft tot 9.000 tokens plus reasoning. Een rapport van
     # iets meer dan 3 min zou bij 180 s twee keer afbreken en dan helemaal ontbreken.
     # Blog- en landingspaginageneratie houden de SDK-standaard.
-    launch_scan_openai_timeout_seconds: float = Field(
+    # De oude env-namen (LAUNCH_SCAN_OPENAI_*) blijven werken als alias.
+    launch_scan_ai_timeout_seconds: float = Field(
         default=300.0,
         ge=30,
         le=600,
-        validation_alias="LAUNCH_SCAN_OPENAI_TIMEOUT_SECONDS",
+        validation_alias=AliasChoices(
+            "LAUNCH_SCAN_AI_TIMEOUT_SECONDS", "LAUNCH_SCAN_OPENAI_TIMEOUT_SECONDS"
+        ),
     )
-    launch_scan_openai_max_retries: int = Field(
+    launch_scan_ai_max_retries: int = Field(
         default=1,
         ge=0,
         le=3,
-        validation_alias="LAUNCH_SCAN_OPENAI_MAX_RETRIES",
+        validation_alias=AliasChoices(
+            "LAUNCH_SCAN_AI_MAX_RETRIES", "LAUNCH_SCAN_OPENAI_MAX_RETRIES"
+        ),
     )
     launch_scan_http_concurrency: int = Field(
         default=4,
@@ -520,57 +500,10 @@ class Settings(BaseSettings):
         default=6000, ge=500, le=100_000, validation_alias="AHREFS_CLUSTERS_MAX_UNITS"
     )
 
-    # Claude (Anthropic) voor de concurrentieanalyse: één bureausleutel. Zonder sleutel loopt
-    # de analyse door en krijgen de AI-kaarten "niet ingesteld"; daarom niet verplicht.
+    # Claude (Anthropic) voor alle tekst-AI: één bureausleutel. Het model per functie staat in
+    # Instellingen › Bureau › AI-modellen (app/services/ai_models.py). Niet verplicht: zonder
+    # sleutel melden de AI-functies "niet ingesteld".
     anthropic_api_key: str = Field(default="", validation_alias="ANTHROPIC_API_KEY")
-    anthropic_model: str = Field(
-        default="claude-opus-5-5", validation_alias="ANTHROPIC_MODEL"
-    )
-    # Model van de content brief + concepttekst (eigen agent, los van de analyse-aanroepen).
-    content_brief_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="CONTENT_BRIEF_MODEL"
-    )
-    # Model van het maandrapport per klant (eigen agent, één aanroep per rapport).
-    monthly_report_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="MONTHLY_REPORT_MODEL"
-    )
-    # Model van het voorstel voor de klant uit de werkvoorraad (eigen agent, één aanroep).
-    proposal_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="PROPOSAL_MODEL"
-    )
-    # Model van Zoekwoorden › Concurrenten (domeinen indelen, zoekwoorden indelen, samenvatting).
-    competitor_overview_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="COMPETITOR_OVERVIEW_MODEL"
-    )
-    # Model van Zoekwoorden › Zoekwoorddetail (GEO-kans, advies en interne links; één aanroep).
-    keyword_detail_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="KEYWORD_DETAIL_MODEL"
-    )
-    # Model van Zoekwoorden › Zoekwoordonderzoek (groepen, intentie en relevantie; één aanroep).
-    research_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="RESEARCH_MODEL"
-    )
-    # Model van "Aanvullen vanuit website (AI)" op het klantprofiel (één aanroep per klik).
-    customer_profile_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="CUSTOMER_PROFILE_MODEL"
-    )
-    # Model van het promptvoorstel op het scherm AI-zichtbaarheid (één aanroep per klik).
-    anthropic_ai_visibility_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="ANTHROPIC_AI_VISIBILITY_MODEL"
-    )
-    # Model van de samenvatting op het scherm Google-updates (één aanroep per gewijzigde update).
-    google_updates_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="GOOGLE_UPDATES_MODEL"
-    )
-    # Model van het advies bij een wijziging op het scherm Monitoring (één aanroep per wijziging).
-    competitor_monitor_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="COMPETITOR_MONITOR_MODEL"
-    )
-    # Model van de AI-beoordeling per pagina in de nulmeting (spelling, AI-gehalte, relevantie;
-    # één aanroep per pagina, handmatig gestart).
-    launch_scan_ai_review_model: str = Field(
-        default="claude-sonnet-5-5", validation_alias="LAUNCH_SCAN_AI_REVIEW_MODEL"
-    )
     # Grens per aanroep (de aanroepen streamen niet: dit is de hele generatietijd).
     anthropic_timeout_seconds: float = Field(
         default=300.0, ge=30, le=600, validation_alias="ANTHROPIC_TIMEOUT_SECONDS"

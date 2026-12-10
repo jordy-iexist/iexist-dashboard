@@ -10,17 +10,21 @@ from app.features.seo_meta.services import (
     fetch_page_snapshot,
     generate_meta_suggestion,
 )
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.ai_models import resolve_model
+from app.services.anthropic import AnthropicServiceError
 from app.worker._common import utc_now_iso
 from app.worker.celery_app import celery_app
 
 logger = get_task_logger(__name__)
 
+# Claude-fouten waarbij de volgende pagina's toch ook mislukken (geen/ongeldige sleutel,
+# geen toegang): dan stopt de hele run met die melding.
+RUN_ABORTING_CLAUDE_CODES = frozenset({"not_configured", "unauthorized", "forbidden"})
+
 
 @celery_app.task(
     bind=True,
     name="app.worker.tasks.run_website_meta_optimization_task",
-    dont_autoretry_for=(MissingUserOpenAIKeyError,),
 )
 def run_website_meta_optimization_task(self, run_id: str):
     """Discover website pages and generate meta title/description suggestions."""
@@ -103,6 +107,8 @@ def run_website_meta_optimization_task(self, run_id: str):
             crawl_max_pages=settings.seo_meta_crawl_max_pages,
             fallback_sitemap_url=fallback_sitemap_url,
         )
+        # Eén keer per run: alle pagina's met hetzelfde model.
+        meta_model = resolve_model("seo_meta")
         page_urls = discovery.urls
         total_pages = len(page_urls)
 
@@ -139,8 +145,7 @@ def run_website_meta_optimization_task(self, run_id: str):
                 current_description = snapshot.description
 
                 suggestion = generate_meta_suggestion(
-                    user_id=requested_by,
-                    model=settings.seo_meta_openai_model,
+                    model=meta_model,
                     title_max_chars=settings.seo_meta_title_max_chars,
                     description_max_chars=settings.seo_meta_description_max_chars,
                     page_url=snapshot.url,
@@ -152,6 +157,11 @@ def run_website_meta_optimization_task(self, run_id: str):
                 )
                 suggested_title = suggestion.title
                 suggested_description = suggestion.description
+            except AnthropicServiceError as exc:
+                if exc.code in RUN_ABORTING_CLAUDE_CODES:
+                    raise
+                generation_error = exc.message
+                failed_pages += 1
             except Exception as exc:
                 generation_error = str(exc)
                 failed_pages += 1

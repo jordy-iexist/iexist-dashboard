@@ -48,7 +48,6 @@ from urllib.parse import unquote, urlparse
 import httpx
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.customers.profile import CustomerProfile
 from app.features.customers.schemas import ProfileSuggestionExisting, ProfileSuggestionProfile
 from app.features.launch_checklist.services.content_extract import ContentExtract, extract_content
@@ -58,6 +57,7 @@ from app.features.launch_checklist.services.schema_markup import SchemaMarkupErr
 from app.features.seo_tracker.services import normalize_website_url
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -155,9 +155,9 @@ MESSAGES: dict[str, str] = {
 }
 
 
-def _model() -> str | None:
-    """Het model van deze aanroep; leeg = het standaardmodel van de client."""
-    return (settings.customer_profile_model or "").strip() or None
+def _model() -> str:
+    """Het model van deze aanroep: de keuze op Instellingen › Bureau › AI-modellen."""
+    return resolve_model("customer_profile")
 
 
 # =============================================================================================

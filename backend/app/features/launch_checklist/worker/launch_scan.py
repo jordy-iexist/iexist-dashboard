@@ -24,7 +24,11 @@ from app.features.launch_checklist.services.discovery import (
     url_key,
     uses_fallback,
 )
-from app.features.launch_checklist.services.golive_checks import blocked_warning, refused_majority
+from app.features.launch_checklist.services.golive_checks import (
+    blocked_summary,
+    blocked_warning,
+    refused_majority,
+)
 from app.features.launch_checklist.services.inventory import (
     BLOCKED_RETRY_WAIT_SECONDS,
     PageRecord,
@@ -320,6 +324,9 @@ def run_launch_scan_task(self, scan_id: str) -> None:
             # "Geen sitemap gevonden" komt dan door de weigering; die melding klopt niet.
             warnings = [w for w in warnings if w != crawl_warning(discovery)]
         block_warning = blocked_warning(records)
+        # Cijfers bij de blokkade-melding voor `summary_stats["blocked"]`; pas bij de kerncijfers
+        # (stap 5) weggeschreven, zodat `summary_stats` nooit half gevuld is.
+        blocked_stats = blocked_summary(records) if block_warning else None
         if block_warning:
             warnings.append(block_warning)
         warnings.extend(unchecked_images)
@@ -432,6 +439,10 @@ def run_launch_scan_task(self, scan_id: str) -> None:
             ])
             stats = build_summary_stats(pages, issues)
             db.commit()
+        if blocked_stats is not None:
+            # Blijft staan bij latere herberekeningen: browsercontrole en AI-beoordeling voegen
+            # hun cijfers samen met de bestaande `summary_stats`.
+            stats["blocked"] = blocked_stats
         _update(scan_id, status="analyzing", summary_stats=stats)
 
         # 6. Nulmeting-agent schrijft het rapport

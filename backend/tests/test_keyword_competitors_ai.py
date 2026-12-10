@@ -5,7 +5,6 @@
 import unittest
 from unittest.mock import patch
 
-from app.core.config import settings
 from app.features.keywords.schemas import (
     Candidate,
     DomainRatingKpi,
@@ -59,7 +58,7 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual((usage, model), (USAGE, MODEL))
         kwargs = parse.call_args.kwargs
         self.assertEqual((kwargs["effort"], kwargs["model"], kwargs["output_model"]),
-                         ("low", settings.competitor_overview_model, ai.ClassifyOut))
+                         ("low", ai.overview_model(), ai.ClassifyOut))
         prompt = kwargs["prompt"]
         self.assertIn("[1] dakwerk.nl | DR 31 | gedeelde zoekwoorden: 120", prompt)
         self.assertIn("type bedrijf: Dakdekker", prompt)

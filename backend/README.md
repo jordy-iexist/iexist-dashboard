@@ -21,7 +21,9 @@ De root `docker-compose.yml` orkestreert alle services. De media-opslag wordt ge
      - `WORDPRESS_CREDENTIALS_KEY`
    - Voor SEO scans:
      - `SERPAPI_API_KEY`
-   - Voor OpenAI-features moet iedere gebruiker daarna in `/dashboard/settings` een eigen OpenAI API key instellen.
+   - Voor alle tekst-AI (Claude): `ANTHROPIC_API_KEY` (één bureausleutel).
+   - Voor de hero-afbeelding bij blogs: `OPENAI_API_KEY` (OpenAI wordt alleen nog voor afbeeldingen gebruikt).
+   - Het Claude-model per AI-functie kies je in het dashboard onder Instellingen › Bureau › AI-modellen (tabel `ai_model_settings`; leeg = `claude-sonnet-5-5`, een onbekend model valt daarop terug). De losse `*_MODEL`-env-variabelen worden niet meer gelezen: migratie `0071_ai_model_settings` heeft afwijkende waarden (zoals `ANTHROPIC_MODEL` voor de concurrentieanalyse) eenmalig naar die tabel gekopieerd.
    - Vervang een oude `.env` volledig; laat geen verouderde database- of localhost-waarden staan als bron van waarheid voor de nieuwe stack.
 
 2. Start de stack vanuit de repository root:

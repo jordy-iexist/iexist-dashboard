@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { useEffect, useState, useTransition } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -14,7 +15,6 @@ import {
 type BlogGenerationSettingsResponse = {
   system_prompt: string | null
   reasoning_effort: string | null
-  model: string | null
   max_output_tokens: number | null
   image_style_instruction: string | null
   image_size: string | null
@@ -24,7 +24,6 @@ type BlogGenerationSettingsResponse = {
   image_output_compression: number | null
   effective_system_prompt: string
   effective_reasoning_effort: string
-  effective_model: string
   effective_max_output_tokens: number
   effective_image_style_instruction: string
   effective_image_size: string
@@ -41,7 +40,6 @@ export function BlogGenerationSettings() {
 
   const [systemPrompt, setSystemPrompt] = useState("")
   const [reasoningEffort, setReasoningEffort] = useState("")
-  const [model, setModel] = useState("")
   const [maxOutputTokens, setMaxOutputTokens] = useState("")
 
   const [imageStyleInstruction, setImageStyleInstruction] = useState("")
@@ -67,7 +65,6 @@ export function BlogGenerationSettings() {
         setSettings(s)
         setSystemPrompt(s.system_prompt ?? "")
         setReasoningEffort(s.reasoning_effort ?? "")
-        setModel(s.model ?? "")
         setMaxOutputTokens(
           s.max_output_tokens != null ? String(s.max_output_tokens) : ""
         )
@@ -104,7 +101,6 @@ export function BlogGenerationSettings() {
           body: JSON.stringify({
             system_prompt: systemPrompt.trim() || null,
             reasoning_effort: reasoningEffort || null,
-            model: model.trim() || null,
             max_output_tokens:
               parsedTokens !== null && !isNaN(parsedTokens)
                 ? parsedTokens
@@ -145,7 +141,7 @@ export function BlogGenerationSettings() {
     <div>
       <SettingsSection
         title="Tekstgeneratie"
-        description="Prompt en model waarmee de blogtekst geschreven wordt."
+        description="Prompt en denkdiepte waarmee Claude de blogtekst schrijft."
       >
         <SettingsField
           label="Systemprompt"
@@ -161,17 +157,23 @@ export function BlogGenerationSettings() {
           />
         </SettingsField>
 
-        <div className="grid gap-5 sm:grid-cols-2">
-          <SettingsField label="Model" htmlFor="model">
-            <Input
-              id="model"
-              placeholder={settings.effective_model}
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            />
-          </SettingsField>
+        <p className="text-sm text-muted-foreground">
+          Het Claude-model stel je voor het hele bureau in op{" "}
+          <Link
+            href="/dashboard/settings/ai-models"
+            className="underline underline-offset-4 hover:text-foreground"
+          >
+            AI-modellen
+          </Link>
+          .
+        </p>
 
-          <SettingsField label="Reasoning effort" htmlFor="reasoning-effort">
+        <div className="grid gap-5 sm:grid-cols-2">
+          <SettingsField
+            label="Denkdiepte"
+            htmlFor="reasoning-effort"
+            hint="Hoe lang Claude nadenkt voordat het schrijft."
+          >
             <select
               id="reasoning-effort"
               className={fieldClassName}
@@ -190,7 +192,7 @@ export function BlogGenerationSettings() {
           <SettingsField
             label="Max output tokens"
             htmlFor="max-output-tokens"
-            hint={`Standaard: ${settings.effective_max_output_tokens}`}
+            hint={`Standaard: ${settings.effective_max_output_tokens}. Het denken van Claude telt mee in deze grens, dus houd hem ruim (minimaal 8000).`}
           >
             <Input
               id="max-output-tokens"
@@ -206,7 +208,7 @@ export function BlogGenerationSettings() {
 
       <SettingsSection
         title="Afbeeldingen"
-        description="De automatisch gegenereerde hero-/uitgelichte afbeelding (16:9)."
+        description="De automatisch gegenereerde hero-/uitgelichte afbeelding (16:9). Afbeeldingen maakt OpenAI."
       >
         <SettingsField
           label="Stijl-instructie"

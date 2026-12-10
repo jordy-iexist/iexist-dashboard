@@ -3,7 +3,6 @@
 `parse_structured` is nep; geen netwerk.
 """
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app.features.keywords.services import research_ai
@@ -91,7 +90,7 @@ class GroupThemesTest(unittest.TestCase):
         call = Mock(return_value=AnthropicResult(parsed=parsed, usage={"input_tokens": 10, "output_tokens": 5},
                                                  model="claude-sonnet-5-5"))
         with patch.object(ai.claude, "parse_structured", call), \
-                patch.object(research_ai, "settings", SimpleNamespace(research_model="claude-sonnet-5-5")):
+                patch.object(research_ai, "resolve_model", return_value="claude-sonnet-5-5"):
             grouping, usage, model = ai.group_themes(items("webdesign", "iets"), services=SERVICES,
                                                      company_type="Bureau", service_area="Utrecht")
         self.assertEqual((grouping.assignment, usage, model),

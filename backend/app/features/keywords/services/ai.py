@@ -11,7 +11,7 @@ Zoekwoorden › Zoekwoordkansen gebruikt `assign_keywords` ook (dienst per kans)
 eigen aanroep:
 4. `group_keywords` (effort low): de twijfelgevallen samenvoegen die op één pagina horen.
 
-Model: `settings.competitor_overview_model`. Elke functie geeft `(resultaat, usage, model)`
+Model: `resolve_model("competitor_overview")`. Elke functie geeft `(resultaat, usage, model)`
 terug (`usage`/`model` uit `AnthropicResult`, voor `add_usage`) en gooit
 `AnthropicServiceError`, ook bij `not_configured`: de worker kijkt vooraf zelf of Claude is
 ingesteld. Volgnummers in plaats van teksten: wat Claude terugstuurt wordt in code gecontroleerd
@@ -29,7 +29,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.competitor_analysis.services.brief_agent import _safe
 from app.features.keywords.schemas import (
     SUMMARY_POINTS,
@@ -42,6 +41,7 @@ from app.features.keywords.schemas import (
 )
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 CLASSIFY_EFFORT = "low"
 ASSIGN_EFFORT = "low"
@@ -64,9 +64,9 @@ MAX_PARAGRAPH_CHARS = 900
 MAX_POINT_CHARS = 240
 
 
-def overview_model() -> str | None:
-    """Het model van dit scherm; leeg = het standaardmodel van de client."""
-    return (getattr(settings, "competitor_overview_model", "") or "").strip() or None
+def overview_model() -> str:
+    """Het model van dit scherm: de keuze op Instellingen › Bureau › AI-modellen."""
+    return resolve_model("competitor_overview")
 
 
 def _call(system: str, prompt: str, output_model: type[BaseModel], effort: str,

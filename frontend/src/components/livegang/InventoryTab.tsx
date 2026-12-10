@@ -57,13 +57,13 @@ function pagesLabel(count: number): string {
   return count === 1 ? "1 pagina" : `${formatCount(count)} pagina's`
 }
 
-const AI_REVIEW_EXPLAINER =
+export const AI_REVIEW_EXPLAINER =
   "Claude leest de tekst van de gekozen pagina's en controleert spelling, AI-gehalte (een inschatting) en relevantie. De uitkomst komt bij de actiepunten."
-const AI_REVIEW_UNAVAILABLE = "AI-beoordeling is niet beschikbaar: er is geen Claude-sleutel ingesteld op de server."
-const AI_REVIEW_RUNNING = "Er loopt al een AI-beoordeling."
+export const AI_REVIEW_UNAVAILABLE = "AI-beoordeling is niet beschikbaar: er is geen Claude-sleutel ingesteld op de server."
+export const AI_REVIEW_RUNNING = "Er loopt al een AI-beoordeling."
 
 /** Waarom een rij geen vinkje voor de AI-beoordeling heeft (alleen HTML-pagina's met status 200). */
-function notReviewableReason(page: LaunchScanPage): string {
+export function notReviewableReason(page: LaunchScanPage): string {
   if (page.status_code !== 200) {
     const status = page.status_code === null ? "Pagina niet geladen" : `Status ${page.status_code}`
     return `${status}: alleen pagina's met status 200 kunnen worden beoordeeld.`

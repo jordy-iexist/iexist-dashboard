@@ -31,11 +31,11 @@ from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.db.models import GoogleUpdate
 from app.features.google_updates.services.feed import as_utc, doc_urls, is_doc_url, parse_time
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +99,8 @@ def _clip(text: str, limit: int = MAX_DOC_CHARS) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…(ingekort)"
 
 
-def _model() -> str | None:
-    return (settings.google_updates_model or "").strip() or None
+def _model() -> str:
+    return resolve_model("google_updates")
 
 
 def _day(value: datetime | None) -> str | None:

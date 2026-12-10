@@ -1,7 +1,7 @@
 import {
+  Bot,
   FileText,
   Globe,
-  KeyRound,
   LayoutTemplate,
   type LucideIcon,
   User,
@@ -33,12 +33,6 @@ export const settingsNavGroups: SettingsNavGroup[] = [
         icon: User,
       },
       {
-        title: "OpenAI API key",
-        description: "Persoonlijke key voor blog- en SEO-functies",
-        href: "/dashboard/settings/openai",
-        icon: KeyRound,
-      },
-      {
         title: "WordPress sites",
         description: "Sites waar blogs naartoe gepubliceerd worden",
         href: "/dashboard/settings/wordpress",
@@ -46,15 +40,26 @@ export const settingsNavGroups: SettingsNavGroup[] = [
       },
       {
         title: "Blogs",
-        description: "Prompt, model en afbeeldingsgeneratie voor blogs",
+        description: "Prompt, denkdiepte en afbeeldingsgeneratie voor blogs",
         href: "/dashboard/settings/blogs",
         icon: FileText,
       },
       {
         title: "Landingspagina's",
-        description: "Prompt en model voor landingspagina's",
+        description: "Prompt en denkdiepte voor landingspagina's",
         href: "/dashboard/settings/landing-pages",
         icon: LayoutTemplate,
+      },
+    ],
+  },
+  {
+    title: "Bureau",
+    items: [
+      {
+        title: "AI-modellen",
+        description: "Claude-model per AI-functie, voor het hele bureau",
+        href: "/dashboard/settings/ai-models",
+        icon: Bot,
       },
     ],
   },

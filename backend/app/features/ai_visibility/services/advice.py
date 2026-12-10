@@ -1,7 +1,7 @@
 """Advies (AI) op het scherm AI-zichtbaarheid: 3–5 concrete stappen om vaker genoemd te worden.
 
 Draait in de taak `worker/refresh.py` na de analyse en `compute.build_data`, met één
-`parse_structured`-aanroep (`AdviceOut`, model `anthropic_ai_visibility_model`, effort low).
+`parse_structured`-aanroep (`AdviceOut`, model `resolve_model("ai_visibility")`, effort low).
 
 - Invoer: een compacte samenvatting (`summarize`) van de net berekende `data` en `answers`: KPI's,
   platforms, de top-bronnen met hun aandeel, de eigen geciteerde pagina's, de concurrenten volgens
@@ -34,13 +34,13 @@ from typing import Any, Literal
 from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.ai_visibility.services import compute
 from app.features.competitor_analysis.schemas import AiUsage
 from app.features.competitor_analysis.services.insights import add_usage
 from app.features.customers.profile import CustomerProfile
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +78,8 @@ MESSAGES: dict[str, str] = {
 }
 
 
-def _model() -> str | None:
-    return (settings.anthropic_ai_visibility_model or "").strip() or None
+def _model() -> str:
+    return resolve_model("ai_visibility")
 
 
 def _now_iso() -> str:

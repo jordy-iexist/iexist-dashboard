@@ -1,17 +1,18 @@
 // Subpagina's van de SEO/GEO-scan van een klant: fase 1 t/m 4, Monitor en Aanpassingen.
-// Eén lijst voor het menu, de fasekaarten in de kop en het doorsturen van oude adressen.
+// Eén lijst voor de fasebalk boven de scan, de kop van de fase en het doorsturen van oude adressen.
+// `barTitle` is de korte naam in de fasebalk ("1 · Nulmeting").
 // Vrij van React en iconen, zodat server, client en `active-customer.ts` dit kunnen importeren.
 
 export const SEO_GEO_BASE_URL = "/dashboard/livegang/seo-geo"
 
 export const SEO_GEO_SECTIONS = [
-  { slug: "nulmeting", phase: 1, title: "Nulmeting & AI scan", menuTitle: "1. Nulmeting & AI scan" },
-  { slug: "geo-checklist", phase: 2, title: "GEO/SEO-checklist", menuTitle: "2. GEO/SEO-checklist" },
-  { slug: "content", phase: 3, title: "Content & onpage", menuTitle: "3. Content & onpage" },
-  { slug: "kwartaal", phase: 4, title: "Kwartaal GEO", menuTitle: "4. Kwartaal GEO" },
+  { slug: "nulmeting", phase: 1, title: "Nulmeting & AI scan", menuTitle: "1. Nulmeting & AI scan", barTitle: "Nulmeting" },
+  { slug: "geo-checklist", phase: 2, title: "GEO/SEO-checklist", menuTitle: "2. GEO/SEO-checklist", barTitle: "GEO-checklist" },
+  { slug: "content", phase: 3, title: "Content & onpage", menuTitle: "3. Content & onpage", barTitle: "Content" },
+  { slug: "kwartaal", phase: 4, title: "Kwartaal GEO", menuTitle: "4. Kwartaal GEO", barTitle: "Kwartaal" },
   // Doorlopend en per pagina: geen fasenummer, altijd bereikbaar.
-  { slug: "monitor", phase: null, title: "Monitor", menuTitle: "Monitor" },
-  { slug: "aanpassingen", phase: null, title: "Aanpassingen", menuTitle: "Aanpassingen" },
+  { slug: "monitor", phase: null, title: "Monitor", menuTitle: "Monitor", barTitle: "Monitor" },
+  { slug: "aanpassingen", phase: null, title: "Aanpassingen", menuTitle: "Aanpassingen", barTitle: "Aanpassingen" },
 ] as const
 
 export type SeoGeoSection = (typeof SEO_GEO_SECTIONS)[number]

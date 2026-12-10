@@ -1,18 +1,30 @@
-import json
-import re
+"""Metatitel en -omschrijving per pagina via Claude (`parse_structured`).
 
-from app.core.config import settings
-from app.services.openai import (
-    create_response,
-    model_supports_reasoning,
-    response_output_text,
-)
+Het model staat bureaubreed op Instellingen › Bureau › AI-modellen (functie `seo_meta`).
+"""
+from typing import Any
+
+from pydantic import BaseModel, Field
+
 from app.features.seo_meta.services.types import MetaSuggestion
+from app.services.ai_models import resolve_model
+from app.services.anthropic import parse_structured
 
 SYSTEM_PROMPT = (
     "Je bent een senior SEO-copywriter. "
     "Schrijf heldere, natuurlijke en klikwaardige metadata in het Nederlands."
 )
+
+# Korte taak: weinig denkwerk. De denkruimte telt mee in max_tokens.
+SEO_META_EFFORT = "low"
+SEO_META_MAX_TOKENS = 4000
+
+
+class MetaSuggestionOutput(BaseModel):
+    """Antwoord van Claude; dezelfde sleutels als het oude JSON-contract (`title`, `description`)."""
+
+    title: str = Field(description="De voorgestelde meta title (alleen de tekst).")
+    description: str = Field(description="De voorgestelde meta description (alleen de tekst).")
 
 
 def _normalize_text(value: object) -> str:
@@ -27,44 +39,6 @@ def _trim_to_limit(value: str, max_chars: int) -> str:
     if " " in trimmed:
         trimmed = trimmed.rsplit(" ", 1)[0].strip()
     return trimmed
-
-
-def _parse_json_response(output_text: str) -> dict[str, str]:
-    text = str(output_text or "").strip()
-    if not text:
-        return {}
-
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            return {str(k): str(v) for k, v in parsed.items()}
-    except json.JSONDecodeError:
-        pass
-
-    match = re.search(r"\{[\s\S]*\}", text)
-    if match:
-        try:
-            parsed = json.loads(match.group(0))
-            if isinstance(parsed, dict):
-                return {str(k): str(v) for k, v in parsed.items()}
-        except json.JSONDecodeError:
-            pass
-
-    lines = text.splitlines()
-    title = ""
-    description = ""
-    for line in lines:
-        lowered = line.lower()
-        if lowered.startswith("title:"):
-            title = line.split(":", 1)[1].strip()
-        if lowered.startswith("description:"):
-            description = line.split(":", 1)[1].strip()
-    result: dict[str, str] = {}
-    if title:
-        result["title"] = title
-    if description:
-        result["description"] = description
-    return result
 
 
 def _fallback_title(*, current_title: str | None, h1: str | None, path: str) -> str:
@@ -94,8 +68,6 @@ def _fallback_description(
 
 def generate_meta_suggestion(
     *,
-    user_id: str,
-    model: str,
     title_max_chars: int,
     description_max_chars: int,
     page_url: str,
@@ -104,10 +76,16 @@ def generate_meta_suggestion(
     current_description: str | None,
     h1: str | None,
     content_excerpt: str | None,
+    model: str | None = None,
+    client: Any = None,
 ) -> MetaSuggestion:
+    """Vraag Claude om een title en description; daarna terugval en inkorten tot de limieten.
+
+    `model`: None = `resolve_model("seo_meta")`. `client` is alleen voor tests. Gooit
+    `AnthropicServiceError` bij een API-fout of een onbruikbaar antwoord.
+    """
     prompt = (
-        "Genereer een SEO meta title en meta description als geldig JSON object met exact deze keys: "
-        '{"title": "...", "description": "..."}.\n'
+        "Genereer een SEO meta title en meta description.\n"
         f"- Doel URL: {page_url}\n"
         f"- Pad: {path}\n"
         f"- Huidige title: {current_title or '(leeg)'}\n"
@@ -119,22 +97,19 @@ def generate_meta_suggestion(
         "- Vermijd clickbait en onwaarheden."
     )
 
-    response = create_response(
-        user_id=user_id,
-        model=model,
-        instructions=SYSTEM_PROMPT,
-        input=prompt,
-        max_output_tokens=350,
-        reasoning=(
-            {"effort": settings.openai_seo_meta_reasoning_effort}
-            if model_supports_reasoning(model)
-            else None
-        ),
+    result = parse_structured(
+        system=SYSTEM_PROMPT,
+        prompt=prompt,
+        output_model=MetaSuggestionOutput,
+        effort=SEO_META_EFFORT,
+        max_tokens=SEO_META_MAX_TOKENS,
+        model=model or resolve_model("seo_meta"),
+        client=client,
     )
-    parsed = _parse_json_response(response_output_text(response))
+    parsed = result.parsed
 
-    raw_title = _normalize_text(parsed.get("title", ""))
-    raw_description = _normalize_text(parsed.get("description", ""))
+    raw_title = _normalize_text(parsed.title)
+    raw_description = _normalize_text(parsed.description)
 
     if not raw_title:
         raw_title = _fallback_title(

@@ -44,13 +44,13 @@ from typing import Any, Callable, Literal
 from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import settings
 from app.features.ai_visibility.services import compute
 from app.features.competitor_analysis.schemas import AiUsage
 from app.features.competitor_analysis.services.insights import add_usage
 from app.features.launch_checklist.services.prt_enrich import PLATFORM_LABELS
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +86,8 @@ MESSAGES: dict[str, str] = {
 }
 
 
-def _model() -> str | None:
-    return (settings.anthropic_ai_visibility_model or "").strip() or None
+def _model() -> str:
+    return resolve_model("ai_visibility")
 
 
 def _now_iso() -> str:

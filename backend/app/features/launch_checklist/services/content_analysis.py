@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from app.agents import AGENTS, run_agent
@@ -38,6 +39,7 @@ from app.features.launch_checklist.services.pixel_width import (
     fits_title,
     title_width,
 )
+from app.services.anthropic import AnthropicServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +204,10 @@ def _links_prompt(page: LaunchContentPage, brief: str, keys: list[str], images: 
     return "\n".join(parts)
 
 
+# Bij deze fouten heeft een tweede poging zonder afbeeldingen geen zin.
+_NO_TEXT_RETRY_CODES = frozenset({"not_configured", "unauthorized", "forbidden", "rate_limited"})
+
+
 def _run_links(
     page: LaunchContentPage, brief: str, keys: list[str], *, user_id: str, ctx: Any, usage: Usage,
     warnings: list[str],
@@ -221,7 +227,17 @@ def _run_links(
             )
             usage.add(result)
             return _clean_suggestions(result.parsed().get("suggestions"), keys)
-        except Exception as exc:  # afbeelding niet op te halen door het model: zonder beeld verder
+        except SoftTimeLimitExceeded:
+            raise
+        except AnthropicServiceError as exc:
+            # Zonder (geldige) sleutel of bij een limiet helpt het zonder beeld ook niet. Een
+            # onbereikbare afbeeldings-URL geeft een 400 ("Ongeldig verzoek"): dan zonder beeld verder.
+            if exc.code in _NO_TEXT_RETRY_CODES:
+                raise
+            logger.warning("Vision faalde voor %s: %s", page.url, exc)
+            warnings.append(f"{page.path}: afbeeldingen konden niet worden bekeken; alt-teksten op basis van context.")
+            prompt += "\n\nLet op: de afbeeldingen konden niet worden meegestuurd. Baseer je op bestandsnaam en context."
+        except Exception as exc:  # bv. onbruikbaar antwoord met beeld: zonder beeld verder
             logger.warning("Vision faalde voor %s: %s", page.url, exc)
             warnings.append(f"{page.path}: afbeeldingen konden niet worden bekeken; alt-teksten op basis van context.")
             prompt += "\n\nLet op: de afbeeldingen konden niet worden meegestuurd. Baseer je op bestandsnaam en context."

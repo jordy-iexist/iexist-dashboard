@@ -652,6 +652,16 @@ def blocked_warning(records: list[PageRecord]) -> str | None:
     return None
 
 
+def blocked_summary(records: list[PageRecord]) -> dict[str, int] | None:
+    """Cijfers bij de melding van `blocked_warning` (voor `summary_stats["blocked"]`):
+    tegengehouden pagina's (geweigerde verbindingen meegeteld), totaal en het aantal
+    verbroken verbindingen. None als er geen blokkade-melding is."""
+    if blocked_warning(records) is None:
+        return None
+    blocked, total = blocked_ratio(records)
+    return {"pages": blocked, "total": total, "refused": refused_count(records)}
+
+
 def _probe_refused(variant: dict[str, Any] | None) -> bool:
     """De https-probe kreeg geen antwoord, en niet door een certificaatfout."""
     return bool(variant) and not variant.get("cert_error") and \

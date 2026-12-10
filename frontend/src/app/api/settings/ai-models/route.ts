@@ -12,7 +12,7 @@ export async function GET() {
     return NextResponse.json({ error: "Niet ingelogd." }, { status: 401 })
   }
 
-  const response = await fetch(`${getBackendApiUrl()}/api/settings/openai`, {
+  const response = await fetch(`${getBackendApiUrl()}/api/settings/ai-models`, {
     headers: { Authorization: authorization },
     cache: "no-store",
   })
@@ -20,7 +20,7 @@ export async function GET() {
   if (!response.ok) {
     const error = await readBackendError(
       response,
-      "Kon OpenAI instellingen niet ophalen."
+      "Kon de AI-modellen niet ophalen."
     )
     return NextResponse.json({ error }, { status: response.status })
   }
@@ -42,7 +42,7 @@ export async function PUT(request: NextRequest) {
     )
   }
 
-  const response = await fetch(`${getBackendApiUrl()}/api/settings/openai`, {
+  const response = await fetch(`${getBackendApiUrl()}/api/settings/ai-models`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -54,7 +54,7 @@ export async function PUT(request: NextRequest) {
   if (!response.ok) {
     const error = await readBackendError(
       response,
-      "Kon OpenAI instellingen niet opslaan."
+      "Kon de AI-modellen niet opslaan."
     )
     return NextResponse.json({ error }, { status: response.status })
   }

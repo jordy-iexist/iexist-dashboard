@@ -1,12 +1,12 @@
 "use client"
 
-import { ChevronLeft, ChevronRight, ExternalLink } from "lucide-react"
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { SectionTitle } from "@/components/livegang/comparison-parts"
-import { CompactStat, Pill, SEGMENTED, StatGrid, type Tone } from "@/components/livegang/shared"
+import { Card, CardHeader, Dot, FilterSelect, Tile, type DotTone } from "@/components/livegang/scan/ui"
 import {
   apiFetch,
   formatCount,
@@ -22,10 +22,20 @@ import { cn } from "@/lib/utils"
 
 const PAGE_SIZE = 50
 
-const KIND_LABELS: Record<ScanChangedPage["kind"], { label: string; tone: Tone; hint?: string }> = {
+const KIND_LABELS: Record<ScanChangedPage["kind"], { label: string; tone: DotTone; hint?: string }> = {
   changed: { label: "Gewijzigd", tone: "blue" },
   new: { label: "Nieuw", tone: "green", hint: "Staat alleen in deze nulmeting." },
   removed: { label: "Verdwenen", tone: "amber", hint: "Stond alleen in de vorige nulmeting." },
+}
+
+/** Soort wijziging als stip + woord. */
+function KindLabel({ tone, label }: { tone: DotTone; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+      <Dot tone={tone} />
+      {label}
+    </span>
+  )
 }
 
 /** Velden met lange tekst: oud en nieuw onder elkaar in plaats van naast elkaar. */
@@ -142,8 +152,8 @@ function ChangeValue({ change }: { change: ScanPageChange }) {
 function PageChanges({ page }: { page: ScanChangedPage }) {
   const kind = KIND_LABELS[page.kind]
   return (
-    <li className="space-y-2 px-4 py-3 text-[13px]">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <li className="space-y-2 px-5 py-3 text-[13px]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <a
           href={page.url}
           target="_blank"
@@ -154,13 +164,13 @@ function PageChanges({ page }: { page: ScanChangedPage }) {
           <span className="truncate">{page.path || page.url}</span>
           <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
         </a>
-        <Pill tone={kind.tone}>{kind.label}</Pill>
+        <KindLabel tone={kind.tone} label={kind.label} />
         {kind.hint && <span className="text-xs text-muted-foreground">{kind.hint}</span>}
       </div>
       {page.changes.length > 0 && (
         <ul className="space-y-2">
           {page.changes.map((change, index) => (
-            <li key={`${change.field}-${index}`} className="grid gap-x-4 gap-y-1 sm:grid-cols-[14rem_minmax(0,1fr)]">
+            <li key={`${change.field}-${index}`} className="grid gap-x-4 gap-y-1 sm:grid-cols-[16rem_minmax(0,1fr)]">
               <span className="font-medium">
                 <CodeLabel code={change.code} label={change.label} />
               </span>
@@ -217,61 +227,68 @@ function SitemapCount({ item }: { item: ScanSiteChange }) {
   )
 }
 
-function SiteChanges({ items }: { items: ScanSiteChange[] }) {
+function robotsSummary(added: number, removed: number): string {
+  const parts: string[] = []
+  if (added) parts.push(`${added} ${added === 1 ? "regel" : "regels"} toegevoegd`)
+  if (removed) parts.push(`${removed} ${removed === 1 ? "regel" : "regels"} verwijderd`)
+  return parts.length ? `${parts.join(", ")}.` : "Geen regels toegevoegd of verwijderd."
+}
+
+function SiteChangeRow({ item }: { item: ScanSiteChange }) {
+  const added = item.added ?? []
+  const removed = item.removed ?? []
+  const status = (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground sm:justify-end">
+      <Dot tone={item.changed ? "blue" : "muted"} />
+      {item.changed ? "Gewijzigd" : "Ongewijzigd"}
+    </span>
+  )
+  const label = (
+    <>
+      <span className="text-muted-foreground tabular-nums">{item.code ?? ""}</span>
+      <span className="font-medium">{item.label}</span>
+    </>
+  )
+  const grid = "grid gap-x-4 gap-y-1 px-5 py-3 text-[13px] sm:grid-cols-[3.5rem_minmax(0,14rem)_minmax(0,1fr)_auto] sm:items-baseline"
+
+  if (item.field === "robots_txt" && item.changed) {
+    return (
+      <li>
+        <Collapsible className="group/robots">
+          <div className={grid}>
+            {label}
+            <span className="flex flex-wrap items-baseline gap-x-3">
+              <span>{robotsSummary(added.length, removed.length)}</span>
+              {(added.length > 0 || removed.length > 0) && (
+                <CollapsibleTrigger className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:text-primary focus-visible:rounded-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
+                  Verschil bekijken
+                  <ChevronDown
+                    className="size-3.5 transition-transform group-data-[state=open]/robots:rotate-180"
+                    aria-hidden="true"
+                  />
+                </CollapsibleTrigger>
+              )}
+            </span>
+            {status}
+          </div>
+          <CollapsibleContent className="px-5 pb-3">
+            <RobotsDiff added={added} removed={removed} />
+          </CollapsibleContent>
+        </Collapsible>
+      </li>
+    )
+  }
+
   return (
-    <section className="space-y-2">
-      <SectionTitle>Sitebreed</SectionTitle>
-      <ul className="divide-y rounded-xl border bg-card">
-        {items.map((item) => (
-          <li key={item.field} className="space-y-2 px-4 py-3 text-[13px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium">
-                <CodeLabel code={item.code} label={item.label} />
-              </span>
-              <Pill tone={item.changed ? "blue" : "muted"}>{item.changed ? "Gewijzigd" : "Ongewijzigd"}</Pill>
-            </div>
-            {item.field === "robots_txt" && item.changed && (
-              <RobotsDiff added={item.added ?? []} removed={item.removed ?? []} />
-            )}
-            {item.field === "sitemap_urls" && <SitemapCount item={item} />}
-          </li>
-        ))}
-      </ul>
-    </section>
+    <li className={grid}>
+      {label}
+      <span className="min-w-0">{item.field === "sitemap_urls" ? <SitemapCount item={item} /> : null}</span>
+      {status}
+    </li>
   )
 }
 
-function FilterButton({
-  active,
-  disabled,
-  onClick,
-  children,
-}: {
-  active: boolean
-  disabled?: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        SEGMENTED.item,
-        active ? SEGMENTED.active : SEGMENTED.inactive,
-        disabled && "cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground"
-      )}
-    >
-      {children}
-    </button>
-  )
-}
-
-function Count({ value }: { value: number }) {
-  return <span className="ml-1.5 tabular-nums opacity-70">· {formatCount(value)}</span>
-}
+type FilterValue = ScanChangeFilter | "all"
 
 /**
  * Tabblad Wijzigingen: wat er per pagina is veranderd ten opzichte van de vorige voltooide
@@ -298,11 +315,6 @@ export function ScanChangesTab({ scanId }: { scanId: string }) {
     }
   }, [scanId, field, offset])
 
-  function toggleFilter(next: ScanChangeFilter) {
-    setField((current) => (current === next ? null : next))
-    setOffset(0)
-  }
-
   if (!data) {
     return error ? (
       <Notice tone="red">{error}</Notice>
@@ -314,9 +326,9 @@ export function ScanChangesTab({ scanId }: { scanId: string }) {
   const previous = data.previous_scan
   if (!previous) {
     return (
-      <div className="rounded-xl border bg-card px-6 py-8 text-center text-[13px] text-muted-foreground">
+      <Card className="px-6 py-8 text-center text-[13px] text-muted-foreground">
         Er is nog geen eerdere nulmeting om mee te vergelijken. Na de volgende nulmeting staan hier de wijzigingen.
-      </div>
+      </Card>
     )
   }
 
@@ -325,105 +337,119 @@ export function ScanChangesTab({ scanId }: { scanId: string }) {
   // Na een mislukt verzoek tonen we de fout in plaats van een lijst die blijft "laden".
   const loading = data.request !== request && !error
 
+  const filterOptions: { value: FilterValue; label: string; disabled?: boolean }[] = [
+    { value: "all", label: `alle wijzigingen (${formatCount(allPages)})` },
+    ...summary.by_field.map((entry) => ({
+      value: entry.field as FilterValue,
+      label: `${entry.code ? `${entry.code} ` : ""}${entry.label} (${formatCount(entry.count)})`,
+      disabled: entry.count === 0,
+    })),
+    { value: "new", label: `nieuwe pagina's (${formatCount(summary.pages_new)})`, disabled: summary.pages_new === 0 },
+    {
+      value: "removed",
+      label: `verdwenen pagina's (${formatCount(summary.pages_removed)})`,
+      disabled: summary.pages_removed === 0,
+    },
+  ]
+
   return (
-    <div className="space-y-6">
-      <div className="space-y-3">
-        <p className="text-[13px] text-muted-foreground">
-          Vergeleken met de nulmeting van{" "}
-          <span className="font-medium text-foreground">{formatDateTime(previous.completed_at)}</span> (
-          {formatCount(previous.pages)} pagina&apos;s). Dit zijn geen actiepunten, alleen wat er sindsdien is veranderd.
-        </p>
-        <StatGrid className="sm:grid-cols-3">
-          <CompactStat label="Gewijzigde pagina's" value={formatCount(summary.pages_changed)} />
-          <CompactStat label="Nieuwe pagina's" value={formatCount(summary.pages_new)} />
-          <CompactStat label="Verdwenen pagina's" value={formatCount(summary.pages_removed)} />
-        </StatGrid>
+    <div className="space-y-5">
+      <p className="text-[13px] text-muted-foreground">
+        Vergeleken met de nulmeting van{" "}
+        <span className="font-medium text-foreground">{formatDateTime(previous.completed_at)}</span>{" "}
+        ({formatCount(previous.pages)} pagina&apos;s). Dit zijn geen actiepunten: je ziet hier alleen wat er sinds de
+        vorige scan is veranderd.
+      </p>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Tile
+          label="Gewijzigde pagina's"
+          value={formatCount(summary.pages_changed)}
+          hint="title, meta, H1, canonical, redirect, indexeerbaarheid of tekst"
+        />
+        <Tile label="Nieuwe pagina's" value={formatCount(summary.pages_new)} hint="stonden niet in de vorige nulmeting" />
+        <Tile
+          label="Verdwenen pagina's"
+          value={formatCount(summary.pages_removed)}
+          hint="stonden er de vorige keer wel"
+        />
       </div>
 
-      {data.site.length > 0 && <SiteChanges items={data.site} />}
+      {data.site.length > 0 && (
+        <Card flush>
+          <CardHeader title="Sitebreed" />
+          <ul className="divide-y">
+            {data.site.map((item) => (
+              <SiteChangeRow key={item.field} item={item} />
+            ))}
+          </ul>
+        </Card>
+      )}
 
       <section className="space-y-3">
-        <SectionTitle>Per pagina</SectionTitle>
-
-        {allPages > 0 && (
-          <div role="group" aria-label="Filter op soort wijziging" className={SEGMENTED.container}>
-            <FilterButton
-              active={field === null}
-              onClick={() => {
-                setField(null)
+        <div className="flex flex-wrap items-center gap-3">
+          <h3 className="flex-1 text-[15px] font-semibold">Per pagina</h3>
+          {allPages > 0 && (
+            <FilterSelect<FilterValue>
+              label="Toon"
+              value={field ?? "all"}
+              options={filterOptions}
+              onChange={(next) => {
+                setField(next === "all" ? null : next)
                 setOffset(0)
               }}
-            >
-              Alle<Count value={allPages} />
-            </FilterButton>
-            {summary.by_field.map((entry) => (
-              <FilterButton
-                key={entry.field}
-                active={field === entry.field}
-                disabled={entry.count === 0}
-                onClick={() => toggleFilter(entry.field)}
-              >
-                {entry.code && <span className="mr-1.5 tabular-nums opacity-70">{entry.code}</span>}
-                {entry.label}
-                <Count value={entry.count} />
-              </FilterButton>
-            ))}
-            <FilterButton active={field === "new"} disabled={summary.pages_new === 0} onClick={() => toggleFilter("new")}>
-              Nieuwe pagina&apos;s<Count value={summary.pages_new} />
-            </FilterButton>
-            <FilterButton
-              active={field === "removed"}
-              disabled={summary.pages_removed === 0}
-              onClick={() => toggleFilter("removed")}
-            >
-              Verdwenen pagina&apos;s<Count value={summary.pages_removed} />
-            </FilterButton>
-          </div>
-        )}
+            />
+          )}
+        </div>
 
         {error && <Notice tone="red">{error}</Notice>}
 
-        <ul
-          aria-busy={loading}
-          className={cn("divide-y overflow-hidden rounded-xl border bg-card transition-opacity", loading && "opacity-60")}
-        >
-          {data.pages.map((page) => (
-            <PageChanges key={`${page.kind}:${page.url}`} page={page} />
-          ))}
-          {data.pages.length === 0 && (
-            <li className="px-6 py-8 text-center text-[13px] text-muted-foreground">
-              {field
-                ? "Geen pagina's voor dit filter."
-                : "Geen pagina's gewijzigd, toegevoegd of verdwenen sinds de vorige nulmeting."}
-            </li>
-          )}
-        </ul>
+        <Card flush className={cn("overflow-hidden transition-opacity", loading && "opacity-60")}>
+          <ul aria-busy={loading} className="divide-y">
+            {data.pages.map((page) => (
+              <PageChanges key={`${page.kind}:${page.url}`} page={page} />
+            ))}
+            {data.pages.length === 0 && (
+              <li className="px-6 py-8 text-center text-[13px] text-muted-foreground">
+                {field
+                  ? "Geen pagina's voor dit filter."
+                  : "Geen pagina's gewijzigd, toegevoegd of verdwenen sinds de vorige nulmeting."}
+              </li>
+            )}
+          </ul>
 
-        {data.total > PAGE_SIZE && (
-          <div className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
-            <span>
-              {offset + 1}–{Math.min(offset + PAGE_SIZE, data.total)} van {data.total}
-            </span>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="Vorige pagina's"
-              disabled={offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="Volgende pagina's"
-              disabled={offset + PAGE_SIZE >= data.total}
-              onClick={() => setOffset(offset + PAGE_SIZE)}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
-        )}
+          {data.total > 0 && (
+            <div className="flex items-center justify-between gap-2 border-t px-5 py-2 text-[13px] text-muted-foreground">
+              <span>
+                {data.total > PAGE_SIZE
+                  ? `${offset + 1}–${Math.min(offset + PAGE_SIZE, data.total)} van ${formatCount(data.total)} pagina's`
+                  : `${formatCount(data.total)} ${data.total === 1 ? "pagina" : "pagina's"}`}
+              </span>
+              {data.total > PAGE_SIZE && (
+                <span className="flex items-center gap-1">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Vorige pagina's"
+                    disabled={offset === 0}
+                    onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                  >
+                    <ChevronLeft />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Volgende pagina's"
+                    disabled={offset + PAGE_SIZE >= data.total}
+                    onClick={() => setOffset(offset + PAGE_SIZE)}
+                  >
+                    <ChevronRight />
+                  </Button>
+                </span>
+              )}
+            </div>
+          )}
+        </Card>
       </section>
     </div>
   )

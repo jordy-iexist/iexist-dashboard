@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.agents.base import Agent
 from app.agents.content_common import PRINCIPLES, suggestion_schema
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 ITEM_KEYS = ["c3_meta_title", "c3_meta_description"]
 
@@ -29,9 +29,10 @@ def build_content_meta_agent() -> Agent:
         name="content_meta",
         instructions=INSTRUCTIONS,
         tools=[],
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_content_analysis"),
         max_steps=1,
-        max_output_tokens=1500,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=8000,
         reasoning_effort="low",
         output_schema=suggestion_schema(ITEM_KEYS),
     )

@@ -1,11 +1,20 @@
+"""Landingspagina's via Claude (`create_text`), met doorschrijven als de tekst is afgekapt.
+
+Doorschrijven: de oorspronkelijke opdracht gaat opnieuw mee in een nieuw user-bericht, samen
+met het laatste stuk tekst (geen prefill). Het model staat bureaubreed op Instellingen ›
+Bureau › AI-modellen (functie `landing_page`).
+"""
 import logging
 import re
 from dataclasses import dataclass
 
-from app.core.config import settings
-from app.services.openai import create_response, model_supports_reasoning
+from app.services.ai_models import resolve_model
+from app.services.anthropic import TextResult, create_text
 
-DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS = 20000
+# De denkruimte van Claude telt mee in max_tokens: vandaar een ruime standaard en een ondergrens.
+DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS = 32000
+MIN_LANDING_PAGE_MAX_OUTPUT_TOKENS = 8000
+LANDING_PAGE_REASONING_EFFORTS = ("low", "medium", "high")
 DEFAULT_LANDING_PAGE_REASONING_EFFORT = "medium"
 LANDING_PAGE_END_MARKER = "<!-- END_LANDING_PAGE -->"
 MIN_LANDING_PAGE_BODY_WORDS = 300
@@ -65,7 +74,10 @@ _LEADING_H1_REGEX = re.compile(r"^#\s+[^\n]+\n?")
 _HEADING_REGEX = re.compile(r"^#{1,3}\s+\S+", re.MULTILINE)
 _FAQ_REGEX = re.compile(r"^#{2,3}\s+.*\bfaq\b|veelgestelde vragen", re.IGNORECASE | re.MULTILINE)
 _FAQ_QUESTION_HEADING_REGEX = re.compile(r"^#{2,4}\s+.+\?\s*$", re.MULTILINE)
-_SENTENCE_END_RE = re.compile(r"[.!?:]\s*\n")
+# Einde van een zin: leesteken gevolgd door witruimte of het einde van de tekst. (Eerder
+# alleen gevolgd door een newline: dan gold een complete laatste regel zonder newline als
+# afgebroken en ging een hele alinea terug naar het model.)
+_SENTENCE_END_RE = re.compile(r"[.!?:](?=\s|$)")
 
 
 @dataclass
@@ -73,54 +85,44 @@ class LandingPageGenerationResult:
     text: str
     attempts: int
     was_continued: bool
-    total_reasoning_tokens: int
 
 
 class LandingPageOutputValidationError(ValueError):
-    """Raised when OpenAI returns an incomplete landing page."""
+    """Raised when Claude returns an incomplete landing page."""
 
 
-def _response_incomplete_reason(response) -> str:
-    if str(getattr(response, "status", "") or "").lower() != "incomplete":
-        return ""
-    incomplete_details = getattr(response, "incomplete_details", None)
-    if isinstance(incomplete_details, dict):
-        return str(incomplete_details.get("reason", "") or "")
-    return str(getattr(incomplete_details, "reason", "") or "")
+def effective_landing_page_reasoning_effort(value: str | None) -> str:
+    """Opgeslagen denkdiepte, of de standaard als die leeg/onbekend is (bv. een oude waarde als "minimal")."""
+    normalized = str(value or "").strip().lower()
+    return (
+        normalized
+        if normalized in LANDING_PAGE_REASONING_EFFORTS
+        else DEFAULT_LANDING_PAGE_REASONING_EFFORT
+    )
 
 
-def _extract_reasoning_tokens(response) -> int:
-    try:
-        return int(response.usage.output_tokens_details.reasoning_tokens)
-    except Exception:
-        return 0
+def effective_landing_page_max_output_tokens(value: int | None) -> int:
+    if value is None:
+        return DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS
+    return max(int(value), MIN_LANDING_PAGE_MAX_OUTPUT_TOKENS)
 
 
 def _create_landing_page_response(
     prompt: str,
     *,
-    user_id: str,
+    model: str,
     system_prompt: str | None,
-    model: str | None,
     reasoning_effort: str | None,
     max_output_tokens: int | None,
-):
-    effective_model = model or settings.openai_blog_model
-    return create_response(
-        user_id=user_id,
-        model=effective_model,
-        instructions=system_prompt or SYSTEM_PROMPT,
-        input=prompt,
-        max_output_tokens=(
-            max_output_tokens
-            if max_output_tokens is not None
-            else DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS
-        ),
-        reasoning=(
-            {"effort": reasoning_effort or DEFAULT_LANDING_PAGE_REASONING_EFFORT}
-            if model_supports_reasoning(effective_model)
-            else None
-        ),
+) -> TextResult:
+    return create_text(
+        system=system_prompt or SYSTEM_PROMPT,
+        prompt=prompt,
+        model=model,
+        effort=effective_landing_page_reasoning_effort(reasoning_effort),
+        max_tokens=effective_landing_page_max_output_tokens(max_output_tokens),
+        # Lange generatie: streamen, zodat de HTTP-timeout niet meespeelt.
+        stream=True,
     )
 
 
@@ -240,39 +242,36 @@ def _build_continuation_prompt(
 def generate_landing_page(
     prompt: str,
     *,
-    user_id: str,
     system_prompt: str | None = None,
-    model: str | None = None,
     reasoning_effort: str | None = None,
     max_output_tokens: int | None = None,
 ) -> LandingPageGenerationResult:
+    """Schrijf een landingspagina; gooit `AnthropicServiceError` bij API-fouten."""
     output_parts: list[str] = []
     current_prompt = prompt
     final_incomplete_reason = ""
-    total_reasoning_tokens = 0
     first_h1 = ""
+    # Eén keer per generatie: alle stukken komen van hetzelfde model.
+    model = resolve_model("landing_page")
 
     for attempt in range(1, MAX_LANDING_PAGE_CONTINUATIONS + 2):
         response = _create_landing_page_response(
             current_prompt,
-            user_id=user_id,
-            system_prompt=system_prompt,
             model=model,
+            system_prompt=system_prompt,
             reasoning_effort=reasoning_effort,
             max_output_tokens=max_output_tokens,
         )
-        output_text = str(getattr(response, "output_text", "") or "").strip()
+        output_text = (response.text or "").strip()
 
-        reasoning_tokens = _extract_reasoning_tokens(response)
-        total_reasoning_tokens += reasoning_tokens
-        usage = getattr(response, "usage", None)
+        usage = response.usage or {}
         logger.info(
-            "Landing page generation attempt %s/%s: usage input=%s output=%s reasoning=%s",
+            "Landing page generation attempt %s/%s: model=%s usage input=%s output=%s",
             attempt,
             MAX_LANDING_PAGE_CONTINUATIONS + 1,
-            getattr(usage, "input_tokens", "?") if usage else "?",
-            getattr(usage, "output_tokens", "?") if usage else "?",
-            reasoning_tokens,
+            response.model or model,
+            usage.get("input_tokens", "?"),
+            usage.get("output_tokens", "?"),
         )
 
         if output_text:
@@ -285,7 +284,8 @@ def generate_landing_page(
                     output_parts.append(sanitized)
 
         combined_output = _stitch_output_parts(output_parts)
-        incomplete_reason = _response_incomplete_reason(response)
+        # "max_output_tokens" (afgekapt) of "content_filter" (geweigerd); None = klaar.
+        incomplete_reason = response.incomplete_reason or ""
         final_incomplete_reason = incomplete_reason
 
         logger.info(
@@ -303,10 +303,10 @@ def generate_landing_page(
                 text=combined_output,
                 attempts=attempt,
                 was_continued=attempt > 1,
-                total_reasoning_tokens=total_reasoning_tokens,
             )
 
-        if attempt > MAX_LANDING_PAGE_CONTINUATIONS:
+        if attempt > MAX_LANDING_PAGE_CONTINUATIONS or incomplete_reason == "content_filter":
+            # Een weigering lost doorschrijven niet op.
             break
 
         # Trim to a clean boundary before building the continuation prompt so
@@ -329,13 +329,12 @@ def generate_landing_page(
             final_incomplete_reason,
         )
         raise LandingPageOutputValidationError(
-            f"openai_incomplete:{final_incomplete_reason or 'unknown'}"
+            f"claude_incomplete:{final_incomplete_reason or 'unknown'}"
         )
     return LandingPageGenerationResult(
         text=combined_output,
         attempts=MAX_LANDING_PAGE_CONTINUATIONS + 1,
         was_continued=True,
-        total_reasoning_tokens=total_reasoning_tokens,
     )
 
 

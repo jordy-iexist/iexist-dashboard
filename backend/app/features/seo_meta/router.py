@@ -19,13 +19,14 @@ from app.features.seo_meta.schemas import (
     WebsiteMetaLatestResponse,
 )
 from app.features.seo_meta.services import clamp_meta_page_limit, normalize_path_filters
-from app.features.settings.services import (
-    MissingUserOpenAIKeyError,
-    resolve_openai_api_key,
-)
+from app.services.anthropic import is_configured as claude_is_configured
 from app.worker.tasks import run_website_meta_optimization_task
 
 router = APIRouter(tags=["seo"])
+
+CLAUDE_NOT_CONFIGURED_MESSAGE = (
+    "Claude is niet gekoppeld: ANTHROPIC_API_KEY ontbreekt in de backend-configuratie."
+)
 
 
 def _row_to_dict(obj: Any) -> dict[str, Any]:
@@ -52,10 +53,8 @@ async def start_website_meta_run(
     )
     if not website:
         raise HTTPException(status_code=404, detail="Website niet gevonden.")
-    try:
-        resolve_openai_api_key(user_id, db)
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not claude_is_configured():
+        raise HTTPException(status_code=400, detail=CLAUDE_NOT_CONFIGURED_MESSAGE)
 
     running_meta = (
         db.query(WebsiteMetaRun)

@@ -2,15 +2,41 @@
 
 import { RefreshCw } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { ChangesNavProvider } from "@/components/livegang/ChangesWorkspace"
-import { MondayBoardSetting } from "@/components/livegang/MondayBoardSetting"
+import { PhaseBar, PhaseBarSkeleton } from "@/components/livegang/scan/PhaseBar"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { apiFetch, type LaunchScan } from "@/lib/launch-checklist"
+import {
+  ACTIVE_STATUSES,
+  apiFetch,
+  fetchScanOverview,
+  type LaunchScan,
+  type ScanOverview,
+  type ScanStatus,
+} from "@/lib/launch-checklist"
 import { seoGeoSlugForPhase, type SeoGeoPhase, type SeoGeoSlug } from "@/lib/seo-geo-sections"
-import { changesHref } from "@/lib/site-changes"
+import { changesHref, fetchPages, type PagesResponse } from "@/lib/site-changes"
+
+/** Nieuwste scan van één fase, voor de stand in de fasebalk. */
+export type PhaseScanInfo = {
+  /** Status van de nieuwste scan (geannuleerde tellen niet mee); null = nog geen scan. */
+  status: ScanStatus | null
+  /** De nieuwste scan loopt nog (of, bij fase 3, de AI-analyse erop). */
+  running: boolean
+  /** `completed_at` van de laatst voltooide scan; null = nog nooit voltooid. */
+  completedAt: string | null
+}
+
+function phaseScanInfo(scans: LaunchScan[], lastDone: LaunchScan | undefined): PhaseScanInfo {
+  const newest = scans.find((s) => s.status !== "canceled")
+  return {
+    status: newest?.status ?? null,
+    running: !!newest && ACTIVE_STATUSES.includes(newest.status),
+    completedAt: lastDone?.completed_at ?? null,
+  }
+}
 
 async function fetchPhaseState(customerId: string) {
   const query = `customer_website_id=${encodeURIComponent(customerId)}&limit=20`
@@ -35,6 +61,12 @@ async function fetchPhaseState(customerId: string) {
   const isOutdated = (scan: LaunchScan | undefined) =>
     !!scan && !!newest1 && scan.source_scan_id !== newest1.id
   return {
+    scans: {
+      1: phaseScanInfo(phase1, latest1),
+      2: phaseScanInfo(phase2, latest2),
+      3: phaseScanInfo(phase3, latest3),
+      4: phaseScanInfo(phase4, phase4.find((s) => s.status === "completed")),
+    } as Record<SeoGeoPhase, PhaseScanInfo>,
     done: {
       1: !!latest1,
       2: !!latest2,
@@ -84,6 +116,8 @@ type ScanPhases = {
   outdated: Record<number, boolean>
   /** Subpagina van de verste gestarte fase. */
   furthest: SeoGeoSlug
+  /** Nieuwste scan per fase (status, loopt hij, laatst voltooid). */
+  scans: Record<SeoGeoPhase, PhaseScanInfo>
   /** Fasestatus opnieuw ophalen (na een scan, of als een fase iets wijzigt). */
   refreshPhases: () => void
 }
@@ -97,9 +131,84 @@ export function useScanPhases(): ScanPhases {
   return value
 }
 
+/** Aantallen in de fasebalk ververst hooguit zo vaak, tenzij de fasestatus echt veranderd is. */
+const OVERVIEW_MIN_INTERVAL_MS = 30_000
+
 /**
- * Schil om de subpagina's van de SEO/GEO-scan van een klant (layout): de kop en de fasestatus.
- * Wisselen tussen de onderdelen gaat via het menu (SEO/GEO-scan in de zijbalk).
+ * Aantallen voor de fasebalk ("31 van 60 punten", Monitor, Aanpassingen). Los van de fasestatus en
+ * nooit blokkerend: zolang ze laden of als ophalen mislukt, toont de balk de stand zonder aantallen.
+ * - Aanpassingen (`fetchPages`, duur): één keer per bezoek en opnieuw bij een andere klant.
+ * - Overzicht (`fetchScanOverview`): bij het openen, en daarna via `refresh` na een ververste fasestatus;
+ *   direct als die veranderd is, anders hooguit eens per 30 s (met één nagekomen verversing).
+ */
+function useScanCounts(customerId: string) {
+  // Bewaard met de klant erbij, zodat er na wisselen nooit aantallen van de vorige klant staan.
+  const [overview, setOverview] = useState<{ customerId: string; value: ScanOverview | null } | null>(null)
+  const [changes, setChanges] = useState<{ customerId: string; totals: PagesResponse["totals"] | null } | null>(
+    null
+  )
+  const lastOverviewAt = useRef(0)
+  const overviewRequest = useRef(0)
+  const trailingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const loadOverview = useCallback(() => {
+    if (trailingTimer.current) {
+      clearTimeout(trailingTimer.current)
+      trailingTimer.current = null
+    }
+    lastOverviewAt.current = Date.now()
+    const request = ++overviewRequest.current
+    // fetchScanOverview geeft bij een fout null: dan gewoon geen aantallen.
+    void fetchScanOverview(customerId).then((value) => {
+      if (request === overviewRequest.current) setOverview({ customerId, value })
+    })
+  }, [customerId])
+
+  useEffect(() => {
+    loadOverview()
+    const requests = overviewRequest
+    const timer = trailingTimer
+    return () => {
+      requests.current++
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [loadOverview])
+
+  useEffect(() => {
+    let cancelled = false
+    fetchPages(customerId)
+      .then((response) => {
+        if (!cancelled) setChanges({ customerId, totals: response.totals })
+      })
+      .catch(() => {
+        if (!cancelled) setChanges({ customerId, totals: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [customerId])
+
+  /** Na een ververste fasestatus; `changed` = de fasestatus is anders dan de vorige keer. */
+  const refresh = useCallback(
+    (changed: boolean) => {
+      const wait = OVERVIEW_MIN_INTERVAL_MS - (Date.now() - lastOverviewAt.current)
+      if (changed || wait <= 0) loadOverview()
+      else if (!trailingTimer.current) trailingTimer.current = setTimeout(loadOverview, wait)
+    },
+    [loadOverview]
+  )
+
+  return {
+    overview: overview?.customerId === customerId ? overview.value : null,
+    changeTotals: changes?.customerId === customerId ? changes.totals : null,
+    refresh,
+  }
+}
+
+/**
+ * Schil om de subpagina's van de SEO/GEO-scan van een klant (layout): de kop, de fasebalk en de fasestatus.
+ * Wisselen tussen de onderdelen gaat via de fasebalk (het menu heeft alleen het item SEO/GEO-scan).
  * De subpagina verschijnt pas als de fasestatus de eerste keer is geladen.
  */
 export function LaunchScanWorkspace({
@@ -108,6 +217,7 @@ export function LaunchScanWorkspace({
   children,
 }: {
   customerId: string
+  /** Kop van de pagina (een eigen `<header>`: kruimelpad, titel, domein en de knop Instellingen). */
   header: React.ReactNode
   children: React.ReactNode
 }) {
@@ -119,6 +229,19 @@ export function LaunchScanWorkspace({
   const [refreshError, setRefreshError] = useState(false)
   // Ophogen = de fasestatus opnieuw laden (knop "Opnieuw proberen").
   const [loadAttempt, setLoadAttempt] = useState(0)
+  const counts = useScanCounts(customerId)
+  const refreshCounts = counts.refresh
+  // Vorige fasestatus als tekst: zo is te zien of een verversing echt iets veranderde.
+  const phaseSignature = useRef<string | null>(null)
+
+  // Na elke ververste fasestatus (niet de eerste keer laden) mogen de aantallen mee verversen.
+  useEffect(() => {
+    if (!phaseState) return
+    const signature = JSON.stringify(phaseState)
+    const previous = phaseSignature.current
+    phaseSignature.current = signature
+    if (previous !== null) refreshCounts(previous !== signature)
+  }, [phaseState, refreshCounts])
 
   useEffect(() => {
     let cancelled = false
@@ -154,11 +277,12 @@ export function LaunchScanWorkspace({
 
   const done = useMemo(() => phaseState?.done ?? {}, [phaseState])
   const outdated = useMemo(() => phaseState?.outdated ?? {}, [phaseState])
+  const scans = phaseState?.scans ?? null
   const furthest = phaseState ? seoGeoSlugForPhase(furthestStartedPhase(phaseState)) : null
 
   const context = useMemo<ScanPhases | null>(
-    () => (furthest ? { customerId, done, outdated, furthest, refreshPhases } : null),
-    [customerId, done, outdated, furthest, refreshPhases]
+    () => (furthest && scans ? { customerId, done, outdated, furthest, scans, refreshPhases } : null),
+    [customerId, done, outdated, furthest, scans, refreshPhases]
   )
 
   function retryLoad() {
@@ -169,7 +293,7 @@ export function LaunchScanWorkspace({
   if (phaseState === null && loadError) {
     return (
       <div className="space-y-6">
-        <header className="min-w-0 max-w-3xl space-y-1">{header}</header>
+        {header}
         <Notice
           tone="red"
           action={
@@ -186,17 +310,26 @@ export function LaunchScanWorkspace({
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0 max-w-3xl space-y-1">{header}</div>
-        <div className="space-y-2">
-          {refreshError && (
-            <p className="text-xs text-amber-800 lg:text-right dark:text-amber-300">
-              De fasestatus kon niet worden ververst; of een fase open of verouderd is, kan achterlopen.
-            </p>
-          )}
-          <MondayBoardSetting customerId={customerId} align="end" />
-        </div>
-      </header>
+      {header}
+      <div className="space-y-2">
+        {phaseState ? (
+          <PhaseBar
+            customerId={customerId}
+            done={done}
+            outdated={outdated}
+            scans={phaseState.scans}
+            overview={counts.overview}
+            changeTotals={counts.changeTotals}
+          />
+        ) : (
+          <PhaseBarSkeleton />
+        )}
+        {refreshError && (
+          <p className="text-xs text-amber-800 dark:text-amber-300">
+            De fasestatus kon niet worden ververst; of een fase open of verouderd is, kan achterlopen.
+          </p>
+        )}
+      </div>
       {context && (
         <ScanPhasesContext.Provider value={context}>
           <ChangesNavProvider customerId={customerId} onOpen={openChanges}>

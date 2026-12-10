@@ -295,6 +295,9 @@ class LaunchScanIssueItem(BaseModel):
     issue_group_label: str | None = None
     section: str | None = None
     section_label: str | None = None
+    # Tekst van de controle bij `code` ("Pagina geeft 4xx-fout"); bij een hoofdregel-code de tekst
+    # van de hoofdregel. None onder "Overig" (X): daar hoort geen controle uit de scanlijst bij.
+    code_label: str | None = None
 
 
 class IssueGroup(BaseModel):
@@ -315,12 +318,44 @@ class IssueGroup(BaseModel):
     section: str | None = None
     section_label: str | None = None
     rank: int | None = None
+    # Zie LaunchScanIssueItem.code_label.
+    code_label: str | None = None
+    # Actiepunten met status "open" per ernst ({"hoog": n, "middel": n, "laag": n}); telt op tot `open`.
+    open_by_severity: dict[str, int] | None = None
 
 
 class LaunchScanIssueListResponse(BaseModel):
     issues: list[LaunchScanIssueItem]
     total: int
     groups: list[IssueGroup]
+
+
+# --- fasebalk boven de SEO/GEO-scan ------------------------------------------
+
+class ScanOverviewProgress(BaseModel):
+    done: int
+    total: int
+
+
+class ScanOverviewQuarterly(ScanOverviewProgress):
+    # Ronde van de checklist, bijv. "2026-Q4".
+    period: str | None = None
+
+
+class ScanOverviewMonitor(BaseModel):
+    # Schakelaar van de klant (zoals SitemapMonitorStatus.enabled), los van de globale instelling.
+    enabled: bool
+    # Actiepunten met status "open" in de monitor-scan.
+    open_issues: int = 0
+
+
+class ScanOverviewResponse(BaseModel):
+    """Stand van fase 2, 3, 4 en de sitemap-monitor; None = (nog) niet aanwezig voor deze klant."""
+
+    geo: ScanOverviewProgress | None = None
+    content: ScanOverviewProgress | None = None
+    quarterly: ScanOverviewQuarterly | None = None
+    monitor: ScanOverviewMonitor | None = None
 
 
 class IssueStatusUpdate(BaseModel):

@@ -4,7 +4,7 @@ from __future__ import annotations
 from app.agents.base import Agent
 from app.agents.content_common import PRINCIPLES, suggestion_schema
 from app.agents.content_links.tools import CONTENT_LINKS_TOOLS
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 ITEM_KEYS = ["c3_internal_links", "c3_images"]
 
@@ -42,9 +42,10 @@ def build_content_links_agent(item_keys: list[str] | None = None) -> Agent:
         name="content_links",
         instructions=INSTRUCTIONS,
         tools=list(CONTENT_LINKS_TOOLS),
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_content_analysis"),
         max_steps=6,
-        max_output_tokens=4000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=8000,
         reasoning_effort="low",
         output_schema=suggestion_schema(item_keys or ITEM_KEYS),
     )

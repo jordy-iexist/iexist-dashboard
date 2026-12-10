@@ -142,8 +142,7 @@ class GroupCallTest(unittest.TestCase):
         with patch.object(ai.claude, "parse_structured",
                           return_value=AnthropicResult(parsed=grouping_output(), usage={"input_tokens": 10},
                                                        model="claude-sonnet-5-5")) as call, \
-                patch.object(research_ai, "settings") as settings:
-            settings.research_model = "claude-sonnet-5-5"
+                patch.object(research_ai, "resolve_model", return_value="claude-sonnet-5-5"):
             grouping, usage, model = ai.group_clusters(KEYWORDS, PAGES, services=SERVICES, company_type="Bureau",
                                                        service_area="Ermelo")
         kwargs = call.call_args.kwargs
@@ -241,8 +240,7 @@ class TextCallTest(unittest.TestCase):
         with patch.object(ai.claude, "parse_structured",
                           return_value=AnthropicResult(parsed=texts_output(), usage={"input_tokens": 10},
                                                        model="claude-sonnet-5-5")) as call, \
-                patch.object(research_ai, "settings") as settings:
-            settings.research_model = "claude-sonnet-5-5"
+                patch.object(research_ai, "resolve_model", return_value="claude-sonnet-5-5"):
             texts, usage, model = ai.write_texts(raw(), services=["SEO"], company_type="Bureau",
                                                  service_area="Utrecht")
         kwargs = call.call_args.kwargs

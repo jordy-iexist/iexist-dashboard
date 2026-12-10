@@ -95,6 +95,10 @@ from app.features.launch_checklist.schemas import (
     PrtPromptDetail,
     ChangeField,
     ScanChangesResponse,
+    ScanOverviewMonitor,
+    ScanOverviewProgress,
+    ScanOverviewQuarterly,
+    ScanOverviewResponse,
     SitemapMonitorStatus,
     SitemapMonitorUpdate,
 )
@@ -114,6 +118,7 @@ from app.features.launch_checklist.services.checklist_view import (
     merged_golive_checklist,
     merged_quarterly_checklist,
     quarterly_periods,
+    states_for_customer,
 )
 from app.features.launch_checklist.services.quarterly_checklist import (
     ITEMS as QUARTERLY_ITEMS,
@@ -152,7 +157,7 @@ from app.features.launch_checklist.services.content_rebuild import (
 from app.features.launch_checklist.services.geo_rebuild import rebuild_checklist
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.page_types import PAGE_TYPES
-from app.features.launch_checklist.services.scan_catalog import entry_for, types_in_group
+from app.features.launch_checklist.services.scan_catalog import code_label, entry_for, types_in_group
 from app.features.launch_checklist.services.scan_changes import build_changes
 from app.features.launch_checklist.services.scan_recovery import recover_stale_scan
 from app.features.launch_checklist.services.sitemap_monitor import (
@@ -196,6 +201,34 @@ def _recover_stale_scans(db: Session, customer_id: str) -> None:
     )
     for scan in active:
         recover_stale_analysis(db, scan) or recover_stale_scan(db, scan)
+
+
+def _phase_progress(
+    db: Session,
+    customer: CustomerWebsite,
+    states: dict[str, LaunchChecklistState],
+    *,
+    geo: LaunchScan | None,
+    content: LaunchScan | None,
+    golive: LaunchScan | None,
+    quarterly: LaunchScan | None,
+    quarterly_states: dict[str, LaunchChecklistState],
+) -> dict[str, ChecklistProgress | None]:
+    """Voortgang van fase 2 ("geo"), 3 ("content"), 4 ("quarterly") en livegang ("golive").
+
+    `states`: handmatige status zonder ronde; `quarterly_states`: die van de ronde van
+    `quarterly`. None = de fase is voor deze klant nog niet begonnen. Leest alleen.
+    """
+    merged = checklist_progress(db, customer, states, geo=geo, content=content, golive=golive)
+    out: dict[str, ChecklistProgress | None] = {
+        key: ChecklistProgress(done=m["done"], total=m["total"], percent=m["percent"]) if m is not None else None
+        for key, m in merged.items()
+    }
+    out["quarterly"] = None
+    if quarterly is not None and isinstance(quarterly.checklist, dict):
+        m = merge_quarterly_checklist(quarterly.checklist.get("items"), quarterly_states)
+        out["quarterly"] = ChecklistProgress(done=m["done"], total=m["total"], percent=m["percent"])
+    return out
 
 
 @router.get("/customers", response_model=LaunchCustomerListResponse)
@@ -247,11 +280,11 @@ async def list_launch_customers(
     for c in customers:
         geo = completed_geo.get(c.id)
         content = latest_content.get(c.id)
-        merged_progress = checklist_progress(
-            db, c, states.get(c.id, {}), geo=geo, content=content, golive=completed_golive.get(c.id))
-        progress, content_progress, golive_progress = (
-            ChecklistProgress(done=m["done"], total=m["total"], percent=m["percent"]) if m is not None else None
-            for m in (merged_progress["geo"], merged_progress["content"], merged_progress["golive"])
+        quarterly = completed_quarterly.get(c.id)
+        progresses = _phase_progress(
+            db, c, states.get(c.id, {}), geo=geo, content=content, golive=completed_golive.get(c.id),
+            quarterly=quarterly,
+            quarterly_states=quarterly_states.get((c.id, quarterly.period or ""), {}) if quarterly else {},
         )
         # Verouderd: gebaseerd op een oudere nulmeting dan de nieuwste (ook lopende).
         p1 = newest_p1.get(c.id)
@@ -262,13 +295,6 @@ async def list_launch_customers(
             and p1 is not None
             and content.source_scan_id != p1.id
         )
-        quarterly_progress = None
-        quarterly = completed_quarterly.get(c.id)
-        if quarterly is not None and isinstance(quarterly.checklist, dict):
-            merged = merge_quarterly_checklist(
-                quarterly.checklist.get("items"), quarterly_states.get((c.id, quarterly.period or ""), {}))
-            quarterly_progress = ChecklistProgress(
-                done=merged["done"], total=merged["total"], percent=merged["percent"])
         items.append(LaunchCustomerItem(
             id=c.id,
             name=c.name,
@@ -277,21 +303,59 @@ async def list_launch_customers(
             category_name=categories.get(c.category_id) if c.category_id else None,
             latest_scan=to_scan_item(latest[c.id]) if c.id in latest else None,
             latest_geo_scan=to_scan_item(latest_geo[c.id]) if c.id in latest_geo else None,
-            checklist_progress=progress,
+            checklist_progress=progresses["geo"],
             latest_content_scan=to_scan_item(content) if content is not None else None,
-            content_progress=content_progress,
+            content_progress=progresses["content"],
             geo_outdated=geo_outdated,
             content_outdated=content_outdated,
             latest_quarterly_scan=to_scan_item(latest_quarterly[c.id]) if c.id in latest_quarterly else None,
-            quarterly_progress=quarterly_progress,
+            quarterly_progress=progresses["quarterly"],
             quarterly_period=quarterly.period if quarterly is not None else None,
             latest_golive_scan=to_scan_item(latest_golive[c.id]) if c.id in latest_golive else None,
-            golive_progress=golive_progress,
+            golive_progress=progresses["golive"],
             monitor_open_issues=(
                 int(monitor_open.get(monitor_scans[c.id].id, 0)) if c.id in monitor_scans else 0),
             monitor_changed_at=monitor_changed.get(c.id),
         ))
     return LaunchCustomerListResponse(customers=items)
+
+
+@router.get("/customers/{customer_id}/scan-overview", response_model=ScanOverviewResponse)
+async def get_scan_overview(
+    customer_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Stand voor de fasebalk boven de SEO/GEO-scan: voortgang van fase 2, 3 en 4 en de sitemap-monitor.
+
+    Leest alleen: geen herstel van vastgelopen scans (anders dan de sitemap-monitor-endpoint)
+    en geen externe aanroepen. De scans zijn dezelfde als die van de checklist-schermen:
+    fase 2 de laatste voltooide scan, fase 3 de laatste scan met checklist, fase 4 de ronde
+    van de laatste voltooide kwartaalscan (zoals het klantenoverzicht).
+    """
+    customer = _get_customer(db, customer_id)
+    quarterly = latest_quarterly_scan(db, customer.id)
+    progress = _phase_progress(
+        db, customer, states_for_customer(db, customer.id),
+        geo=_latest_completed_geo(db, customer.id),
+        content=_latest_content_scan(db, customer.id),
+        golive=None,
+        quarterly=quarterly,
+        quarterly_states=states_for_customer(db, customer.id, quarterly.period or "") if quarterly else {},
+    )
+    geo, content, quarterly_progress = progress["geo"], progress["content"], progress["quarterly"]
+    monitor = monitor_scan(db, customer.id)
+    return ScanOverviewResponse(
+        geo=ScanOverviewProgress(done=geo.done, total=geo.total) if geo else None,
+        content=ScanOverviewProgress(done=content.done, total=content.total) if content else None,
+        quarterly=ScanOverviewQuarterly(
+            done=quarterly_progress.done, total=quarterly_progress.total, period=quarterly.period,
+        ) if quarterly_progress and quarterly else None,
+        monitor=ScanOverviewMonitor(
+            enabled=bool(customer.sitemap_monitor_enabled),
+            open_issues=open_issue_count(db, monitor.id if monitor is not None else None),
+        ),
+    )
 
 
 # --- scans -----------------------------------------------------------------
@@ -612,14 +676,18 @@ async def list_launch_scan_issues(
     ).all():
         g = group_counter.setdefault(issue_type_, {
             "category": category_, "severities": Counter(), "count": 0, "open": 0,
+            "open_by_severity": Counter(),
         })
         g["count"] += 1
         g["severities"][severity_] += 1
         if status_ == "open":
             g["open"] += 1
+            g["open_by_severity"][severity_] += 1
     groups = []
     for t, g in group_counter.items():
         entry = entry_for(t)
+        # Altijd de drie ernsten (ook 0); een onbekende ernst telt ook mee, zodat de som `open` is.
+        open_by_severity = {"hoog": 0, "middel": 0, "laag": 0, **g["open_by_severity"]}
         groups.append(IssueGroup(
             issue_type=t,
             label=ISSUE_TYPES.get(t, {}).get("label", t),
@@ -634,6 +702,8 @@ async def list_launch_scan_issues(
             section=entry.section,
             section_label=entry.section_label,
             rank=entry.rank,
+            code_label=code_label(entry),
+            open_by_severity=open_by_severity,
         ))
     # Volgorde van de scanlijst, zodat de zijbalk bij elke scan gelijk is; types op
     # dezelfde code (en alles onder "Overig") op ernst, dan op naam.

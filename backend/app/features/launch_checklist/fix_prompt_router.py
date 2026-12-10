@@ -14,12 +14,13 @@ from sqlalchemy.orm import Session
 from app.core.dependencies import require_user_id
 from app.db.models import LaunchScanIssue
 from app.db.session import get_db
+from app.features.launch_checklist.claude_errors import claude_http_error
 from app.features.launch_checklist.services.fix_prompt import (
     FixPromptError,
     FixPromptIssueGoneError,
     generate_fix_prompt,
 )
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 
 router = APIRouter(prefix="/api/launch-checklist", tags=["launch-checklist-fix-prompt"])
 
@@ -49,11 +50,8 @@ def create_fix_prompt(
         prompt, generated_at, cached = generate_fix_prompt(
             db, issue, user_id=user_id, regenerate=bool(payload and payload.regenerate)
         )
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="Er is geen OpenAI API-key ingesteld. Voeg je key toe bij Instellingen en probeer het opnieuw.",
-        ) from exc
+    except AnthropicServiceError as exc:
+        raise claude_http_error(exc, "De prompt kon niet worden gemaakt.") from exc
     except FixPromptIssueGoneError as exc:
         raise HTTPException(
             status_code=404,

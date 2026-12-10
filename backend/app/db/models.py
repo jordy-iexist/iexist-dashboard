@@ -751,6 +751,23 @@ class UserAISettings(Base):
     )
 
 
+class AIModelSetting(Base):
+    """Gekozen Claude-model per AI-functie, voor het hele bureau (Instellingen › Bureau › AI-modellen).
+
+    Geen rij = het standaardmodel (`app.services.ai_models.DEFAULT_MODEL`). De sleutels staan in
+    `app.services.ai_models.FUNCTIONS`.
+    """
+
+    __tablename__ = "ai_model_settings"
+
+    function_key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
 class OAuthConnection(Base):
     """Eén OAuth-koppeling voor de hele app, per externe dienst (nu: Bing Webmaster)."""
 
@@ -2769,6 +2786,7 @@ __all__ = [
     "WebsiteMetaPage",
     "BlogGenerationSettings",
     "UserAISettings",
+    "AIModelSetting",
     "WebsiteAudit",
     "AuditPage",
     "AuditIssue",

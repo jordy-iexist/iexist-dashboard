@@ -6,7 +6,7 @@ export default function Footer() {
           &copy; {new Date().getFullYear()} CSV BlogGenerator
         </p>
         <p className="text-xs text-muted-foreground">
-          Powered by GPT-4o-mini &bull; FastAPI &bull; Next.js
+          Powered by Claude &bull; FastAPI &bull; Next.js
         </p>
       </div>
     </footer>

@@ -25,7 +25,7 @@ from app.db.models import (
 )
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.monday_push import issue_suggestions
-from app.features.settings.services import MissingUserOpenAIKeyError
+from app.services.anthropic import AnthropicServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -212,14 +212,15 @@ def generate_fix_prompt(
 ) -> tuple[str, datetime, bool]:
     """(prompt, generated_at, cached). Hergebruikt de opgeslagen opdracht tenzij `regenerate`.
 
-    Gooit `MissingUserOpenAIKeyError` als er geen OpenAI-key is, `FixPromptError`
-    als de modelaanroep mislukt, niets oplevert of afgekapt is, en
+    Gooit `AnthropicServiceError` als Claude niet gekoppeld is (`code="not_configured"`) of de
+    aanroep faalt (rate limit, time-out, …), `FixPromptError` als er iets anders misgaat of
+    het antwoord leeg of afgekapt is, en
     `FixPromptIssueGoneError` als het actiepunt tijdens de aanroep is verdwenen.
 
     De modelaanroep kan minuten duren. Daarom wordt de sessie daarvoor gesloten
     (transactie dicht, verbinding terug naar de pool; `issue` is daarna losgekoppeld)
     en het actiepunt pas daarna opnieuw opgehaald om de opdracht op te slaan.
-    `run_agent` heeft de sessie niet nodig: de OpenAI-key wordt met een eigen sessie opgehaald.
+    `run_agent` heeft de sessie niet nodig (Claude draait op de bureausleutel).
     """
     if not regenerate and issue.fix_prompt and issue.fix_prompt_at:
         return issue.fix_prompt, issue.fix_prompt_at, True
@@ -232,21 +233,22 @@ def generate_fix_prompt(
 
     try:
         result = run_agent(AGENTS["fix_prompt"](), user_id=user_id, input=brief, context=None)
-    except MissingUserOpenAIKeyError:
+    except AnthropicServiceError:
+        logger.warning("Prompt voor actiepunt %s: Claude-aanroep mislukt", issue_id, exc_info=True)
         raise
     except Exception as exc:
         logger.exception("Prompt voor actiepunt %s genereren mislukt", issue_id)
-        raise FixPromptError(f"Het AI-model gaf een fout: {exc}") from exc
+        raise FixPromptError(f"Er ging iets mis bij het aanroepen van Claude: {exc}") from exc
     if result.incomplete_reason is not None:
         logger.warning("Prompt voor actiepunt %s afgekapt (%s)", issue_id, result.incomplete_reason)
         raise FixPromptError(
-            "Het AI-model heeft de opdracht niet afgemaakt "
+            "Claude heeft de opdracht niet afgemaakt "
             f"({_INCOMPLETE_REASONS.get(result.incomplete_reason, result.incomplete_reason)}). "
             "Probeer het opnieuw."
         )
     prompt = (result.output or "").strip()
     if not prompt:
-        raise FixPromptError("Het AI-model gaf geen opdracht terug. Probeer het opnieuw.")
+        raise FixPromptError("Claude gaf geen opdracht terug. Probeer het opnieuw.")
 
     stored = db.get(LaunchScanIssue, issue_id)
     if stored is None:

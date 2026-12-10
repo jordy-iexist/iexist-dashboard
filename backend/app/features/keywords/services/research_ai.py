@@ -1,6 +1,6 @@
 """Claude voor Zoekwoorden › Zoekwoordonderzoek: zoekwoorden in groepen indelen.
 
-Eén aanroep (`group_research`, model `settings.research_model`): Claude maakt 5–15 groepen met
+Eén aanroep (`group_research`, model `research_model()`): Claude maakt 5–15 groepen met
 een naam, een intentie (commercieel, lokaal, informatief of merk), of de groep past bij wat de
 klant verkoopt (`relevant`) en de dienst uit het profiel, en deelt elk zoekwoord in met een
 compacte regel `"<zoekwoordnummer>:<groepnummer>"` (zoals `ai.group_keywords`). Wat Claude
@@ -21,7 +21,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.competitor_analysis.services.brief_agent import _safe
 from app.features.customers.rankings import keyword_key
 from app.features.keywords.research_schemas import (
@@ -35,6 +34,7 @@ from app.features.keywords.research_schemas import (
     ResearchGroup,
 )
 from app.services.anthropic import client as claude
+from app.services.ai_models import resolve_model
 
 GROUP_EFFORT = "medium"
 # max_tokens is inclusief thinking; je betaalt alleen wat werkelijk wordt gebruikt.
@@ -55,9 +55,9 @@ INTENT_LABELS = {
 }
 
 
-def research_model() -> str | None:
-    """Het model van dit scherm; leeg = het standaardmodel van de client."""
-    return (getattr(settings, "research_model", "") or "").strip() or None
+def research_model() -> str:
+    """Het model van dit scherm: de keuze op Instellingen › Bureau › AI-modellen."""
+    return resolve_model("keyword_research")
 
 
 @dataclass

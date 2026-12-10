@@ -8,7 +8,7 @@ Eén stap, geen tools: de invoer is het actiepunt met de feiten uit de scan
 from __future__ import annotations
 
 from app.agents.base import Agent
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 INSTRUCTIONS = """Je bent een senior technisch SEO-specialist bij een Nederlands online marketingbureau.
 Je schrijft één opdracht voor Claude Code. Een collega plakt die opdracht in Claude Code, dat via een
@@ -114,12 +114,13 @@ def build_fix_prompt_agent() -> Agent:
         name="fix_prompt",
         instructions=INSTRUCTIONS,
         tools=[],
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("fix_prompt"),
         max_steps=1,
-        # Inclusief reasoning-tokens. De opdracht zelf is meestal 600-1500 tokens, maar bij
+        # Inclusief thinking. De opdracht zelf is meestal 600-1500 tokens, maar bij
         # lange lijsten (tot 60 items) plus tot 10 letterlijk over te nemen AI-voorstellen
-        # loopt hij op tot ~5000. Een afgekapt antwoord wordt geweigerd, dus ruim begrensd;
-        # het plafond kost niets zolang het niet gebruikt wordt.
-        max_output_tokens=8000,
+        # loopt hij op tot ~5000 (Claude telt Nederlandse tekst in iets meer tokens). Een
+        # afgekapt antwoord wordt geweigerd, dus ruim begrensd; het plafond kost niets
+        # zolang het niet gebruikt wordt.
+        max_output_tokens=12000,
         reasoning_effort="low",
     )

@@ -88,7 +88,8 @@ def apply_page_types(
     series_ids = {id(p) for p in series}
     unresolved = [p for p in unresolved if id(p) not in series_ids]
 
-    if use_llm and unresolved and user_id:
+    # Claude draait op de bureausleutel: `user_id` is daarvoor niet meer nodig.
+    if use_llm and unresolved:
         items = [
             {"id": i, "url": p.url, "title": p.title, "h1": (p.h1 or [""])[0] if p.h1 else ""}
             for i, p in enumerate(unresolved[:600])

@@ -74,10 +74,12 @@ from app.features.customers.services import (
     match_customer_id_by_name,
     resolve_customer_website_id,
 )
-from app.features.blogs.services.generation.openai import SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT
+from app.features.blogs.services.generation.claude import SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT
 from app.features.blogs.services.generation import (
     IMAGE_GENERATION_META_FIELD,
     build_blog_prompt,
+    effective_blog_max_output_tokens,
+    effective_blog_reasoning_effort,
     extract_template_placeholders,
     get_missing_prompt_values,
     map_row_to_prompt_fields,
@@ -100,10 +102,8 @@ from app.features.blogs.services.wordpress_service import (
     normalize_wordpress_url,
     validate_wordpress_credentials,
 )
-from app.features.settings.services import (
-    MissingUserOpenAIKeyError,
-    resolve_openai_api_key,
-)
+from app.services.anthropic import is_configured as claude_is_configured
+from app.services.openai import OPENAI_NOT_CONFIGURED_MESSAGE, is_openai_configured
 from app.services.site_matching import customer_ids_by_site
 from app.worker.tasks import (
     enqueue_blog_image_generation,
@@ -112,6 +112,10 @@ from app.worker.tasks import (
 )
 
 router = APIRouter(tags=["blogs"])
+
+CLAUDE_NOT_CONFIGURED_MESSAGE = (
+    "Claude is niet gekoppeld: ANTHROPIC_API_KEY ontbreekt in de backend-configuratie."
+)
 
 
 def _row_to_dict(obj: Any) -> dict[str, Any]:
@@ -421,10 +425,17 @@ async def list_blog_ids(
 def _build_settings_response(
     user_settings: BlogGenerationSettings | None,
 ) -> BlogGenerationSettingsResponse:
+    # Een oude waarde (bv. "minimal") tonen we als leeg: de generatie gebruikt dan de standaard.
+    normalized_effort = effective_blog_reasoning_effort(
+        user_settings.reasoning_effort if user_settings else None
+    )
     return BlogGenerationSettingsResponse(
         system_prompt=user_settings.system_prompt if user_settings else None,
-        reasoning_effort=user_settings.reasoning_effort if user_settings else None,
-        model=user_settings.model if user_settings else None,
+        reasoning_effort=(
+            normalized_effort
+            if user_settings and normalized_effort == user_settings.reasoning_effort
+            else None
+        ),
         max_output_tokens=user_settings.max_output_tokens if user_settings else None,
         image_style_instruction=(
             user_settings.image_style_instruction if user_settings else None
@@ -443,20 +454,11 @@ def _build_settings_response(
             if user_settings and user_settings.system_prompt
             else DEFAULT_SYSTEM_PROMPT.strip()
         ),
-        effective_reasoning_effort=(
-            user_settings.reasoning_effort
-            if user_settings and user_settings.reasoning_effort
-            else app_settings.openai_blog_reasoning_effort
+        effective_reasoning_effort=effective_blog_reasoning_effort(
+            user_settings.reasoning_effort if user_settings else None
         ),
-        effective_model=(
-            user_settings.model
-            if user_settings and user_settings.model
-            else app_settings.openai_blog_model
-        ),
-        effective_max_output_tokens=(
-            user_settings.max_output_tokens
-            if user_settings and user_settings.max_output_tokens is not None
-            else app_settings.openai_blog_max_output_tokens
+        effective_max_output_tokens=effective_blog_max_output_tokens(
+            user_settings.max_output_tokens if user_settings else None
         ),
         effective_image_style_instruction=(
             user_settings.image_style_instruction
@@ -519,7 +521,6 @@ async def update_blog_generation_settings(
     if user_settings:
         user_settings.system_prompt = payload.system_prompt
         user_settings.reasoning_effort = payload.reasoning_effort
-        user_settings.model = payload.model
         user_settings.max_output_tokens = payload.max_output_tokens
         user_settings.image_style_instruction = payload.image_style_instruction
         user_settings.image_size = payload.image_size
@@ -534,7 +535,6 @@ async def update_blog_generation_settings(
             user_id=user_id,
             system_prompt=payload.system_prompt,
             reasoning_effort=payload.reasoning_effort,
-            model=payload.model,
             max_output_tokens=payload.max_output_tokens,
             image_style_instruction=payload.image_style_instruction,
             image_size=payload.image_size,
@@ -760,10 +760,8 @@ async def upload_csv(
     db: Session = Depends(get_db),
 ):
     """Upload CSV, validate prompt placeholders/mappings, and queue jobs per row."""
-    try:
-        resolve_openai_api_key(user_id, db)
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not claude_is_configured():
+        raise HTTPException(status_code=400, detail=CLAUDE_NOT_CONFIGURED_MESSAGE)
 
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a CSV")
@@ -911,10 +909,8 @@ async def manual_upload(
     db: Session = Depends(get_db),
 ):
     """Accept pre-filled rows (no CSV file) and queue blog generation jobs."""
-    try:
-        resolve_openai_api_key(user_id, db)
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not claude_is_configured():
+        raise HTTPException(status_code=400, detail=CLAUDE_NOT_CONFIGURED_MESSAGE)
 
     if not payload.rows:
         raise HTTPException(status_code=400, detail="Voeg minimaal één rij toe.")
@@ -1505,10 +1501,8 @@ async def queue_blog_image_generation(
     db: Session = Depends(get_db),
 ):
     ensure_blog_exists(blog_id, user_id)
-    try:
-        resolve_openai_api_key(user_id, db)
-    except MissingUserOpenAIKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not is_openai_configured():
+        raise HTTPException(status_code=400, detail=OPENAI_NOT_CONFIGURED_MESSAGE)
 
     try:
         image_job_id = enqueue_blog_image_generation(blog_id)

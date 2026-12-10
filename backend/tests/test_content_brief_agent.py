@@ -7,7 +7,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.core.config import settings
 from app.features.competitor_analysis.schemas import (
     AiOverview,
     AiOverviewSource,
@@ -605,8 +604,7 @@ class WriteTests(unittest.TestCase):
         kwargs = parse.call_args.kwargs
         self.assertIs(kwargs["output_model"], agent.BriefOut)
         self.assertEqual((kwargs["effort"], kwargs["max_tokens"]), ("medium", 16000))
-        self.assertEqual(kwargs["model"], settings.content_brief_model)
-        self.assertEqual(settings.content_brief_model, "claude-sonnet-5-5")
+        self.assertEqual(kwargs["model"], agent.brief_model())
 
     def test_write_concept(self):
         output = agent.ConceptOut(sections=[section("h1", "SEO bureau", "Tekst.", covers=["T1"])])
@@ -616,7 +614,7 @@ class WriteTests(unittest.TestCase):
             result = agent.write_concept(make_input(), make_brief(), version=2)
         self.assertEqual((result.state, result.model, result.concept.version), ("ok", "claude-sonnet-5", 2))
         self.assertIs(parse.call_args.kwargs["output_model"], agent.ConceptOut)
-        self.assertEqual(parse.call_args.kwargs["model"], settings.content_brief_model)
+        self.assertEqual(parse.call_args.kwargs["model"], agent.brief_model())
 
     def test_not_configured_and_errors(self):
         with patch.object(agent.claude, "is_configured", return_value=False), \

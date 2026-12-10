@@ -1,6 +1,6 @@
 """De tekst van het maandrapport: wat het bureau de klant over één maand vertelt.
 
-Een eigen agent met een eigen opdracht en een eigen model (`settings.monthly_report_model`,
+Een eigen agent met een eigen opdracht en een eigen model (`resolve_model("monthly_report")`,
 standaard Sonnet 5.5), opgezet zoals de content brief-agent (`brief_agent.py`). Eén
 Claude-aanroep via `parse_structured`, geen tools en geen agent-lus: alle invoer geven wij mee.
 
@@ -34,7 +34,6 @@ from typing import Any, Iterable, Literal
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.competitor_analysis.services.brief_agent import _safe
 from app.features.competitor_analysis.services.insights import NOT_CONFIGURED_MESSAGE, _clip
 from app.features.customers.profile import MAX_AVOID_WORD_CHARS, MAX_TEXT_CHARS, CustomerProfile
@@ -53,6 +52,7 @@ from app.features.monthly_report.schemas import (
 from app.features.monthly_report.services.periods import today_local
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 # --- Instellingen -----------------------------------------------------------------------------
 
@@ -106,9 +106,9 @@ _NEVER_RE = re.compile(r"\b(conversies?|conver(?:teer|teert|teren|teerde|teerden
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
 
 
-def report_model() -> str | None:
-    """Het model van deze agent; leeg = het standaardmodel van de client."""
-    return (getattr(settings, "monthly_report_model", "") or "").strip() or None
+def report_model() -> str:
+    """Het model van deze agent: de keuze op Instellingen › Bureau › AI-modellen."""
+    return resolve_model("monthly_report")
 
 
 # =============================================================================================

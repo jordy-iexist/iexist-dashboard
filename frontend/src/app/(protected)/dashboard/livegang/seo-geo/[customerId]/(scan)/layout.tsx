@@ -1,6 +1,9 @@
 import { ExternalLink } from "lucide-react"
 
+import { ProfielHeader } from "@/components/klanten/profiel/ProfielPagina"
 import { LaunchScanWorkspace } from "@/components/livegang/LaunchScanWorkspace"
+import { ScanSettingsDialog } from "@/components/livegang/scan/ScanSettingsDialog"
+import { customerHref } from "@/lib/active-customer"
 import { fetchCustomerDetail } from "@/lib/customer-api"
 
 type SeoGeoScanLayoutProps = {
@@ -9,7 +12,8 @@ type SeoGeoScanLayoutProps = {
 }
 
 /**
- * Kop van de SEO/GEO-scan van een klant rond de subpagina's (fases, Monitor, Aanpassingen). In een route group, zodat de printpagina van de checklist erbuiten valt.
+ * Kop van de SEO/GEO-scan van een klant rond de subpagina's (fases, Monitor, Aanpassingen); de fasebalk
+ * eronder komt uit `LaunchScanWorkspace`. In een route group, zodat de printpagina van de checklist erbuiten valt.
  */
 export default async function SeoGeoScanLayout({ children, params }: SeoGeoScanLayoutProps) {
   const { customerId } = await params
@@ -19,12 +23,14 @@ export default async function SeoGeoScanLayout({ children, params }: SeoGeoScanL
     <LaunchScanWorkspace
       customerId={customer.id}
       header={
-        <>
-          <p className="text-[13px] text-muted-foreground">
-            Vindbaarheid <span aria-hidden="true">/</span> {customer.name}
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight break-words sm:text-[28px]">SEO/GEO-scan</h1>
-          <p className="text-[13px] text-muted-foreground">
+        <ProfielHeader
+          crumbs={[
+            { label: "Klanten", href: "/dashboard/klanten" },
+            { label: customer.name, href: customerHref("home", customer.id) },
+            { label: "SEO/GEO-scan" },
+          ]}
+          title="SEO/GEO-scan"
+          subtitle={
             <a
               href={customer.base_url}
               target="_blank"
@@ -33,9 +39,11 @@ export default async function SeoGeoScanLayout({ children, params }: SeoGeoScanL
             >
               {customer.domain}
               <ExternalLink className="size-3.5" aria-hidden="true" />
+              <span className="sr-only">(opent in een nieuw tabblad)</span>
             </a>
-          </p>
-        </>
+          }
+          actions={<ScanSettingsDialog customerId={customer.id} />}
+        />
       }
     >
       {children}

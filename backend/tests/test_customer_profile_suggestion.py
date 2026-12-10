@@ -15,7 +15,6 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core.config import settings
 from app.core.dependencies import require_user_id
 from app.features.customers import profile as profile_module
 from app.features.customers import profile_suggestion as module
@@ -422,7 +421,7 @@ class SuggestProfileTests(unittest.TestCase):
         result, call, site = self.run_suggest(site_pages(), existing=existing)
         kwargs = call.call_args.kwargs
         self.assertEqual(kwargs["effort"], "low")
-        self.assertEqual(kwargs["model"], settings.customer_profile_model)
+        self.assertEqual(kwargs["model"], module._model())
         self.assertEqual(kwargs["timeout"], 90)
         self.assertEqual(kwargs["max_retries"], 0)
         self.assertEqual(kwargs["max_tokens"], 16000)

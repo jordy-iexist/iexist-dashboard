@@ -1,6 +1,6 @@
 """De teksten van een voorstel voor de klant: één onderdeel per kaart uit de werkvoorraad.
 
-Een eigen agent met een eigen opdracht en een eigen model (`settings.proposal_model`, standaard
+Een eigen agent met een eigen opdracht en een eigen model (`resolve_model("proposal")`, standaard
 Sonnet 5.5), opgezet zoals het maandrapport (`monthly_report/services/report_agent.py`). Eén
 Claude-aanroep via `parse_structured`, geen tools en geen agent-lus: alle invoer geven wij mee.
 
@@ -32,7 +32,6 @@ from typing import Any, Iterable, Literal
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.competitor_analysis.schemas import AiUsage
 from app.features.competitor_analysis.services.brief_agent import _safe
 from app.features.competitor_analysis.services.insights import NOT_CONFIGURED_MESSAGE, _clip, add_usage
@@ -56,6 +55,7 @@ from app.features.work_queue.services.types import (
 )
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 # --- Instellingen -----------------------------------------------------------------------------
 
@@ -95,9 +95,9 @@ SOURCE_LABELS: dict[str, str] = {
 State = Literal["ok", "not_configured"]
 
 
-def proposal_model() -> str | None:
-    """Het model van deze agent; leeg = het standaardmodel van de client."""
-    return (getattr(settings, "proposal_model", "") or "").strip() or None
+def proposal_model() -> str:
+    """Het model van deze agent: de keuze op Instellingen › Bureau › AI-modellen."""
+    return resolve_model("proposal")
 
 
 # =============================================================================================

@@ -1,6 +1,6 @@
 "use client"
 
-import { ArrowLeft } from "lucide-react"
+import { Lock } from "lucide-react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useEffect } from "react"
@@ -14,6 +14,7 @@ import { MonitorWorkspace } from "@/components/livegang/MonitorWorkspace"
 import { NulmetingWorkspace } from "@/components/livegang/NulmetingWorkspace"
 import { QuarterlyWorkspace } from "@/components/livegang/QuarterlyWorkspace"
 import { PanelRow } from "@/components/livegang/shared"
+import { Card } from "@/components/livegang/scan/ui"
 import {
   SEO_GEO_SECTIONS,
   seoGeoSectionHref,
@@ -31,16 +32,22 @@ export function ScanPhasePage({ slug }: { slug: SeoGeoSlug }) {
   const lockReason = phase === null ? undefined : phaseLockReason(phase, done)
   if (phase !== null && lockReason) {
     const previous = seoGeoSlugForPhase((phase - 1) as SeoGeoPhase)
-    const previousTitle = SEO_GEO_SECTIONS.find((section) => section.slug === previous)?.title
+    const previousTitle = SEO_GEO_SECTIONS.find((section) => section.slug === previous)?.barTitle
     return (
-      <PanelRow tone="warning" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="min-w-0 flex-1">{lockReason}</span>
-        <Button size="sm" variant="outline" asChild>
+      <Card className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+            <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            Fase {phase} zit nog op slot
+          </h2>
+          <p className="text-[13px] text-muted-foreground">{lockReason}</p>
+        </div>
+        <Button variant="outline" asChild>
           <Link href={seoGeoSectionHref(customerId, previous)}>
-            <ArrowLeft /> Naar fase {phase - 1}: {previousTitle}
+            Naar fase {phase - 1}: {previousTitle}
           </Link>
         </Button>
-      </PanelRow>
+      </Card>
     )
   }
 

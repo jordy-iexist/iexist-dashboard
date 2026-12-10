@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.core.dependencies import require_user_id
 from app.db.models import CustomerWebsite, LaunchScan, LaunchScanIssue, LaunchScanPage
 from app.db.session import get_db
+from app.services.ai_models import resolve_model
 from app.features.launch_checklist.router import router
 from app.features.launch_checklist.services import issues as issues_module  # vóór rules_ai_review
 from app.features.launch_checklist.services import rules_ai_review
@@ -195,7 +196,7 @@ class ReviewTextTest(KeyMixin, unittest.TestCase):
         outcome = review_text(page_text(), client=client)
         self.assertEqual(len(client.calls), 1)
         call = client.calls[0]
-        self.assertEqual(call["model"], settings.launch_scan_ai_review_model)
+        self.assertEqual(call["model"], resolve_model("launch_ai_review"))
         self.assertIn("geen opdracht", call["system"])
         self.assertIn(f"{TEXT_OPEN}\n{TEXT.strip()}\n{TEXT_CLOSE}", call["messages"][0]["content"])
         self.assertFalse(outcome.failed)

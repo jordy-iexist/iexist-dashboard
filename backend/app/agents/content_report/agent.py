@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.agents.base import Agent
 from app.agents.content_report.tools import CONTENT_REPORT_TOOLS
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 INSTRUCTIONS = """Je bent een senior SEO-contentspecialist bij een Nederlands online marketingbureau.
 Je schrijft het rapport bij fase 3 van de livegang-checklist: Contentcreatie & Onpage optimalisatie.
@@ -38,8 +38,9 @@ def build_content_report_agent() -> Agent:
         name="content_report",
         instructions=INSTRUCTIONS,
         tools=list(CONTENT_REPORT_TOOLS),
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_content_analysis"),
         max_steps=12,
-        max_output_tokens=7000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=12000,
         reasoning_effort="low",
     )

@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import Mock, patch
+from contextlib import contextmanager
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -13,10 +14,11 @@ from app.features.landing_pages.services.generation.csv import (
     normalize_landing_page_prompt_template,
     validate_landing_page_mapping,
 )
-from app.features.landing_pages.services.generation.openai import (
+from app.features.landing_pages.services.generation.claude import (
     DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS,
     DEFAULT_LANDING_PAGE_REASONING_EFFORT,
     LANDING_PAGE_END_MARKER,
+    MIN_LANDING_PAGE_MAX_OUTPUT_TOKENS,
     LandingPageGenerationResult,
     LandingPageOutputValidationError,
     _sanitize_continuation_chunk,
@@ -25,6 +27,9 @@ from app.features.landing_pages.services.generation.openai import (
     generate_landing_page,
     validate_landing_page_output,
 )
+from app.services.anthropic import TextResult
+
+GENERATION = "app.features.landing_pages.services.generation.claude"
 
 
 def _body(*, include_faq: bool = True, faq_count: int = 6) -> str:
@@ -69,14 +74,27 @@ slug: glad-stucwerk
 """
 
 
-def _make_response(output_text: str, *, status: str = "completed", incomplete_reason: str = "") -> Mock:
-    """Build a minimal response mock that won't crash _extract_reasoning_tokens."""
-    response = Mock()
-    response.output_text = output_text
-    response.status = status
-    response.incomplete_details = {"reason": incomplete_reason} if incomplete_reason else {}
-    response.usage = None
-    return response
+def _make_response(output_text: str, *, incomplete_reason: str | None = None) -> TextResult:
+    """Een `create_text`-antwoord; incomplete_reason "max_output_tokens" = afgekapt op max_tokens."""
+    stop_reason = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}.get(
+        incomplete_reason or "", "end_turn"
+    )
+    return TextResult(
+        text=output_text,
+        stop_reason=stop_reason,
+        incomplete_reason=incomplete_reason,
+        usage={"input_tokens": 10, "output_tokens": 20},
+        model="claude-sonnet-5-5",
+    )
+
+
+@contextmanager
+def _claude(**create_text_kwargs):
+    """Patch `create_text` (met return_value/side_effect) en `resolve_model` (geen DB)."""
+    with patch(f"{GENERATION}.resolve_model", return_value="claude-test-model"), patch(
+        f"{GENERATION}.create_text", **create_text_kwargs
+    ) as create_text:
+        yield create_text
 
 
 class LandingPagePromptTemplateTests(unittest.TestCase):
@@ -132,40 +150,67 @@ class LandingPageOutputValidationTests(unittest.TestCase):
     def test_generate_landing_page_uses_landing_page_defaults(self):
         response = _make_response(_raw_output(_body()))
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            return_value=response,
-        ) as create_response:
-            generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(return_value=response) as create_text:
+            generate_landing_page("Schrijf een landingspagina")
 
-        kwargs = create_response.call_args.kwargs
-        self.assertEqual(
-            kwargs["max_output_tokens"],
-            DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS,
-        )
-        self.assertEqual(
-            kwargs["reasoning"],
-            {"effort": DEFAULT_LANDING_PAGE_REASONING_EFFORT},
-        )
-        self.assertEqual(DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS, 20000)
+        kwargs = create_text.call_args.kwargs
+        self.assertEqual(kwargs["max_tokens"], DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS)
+        self.assertEqual(kwargs["effort"], DEFAULT_LANDING_PAGE_REASONING_EFFORT)
+        self.assertEqual(kwargs["model"], "claude-test-model")
+        self.assertTrue(kwargs["stream"])
+        # Denkruimte telt mee in max_tokens: ruime standaard.
+        self.assertEqual(DEFAULT_LANDING_PAGE_MAX_OUTPUT_TOKENS, 32000)
+        self.assertEqual(DEFAULT_LANDING_PAGE_REASONING_EFFORT, "medium")
 
-    def test_generate_landing_page_continues_after_openai_incomplete_response(self):
+    def test_generate_landing_page_uses_user_settings_with_minimum_tokens(self):
+        response = _make_response(_raw_output(_body()))
+
+        with _claude(return_value=response) as create_text:
+            generate_landing_page(
+                "Schrijf een landingspagina",
+                system_prompt="Eigen systeemprompt",
+                reasoning_effort="high",
+                max_output_tokens=2000,
+            )
+
+        kwargs = create_text.call_args.kwargs
+        self.assertEqual(kwargs["system"], "Eigen systeemprompt")
+        self.assertEqual(kwargs["effort"], "high")
+        self.assertEqual(kwargs["max_tokens"], MIN_LANDING_PAGE_MAX_OUTPUT_TOKENS)
+
+    def test_generate_landing_page_ignores_unknown_reasoning_effort(self):
+        response = _make_response(_raw_output(_body()))
+
+        with _claude(return_value=response) as create_text:
+            generate_landing_page("Schrijf een landingspagina", reasoning_effort="minimal")
+
+        self.assertEqual(create_text.call_args.kwargs["effort"], "medium")
+
+    def test_generate_landing_page_stops_after_refusal(self):
+        response = _make_response("", incomplete_reason="content_filter")
+
+        with _claude(side_effect=[response, response, response]) as create_text:
+            with self.assertRaisesRegex(
+                LandingPageOutputValidationError,
+                "claude_incomplete:content_filter",
+            ):
+                generate_landing_page("Schrijf een landingspagina")
+
+        self.assertEqual(create_text.call_count, 1)
+
+    def test_generate_landing_page_continues_after_claude_max_tokens(self):
         first_response = _make_response(
             _raw_output(_body(), include_end_marker=False),
-            status="incomplete",
             incomplete_reason="max_output_tokens",
         )
         continuation_response = _make_response(LANDING_PAGE_END_MARKER)
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, continuation_response],
-        ) as create_response:
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, continuation_response]) as create_text:
+            result = generate_landing_page("Schrijf een landingspagina")
 
         self.assertIsInstance(result, LandingPageGenerationResult)
-        self.assertEqual(create_response.call_count, 2)
-        continuation_input = create_response.call_args.kwargs["input"]
+        self.assertEqual(create_text.call_count, 2)
+        continuation_input = create_text.call_args.kwargs["prompt"]
         self.assertIn("GEEN nieuwe frontmatter", continuation_input)
         self.assertIn("Sla geen secties over", continuation_input)
         parsed = validate_landing_page_output(result.text, requested_length=500)
@@ -175,13 +220,10 @@ class LandingPageOutputValidationTests(unittest.TestCase):
         first_response = _make_response(_raw_output(_body(), include_end_marker=False))
         continuation_response = _make_response(LANDING_PAGE_END_MARKER)
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, continuation_response],
-        ) as create_response:
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, continuation_response]) as create_text:
+            result = generate_landing_page("Schrijf een landingspagina")
 
-        self.assertEqual(create_response.call_count, 2)
+        self.assertEqual(create_text.call_count, 2)
         validate_landing_page_output(result.text, requested_length=500)
 
     def test_generate_landing_page_fails_after_continuations_stay_incomplete(self):
@@ -190,20 +232,16 @@ class LandingPageOutputValidationTests(unittest.TestCase):
             responses.append(
                 _make_response(
                     _raw_output(_body(), include_end_marker=False),
-                    status="incomplete",
-                    incomplete_reason="max_output_tokens",
+                            incomplete_reason="max_output_tokens",
                 )
             )
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=responses,
-        ):
+        with _claude(side_effect=responses):
             with self.assertRaisesRegex(
                 LandingPageOutputValidationError,
-                "openai_incomplete:max_output_tokens",
+                "claude_incomplete:max_output_tokens",
             ):
-                generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+                generate_landing_page("Schrijf een landingspagina")
 
     def test_complete_output_passes(self):
         parsed = validate_landing_page_output(
@@ -312,11 +350,8 @@ slug: glad-stucwerk
         for _ in range(3):
             responses.append(_make_response(_raw_output(_body(), include_end_marker=False)))
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=responses,
-        ):
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=responses):
+            result = generate_landing_page("Schrijf een landingspagina")
 
         with self.assertRaisesRegex(
             LandingPageOutputValidationError,
@@ -343,6 +378,20 @@ slug: glad-stucwerk
             50000,
         )
 
+    def test_generation_settings_validates_reasoning_effort(self):
+        self.assertEqual(
+            LandingPageGenerationSettingsUpdateRequest(reasoning_effort=" High ").reasoning_effort,
+            "high",
+        )
+        self.assertIsNone(LandingPageGenerationSettingsUpdateRequest(reasoning_effort="").reasoning_effort)
+        with self.assertRaises(ValidationError):
+            LandingPageGenerationSettingsUpdateRequest(reasoning_effort="xhigh")
+
+    def test_generation_settings_has_no_model_field(self):
+        # Het model staat bureaubreed op Instellingen › Bureau › AI-modellen.
+        request = LandingPageGenerationSettingsUpdateRequest(model="gpt-6-luna")
+        self.assertNotIn("model", request.model_dump())
+
     # --- New tests for robust continuation ---
 
     def test_continuation_strips_duplicate_frontmatter(self):
@@ -351,11 +400,8 @@ slug: glad-stucwerk
         # Second attempt re-emits a full document with frontmatter (model confusion).
         second_response = _make_response(_raw_output(_body(), include_end_marker=True))
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, second_response],
-        ):
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, second_response]):
+            result = generate_landing_page("Schrijf een landingspagina")
 
         # Only one frontmatter block should be present at the very beginning.
         count_meta_title = result.text.count("meta_title:")
@@ -397,11 +443,8 @@ slug: glad-stucwerk
         first_response = _make_response(first_part)
         second_response = _make_response(faq_continuation)
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, second_response],
-        ):
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, second_response]):
+            result = generate_landing_page("Schrijf een landingspagina")
 
         # The dangling fragment "en" should not be left as the last word of a dead-end line.
         # Specifically, there should not be a naked "en\n\n" in the middle of the text followed
@@ -421,6 +464,12 @@ slug: glad-stucwerk
             "hij een offerte aanvraagt. De tekst gebruikt concrete voorbeelden, "
             "benoemt voordelen en sluit logisch aan op de zoekintentie van de lezer. "
         )
+        # Een unieke slotalinea: de gewone alinea komt overal in de tekst terug en kan dus
+        # niet als maat voor dubbele tekst dienen.
+        repeated_tail = (
+            "Met een vakkundige stukadoor voorkom je scheuren, luchtbellen en een ongelijke "
+            "afwerking, zodat je muren jarenlang strak blijven."
+        )
         body_part1 = "\n".join([
             "# Glad stucwerk laten uitvoeren",
             "",
@@ -428,8 +477,8 @@ slug: glad-stucwerk
             "## Waarom professioneel stucwerk belangrijk is",
             "",
             paragraph * 2,
+            repeated_tail,
         ])
-        repeated_tail = paragraph  # last paragraph of part 1
         faq_body = "\n".join([
             "## Veelgestelde vragen",
             "",
@@ -442,11 +491,8 @@ slug: glad-stucwerk
         first_response = _make_response(_raw_output(body_part1, include_end_marker=False))
         second_response = _make_response(body_part2 + f"\n\n{LANDING_PAGE_END_MARKER}")
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, second_response],
-        ):
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, second_response]):
+            result = generate_landing_page("Schrijf een landingspagina")
 
         # Count occurrences of the repeated_tail phrase — should appear only once.
         occurrences = result.text.count(repeated_tail.strip())
@@ -460,13 +506,10 @@ slug: glad-stucwerk
         first_response = _make_response(_raw_output(_body(), include_end_marker=False))
         second_response = _make_response(LANDING_PAGE_END_MARKER)
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, second_response],
-        ) as create_response:
-            generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, second_response]) as create_text:
+            generate_landing_page("Schrijf een landingspagina")
 
-        continuation_input = create_response.call_args_list[1].kwargs["input"]
+        continuation_input = create_text.call_args_list[1].kwargs["prompt"]
         self.assertIn(
             "GEEN nieuwe frontmatter",
             continuation_input,
@@ -487,11 +530,8 @@ slug: glad-stucwerk
         """LandingPageGenerationResult must correctly report attempt count and was_continued."""
         single_response = _make_response(_raw_output(_body()))
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            return_value=single_response,
-        ):
-            result = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(return_value=single_response):
+            result = generate_landing_page("Schrijf een landingspagina")
 
         self.assertEqual(result.attempts, 1)
         self.assertFalse(result.was_continued)
@@ -500,11 +540,8 @@ slug: glad-stucwerk
         first_response = _make_response(_raw_output(_body(), include_end_marker=False))
         second_response = _make_response(LANDING_PAGE_END_MARKER)
 
-        with patch(
-            "app.features.landing_pages.services.generation.openai.create_response",
-            side_effect=[first_response, second_response],
-        ):
-            result2 = generate_landing_page("Schrijf een landingspagina", user_id="user-1")
+        with _claude(side_effect=[first_response, second_response]):
+            result2 = generate_landing_page("Schrijf een landingspagina")
 
         self.assertEqual(result2.attempts, 2)
         self.assertTrue(result2.was_continued)
@@ -561,7 +598,8 @@ class StitchOutputPartsTests(unittest.TestCase):
         self.assertEqual(_stitch_output_parts(parts), "Alleen dit.")
 
     def test_overlap_is_removed(self):
-        shared = "gedeelde tekst die overlapt"
+        # Minimaal 40 tekens: kortere overlap telt bewust niet (te veel toevalstreffers).
+        shared = "gedeelde tekst die overlapt met het einde van het vorige deel"
         part1 = f"Begin van pagina. {shared}"
         part2 = f"{shared} en daarna verder."
         result = _stitch_output_parts([part1, part2])

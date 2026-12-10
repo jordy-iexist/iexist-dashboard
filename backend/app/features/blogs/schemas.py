@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ManualUploadRequest(BaseModel):
@@ -358,10 +358,24 @@ class PublicationListResponse(BaseModel):
     publications: list[PublicationItem]
 
 
+# Denkdiepte van Claude per gebruiker. Het model zelf staat bureaubreed op
+# Instellingen › Bureau › AI-modellen (functie `blog_text`).
+REASONING_EFFORTS = ("low", "medium", "high")
+
+
+def normalize_reasoning_effort(value: object) -> str | None:
+    """Leeg = standaard (None); anders low/medium/high, hoofdletters en spaties genegeerd."""
+    normalized = str(value or "").strip().lower()
+    if not normalized:
+        return None
+    if normalized not in REASONING_EFFORTS:
+        raise ValueError("Denkdiepte moet low, medium of high zijn.")
+    return normalized
+
+
 class BlogGenerationSettingsResponse(BaseModel):
     system_prompt: str | None = None
     reasoning_effort: str | None = None
-    model: str | None = None
     max_output_tokens: int | None = None
     image_style_instruction: str | None = None
     image_size: str | None = None
@@ -371,7 +385,7 @@ class BlogGenerationSettingsResponse(BaseModel):
     image_output_compression: int | None = None
     effective_system_prompt: str
     effective_reasoning_effort: str
-    effective_model: str
+    # Wat de generatie echt gebruikt: minimaal 8000 (de denkruimte telt mee).
     effective_max_output_tokens: int
     effective_image_style_instruction: str
     effective_image_size: str
@@ -384,11 +398,15 @@ class BlogGenerationSettingsResponse(BaseModel):
 class BlogGenerationSettingsUpdateRequest(BaseModel):
     system_prompt: str | None = None
     reasoning_effort: str | None = None
-    model: str | None = None
-    max_output_tokens: int | None = None
+    max_output_tokens: int | None = Field(default=None, ge=1)
     image_style_instruction: str | None = None
     image_size: str | None = None
     image_model: str | None = None
     image_quality: str | None = None
     image_output_format: str | None = None
     image_output_compression: int | None = None
+
+    @field_validator("reasoning_effort", mode="before")
+    @classmethod
+    def _validate_reasoning_effort(cls, value: object) -> str | None:
+        return normalize_reasoning_effort(value)

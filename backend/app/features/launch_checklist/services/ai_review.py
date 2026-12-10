@@ -33,12 +33,12 @@ from urllib.parse import urlparse
 from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.launch_checklist.services import schema_markup
 from app.features.launch_checklist.services.content_extract import extract_content
 from app.features.launch_checklist.services.discovery import root_domain_of
 from app.services.anthropic import client as claude
 from app.services.anthropic.client import AnthropicServiceError
+from app.services.ai_models import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -286,7 +286,7 @@ def failed_result(error: str, *, model: str | None = None, words: int = 0, revie
     return {
         "status": "failed",
         "reviewed_at": reviewed_at or _now_iso(),
-        "model": model or settings.launch_scan_ai_review_model,
+        "model": model or resolve_model("launch_ai_review"),
         "language": None,
         "spelling": [],
         "ai_likelihood": None,
@@ -315,7 +315,7 @@ def review_text(page: PageText, *, client: Any = None) -> ReviewOutcome:
             output_model=AiReviewOut,
             effort=EFFORT,
             max_tokens=MAX_TOKENS,
-            model=settings.launch_scan_ai_review_model,
+            model=resolve_model("launch_ai_review"),
             client=client,
             timeout=TIMEOUT_SECONDS,
             max_retries=MAX_RETRIES,

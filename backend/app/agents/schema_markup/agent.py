@@ -9,7 +9,7 @@ JSON-object met de JSON-LD als tekst (een strict schema laat geen vrij object to
 from __future__ import annotations
 
 from app.agents.base import Agent
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 INSTRUCTIONS = """Je bent een technisch SEO-specialist bij een Nederlands online marketingbureau.
 Je schrijft voor één pagina van een klantsite de ONTBREKENDE structured data als JSON-LD (schema.org).
@@ -104,12 +104,15 @@ def build_schema_markup_agent() -> Agent:
         name="schema_markup",
         instructions=INSTRUCTIONS,
         tools=[],
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("schema_markup"),
         max_steps=1,
-        # Inclusief reasoning-tokens. Een blok met Service + BreadcrumbList is ~500 tokens,
+        # Inclusief thinking. Een blok met Service + BreadcrumbList is ~500 tokens,
         # met een FAQPage van tien vragen ~3000; bij effort "high" komt daar het denkwerk bij
-        # (kan enkele duizenden tokens zijn). Een afgekapt antwoord wordt geweigerd, dus ruim.
-        max_output_tokens=20000,
+        # (enkele duizenden tokens). Een afgekapt antwoord wordt geweigerd, dus ruim, maar
+        # niet meer dan binnen de grens per aanroep past: de aanroep streamt niet en
+        # `launch_scan_ai_timeout_seconds` (300 s) is de hele generatietijd. 16.000 tokens
+        # past daar nog in; 20.000 zou eerder op de timeout stuklopen dan op max_tokens.
+        max_output_tokens=16000,
         reasoning_effort="high",
         output_schema=OUTPUT_SCHEMA,
     )

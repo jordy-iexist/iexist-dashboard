@@ -10,7 +10,7 @@ Uitvoer (`DetailAdvice`): een korte nuance bij de intentie, de GEO-kans, een oor
 terugstuurt wordt in code gekoppeld aan de kandidaten; onbekende id's vervallen, dus er komen
 alleen URL's uit de sitemap terug.
 
-Model: `settings.keyword_detail_model`. `advise` geeft `(advies, usage, model)` en gooit
+Model: `resolve_model("keyword_detail")`. `advise` geeft `(advies, usage, model)` en gooit
 `AnthropicServiceError`, ook bij `not_configured`: de worker kijkt vooraf zelf of Claude is
 ingesteld. Waarden van buiten (titels, vragen, profiel, paden) gaan door `_safe`.
 """
@@ -22,7 +22,6 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.features.competitor_analysis.services.brief_agent import (
     _SKIP_LINK_SUFFIXES,
     _safe,
@@ -31,6 +30,7 @@ from app.features.competitor_analysis.services.brief_agent import (
 from app.features.customers.profile import CustomerProfile
 from app.features.keywords.detail_schemas import InternalLink, KeywordDetailData
 from app.services.anthropic import client as claude
+from app.services.ai_models import resolve_model
 
 EFFORT = "medium"
 MAX_TOKENS = 12000
@@ -262,8 +262,8 @@ def check(parsed: DetailAdvice, links: Sequence[str]) -> AdviceResult:
     )
 
 
-def model_name() -> str | None:
-    return (getattr(settings, "keyword_detail_model", "") or "").strip() or None
+def model_name() -> str:
+    return resolve_model("keyword_detail")
 
 
 def advise(

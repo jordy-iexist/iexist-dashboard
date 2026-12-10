@@ -17,7 +17,7 @@ from app.features.launch_checklist.services.ai_review import page_summary as ai_
 from app.features.launch_checklist.services.geo_extract import all_types
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.rankmath_schema import REVIEW_PENDING, placed_at_of, review_view
-from app.features.launch_checklist.services.scan_catalog import entry_for
+from app.features.launch_checklist.services.scan_catalog import code_for, code_label, entry_for
 from app.features.launch_checklist.services.sitemap_monitor import snapshot_summary
 from app.services.anthropic import client as claude
 
@@ -50,10 +50,25 @@ def ai_review_state(value: Any) -> AiReviewState | None:
         return None
 
 
+def ai_checks_with_codes(value: Any) -> Any:
+    """`ai_checks` met per controle de code uit de scanlijst (via het actiepunt `ai_<key>`).
+
+    Werkt op een kopie: de opgeslagen JSON van de scan blijft ongewijzigd.
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("checks"), list):
+        return value
+    checks = [
+        {**check, "code": code_for(f"ai_{check.get('key') or ''}")} if isinstance(check, dict) else check
+        for check in value["checks"]
+    ]
+    return {**value, "checks": checks}
+
+
 def to_scan_detail(row: Any) -> LaunchScanDetail:
     data = row_to_dict(row)
     data["browser_check"] = browser_check_state(data.get("browser_check"))
     data["ai_review"] = ai_review_state(data.get("ai_review"))
+    data["ai_checks"] = ai_checks_with_codes(data.get("ai_checks"))
     data["ai_review_available"] = claude.is_configured()
     return LaunchScanDetail.model_validate(data)
 
@@ -89,6 +104,7 @@ def to_issue_item(row: Any) -> LaunchScanIssueItem:
     data["issue_group_label"] = entry.group_label
     data["section"] = entry.section
     data["section_label"] = entry.section_label
+    data["code_label"] = code_label(entry)
     return LaunchScanIssueItem.model_validate(data)
 
 

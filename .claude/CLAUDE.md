@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 A full-stack **content marketing dashboard** with:
-- **Blog generation** from CSV files via OpenAI + async Celery jobs
+- **Blog generation** from CSV files via Claude (hero images via OpenAI) + async Celery jobs
 - **SEO tracker** — keyword rankings via SERP scans
 - **SEO meta optimizer** — AI-generated meta titles/descriptions per page
 - **Website auditor** — crawl-based technical SEO issue detection
@@ -58,7 +58,9 @@ features/<feature>/
 Features: `auth`, `blogs`, `seo_tracker`, `seo_meta`, `settings`, `website_audit`
 
 **Shared services**:
-- `services/openai/` — shared OpenAI client (used by blogs + seo_meta)
+- `services/anthropic/` — shared Claude client for all text AI (`parse_structured`, `create_text`, agent loop in `app/agents/`)
+- `services/ai_models.py` — model registry: `resolve_model(key)` gives the bureau-wide Claude model per AI function (set in Instellingen › Bureau › AI-modellen, table `ai_model_settings`; default `claude-sonnet-5-5`)
+- `services/openai/` — OpenAI client, only for blog hero images
 - `services/crawler/` — web crawler used by website_audit (analyzer.py, reporter.py)
 
 **Core modules**:
@@ -97,7 +99,8 @@ User, AuthRefreshToken, CsvUpload, CsvRow, Job, Blog, WordPressSite, BlogPublica
 **Backend** (`backend/.env`):
 ```
 DATABASE_URL=postgresql+psycopg://...
-OPENAI_API_KEY=
+ANTHROPIC_API_KEY=     # all text AI (Claude); model per function via Instellingen › Bureau › AI-modellen
+OPENAI_API_KEY=        # only for blog images
 REDIS_URL=redis://localhost:6379/0
 JWT_SECRET_KEY=
 ```

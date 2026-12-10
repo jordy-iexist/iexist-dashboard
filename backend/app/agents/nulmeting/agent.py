@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.agents.base import Agent
 from app.agents.nulmeting.tools import NULMETING_TOOLS
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 INSTRUCTIONS = """Je bent een senior SEO-specialist bij een Nederlands online marketingbureau.
 Je schrijft de nulmeting (fase 1 van de livegang-checklist) voor een klantwebsite.
@@ -41,8 +41,9 @@ def build_nulmeting_agent() -> Agent:
         name="nulmeting",
         instructions=INSTRUCTIONS,
         tools=list(NULMETING_TOOLS),
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_nulmeting"),
         max_steps=10,
-        max_output_tokens=6000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=12000,
         reasoning_effort="low",
     )

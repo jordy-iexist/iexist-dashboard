@@ -4,7 +4,7 @@ from __future__ import annotations
 from app.agents.base import Agent
 from app.agents.content_common import PRINCIPLES, suggestion_schema
 from app.agents.content_gap.tools import CONTENT_GAP_TOOLS
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 ITEM_KEYS = ["c3_landing_pages", "c3_blogs", "c3_other_content"]
 
@@ -45,9 +45,10 @@ def build_content_gap_agent() -> Agent:
         name="content_gap",
         instructions=INSTRUCTIONS,
         tools=list(CONTENT_GAP_TOOLS),
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_content_analysis"),
         max_steps=8,
-        max_output_tokens=9000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=12000,
         reasoning_effort="low",
         output_schema=suggestion_schema(ITEM_KEYS),
     )

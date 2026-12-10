@@ -3,7 +3,6 @@
 prompt en de terugval op parent topic. `parse_structured` is nep; geen netwerk.
 """
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app.features.keywords.services import research_ai as rai
@@ -64,7 +63,7 @@ class GroupResearchTest(unittest.TestCase):
                            position=4),
                  AiKeyword(key="goot", keyword="goot")]
         with patch.object(rai.claude, "parse_structured", call), \
-                patch.object(rai, "settings", SimpleNamespace(research_model="claude-sonnet-5-5")):
+                patch.object(rai, "resolve_model", return_value="claude-sonnet-5-5"):
             grouping, usage, model = rai.group_research(items, services=SERVICES, company_type="Dakdekker",
                                                         service_area="Utrecht")
         self.assertEqual((usage, model), ({"input_tokens": 10, "output_tokens": 5}, "claude-sonnet-5-5"))

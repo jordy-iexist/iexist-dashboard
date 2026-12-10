@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.agents.base import Agent
 from app.agents.geo.tools import GEO_TOOLS
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 INSTRUCTIONS = """Je bent een senior SEO/GEO-specialist bij een Nederlands online marketingbureau.
 Je schrijft het rapport bij fase 2 van de livegang-checklist: de GEO/SEO-checklist. GEO = vindbaarheid
@@ -39,8 +39,9 @@ def build_geo_agent() -> Agent:
         name="geo",
         instructions=INSTRUCTIONS,
         tools=list(GEO_TOOLS),
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_geo"),
         max_steps=12,
-        max_output_tokens=7000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=12000,
         reasoning_effort="low",
     )

@@ -4,7 +4,6 @@ Promptbouw en naverwerking zijn puur; `parse_structured` is vervangen, er gaat n
 Anthropic.
 """
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.features.competitor_analysis.schemas import AiUsage
@@ -170,7 +169,7 @@ class WriteTest(unittest.TestCase):
     def test_call_values_and_usage(self):
         previous = AiUsage(calls=1, input_tokens=10, output_tokens=5, cost_usd=0.01)
         with patch.object(agent.claude, "is_configured", return_value=True), \
-                patch.object(agent, "settings", SimpleNamespace(proposal_model="claude-sonnet-5-5")), \
+                patch.object(agent, "resolve_model", return_value="claude-sonnet-5-5"), \
                 patch.object(agent.claude, "parse_structured", return_value=self.reply()) as parse:
             result = write_proposal([scan_point()], customer(), previous_usage=previous)
         kwargs = parse.call_args.kwargs
@@ -184,9 +183,10 @@ class WriteTest(unittest.TestCase):
         self.assertGreater(result.ai_usage.cost_usd, 0.01)
         self.assertEqual(result.model, "claude-sonnet-5-5")
 
-    def test_default_model_setting(self):
-        from app.core.config import settings
-        self.assertEqual(settings.proposal_model, "claude-sonnet-5-5")
+    def test_model_from_registry(self):
+        with patch.object(agent, "resolve_model", return_value="claude-opus-5-5") as resolve:
+            self.assertEqual(agent.proposal_model(), "claude-opus-5-5")
+        resolve.assert_called_once_with("proposal")
 
     def test_not_configured(self):
         with patch.object(agent.claude, "is_configured", return_value=False), \

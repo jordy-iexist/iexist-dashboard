@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.agents.base import Agent
 from app.agents.content_common import PRINCIPLES, suggestion_schema
-from app.core.config import settings
+from app.services.ai_models import resolve_model
 
 ITEM_KEYS = ["c3_keywords", "c3_headings", "c3_scannable", "c3_answer_first", "c3_faq"]
 INTENTS = ["informatief", "commercieel", "transactioneel", "navigatie", "lokaal"]
@@ -41,9 +41,10 @@ def build_content_text_agent(item_keys: list[str] | None = None) -> Agent:
         name="content_text",
         instructions=INSTRUCTIONS,
         tools=[],
-        model=settings.launch_scan_openai_model,
+        model=resolve_model("launch_content_analysis"),
         max_steps=1,
-        max_output_tokens=6000,
+        # Inclusief thinking (telt bij Claude mee in max_tokens).
+        max_output_tokens=10000,
         reasoning_effort="low",
         output_schema=suggestion_schema(
             item_keys or ITEM_KEYS,
