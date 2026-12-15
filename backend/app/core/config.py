@@ -386,6 +386,14 @@ class Settings(BaseSettings):
         validation_alias="COMPETITOR_MONITOR_MIN_CHANGE_PCT",
     )
 
+    # Automatische scans per klant (features/scan_schedules): de planner draait elk kwartier
+    # (Celery beat) en start de scans die aan de beurt zijn. Globale noodrem; per klant en per
+    # scan staan er daarnaast eigen schakelaars (standaard uit).
+    scan_schedules_enabled: bool = Field(
+        default=True,
+        validation_alias="SCAN_SCHEDULES_ENABLED",
+    )
+
     # Monday.com: actiepunten en checklistpunten uit de livegang doorzetten.
     monday_api_token: str = Field(default="", validation_alias="MONDAY_API_TOKEN")
     monday_api_version: str = Field(

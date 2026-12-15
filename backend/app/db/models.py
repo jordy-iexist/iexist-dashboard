@@ -31,6 +31,10 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    # Meldingen (belletje): een melding telt als ongelezen als hij nieuwer is dan dit tijdstip.
+    notifications_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -342,6 +346,17 @@ class CustomerWebsite(Base):
     # eerste voltooide nulmeting (fase 1).
     sitemap_monitor_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Hoofdschakelaar "Automatische scans voor deze klant" (features/scan_schedules). Standaard
+    # uit; staat hij uit, dan draait er niets automatisch, maar de planningen blijven bewaard.
+    auto_scans_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Wekelijkse meting van de AI-zichtbaarheid aan/uit voor deze klant (los van de
+    # hoofdschakelaar hierboven). Standaard aan; de meting draait alleen als de site ook in de
+    # AI-tracking van ProRankTracker staat. De knop Vernieuwen werkt ook als deze uit staat.
+    ai_visibility_weekly_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
     )
     # Handmatig gekozen Search Console-property (bijv. "sc-domain:example.nl").
     # Leeg = automatisch zoeken op domein.
@@ -2780,6 +2795,92 @@ class ProposalItem(Base):
     )
 
 
+
+class ScanSchedule(Base):
+    """Automatische scan per klant en soort (features/scan_schedules). Geen rij = uit.
+
+    `scan_type`: seo_phase1 | seo_phase2 | seo_phase3 | seo_phase4 | keyword_competitors |
+    content_gap | competitor_analysis | monthly_report. `cadence`: weekly | biweekly | monthly |
+    quarterly. `weekday` (0 = maandag) hoort bij weekly/biweekly, `day_of_month` (1–28) bij
+    monthly/quarterly; `time_of_day` is "HH:MM" in Europe/Amsterdam (stappen van 15 min).
+    `anchor_date` is de eerste week van "Elke 2 weken". `next_run_at` en de andere tijden in UTC.
+    `retry_until`: zolang er al een run loopt, probeert de planner het tot dit moment opnieuw.
+    `last_status`: queued | completed | failed | skipped; `last_ref_id` is de scan of run (voor de
+    link). `updated_by` is de gebruiker die de planning het laatst opsloeg; geplande runs krijgen
+    die als `created_by`.
+    """
+
+    __tablename__ = "scan_schedules"
+    __table_args__ = (
+        UniqueConstraint("customer_website_id", "scan_type", name="uq_scan_schedules_customer_type"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    scan_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    cadence: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="weekly", server_default=text("'weekly'")
+    )
+    weekday: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    day_of_month: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    time_of_day: Mapped[str] = mapped_column(
+        String(5), nullable=False, default="06:00", server_default=text("'06:00'")
+    )
+    anchor_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    next_run_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    retry_until: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_run_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    last_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_ref_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class Notification(Base):
+    """Melding in het belletje, voor het hele bureau (geen ontvanger per gebruiker).
+
+    `kind`: scan_completed | scan_failed | scan_skipped. `link` is een frontend-pad. Ongelezen =
+    nieuwer dan `users.notifications_seen_at` van de ingelogde gebruiker.
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    link: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()"), index=True
+    )
+
+
 __all__ = [
     "Base",
     "User",
@@ -2827,4 +2928,6 @@ __all__ = [
     "CompetitorMonitorRun",
     "CompetitorMonitorPage",
     "CompetitorMonitorChange",
+    "ScanSchedule",
+    "Notification",
 ]

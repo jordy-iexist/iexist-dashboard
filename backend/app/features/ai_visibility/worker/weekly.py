@@ -3,8 +3,10 @@
 Celery beat start op `ai_visibility_weekly_weekday` om `ai_visibility_weekly_hour`
 (Europe/Amsterdam) `run_ai_visibility_weekly_task`. Die haalt één keer het overzicht uit
 ProRankTracker op (`visibility_report()`, alleen GET) en zet per klant waarvan de site daarin
-staat (`prt_enrich.resolve_url`) een gewone vernieuwing klaar: rij aanmaken of op `pending`
-zetten (`services/runs.start_run`, dezelfde atomaire stap als de knop Vernieuwen) en
+staat (`prt_enrich.resolve_url`) en waarvoor de schakelaar per klant aan staat
+(`customer_websites.ai_visibility_weekly_enabled`) een gewone vernieuwing klaar: rij aanmaken
+of op `pending` zetten (`services/runs.start_run`, dezelfde atomaire stap als de knop
+Vernieuwen) en
 `run_ai_visibility_task.delay`. Klanten met een lopende run worden overgeslagen. Een rij die
 deze taak aanmaakt krijgt `created_by` = `runs.SYSTEM_USER`.
 
@@ -44,9 +46,15 @@ def _tracked_urls() -> list[dict[str, Any]]:
 
 
 def _tracked_customers(urls: list[dict[str, Any]]) -> list[str]:
-    """Id's van de klanten (op naam) waarvan de site in de AI-tracking staat."""
+    """Id's van de klanten (op naam) waarvan de site in de AI-tracking staat. Klanten waarvoor
+    de wekelijkse meting uit staat (`ai_visibility_weekly_enabled`) vallen af."""
     with SessionLocal() as db:
-        customers = db.query(CustomerWebsite.id, CustomerWebsite.base_url).order_by(CustomerWebsite.name.asc()).all()
+        customers = (
+            db.query(CustomerWebsite.id, CustomerWebsite.base_url)
+            .filter(CustomerWebsite.ai_visibility_weekly_enabled.is_(True))
+            .order_by(CustomerWebsite.name.asc())
+            .all()
+        )
     return [cid for cid, base_url in customers if prt_enrich.resolve_url(str(base_url or ""), urls) is not None]
 
 

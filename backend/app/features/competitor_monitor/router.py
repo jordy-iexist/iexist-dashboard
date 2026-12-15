@@ -7,7 +7,8 @@ Klanten zijn team-globaal: geen eigenaarscontrole. Alle routes zijn gewone `def`
 - `GET  /customers/{cid}/keywords` → `KeywordsOut`: de gevolgde lijst en het zoekwoordonderzoek.
 - `PUT  /customers/{cid}/settings` (body `SettingsUpdate`) → `KeywordsOut`. `keywords` is de
   volledige nieuwe lijst (schoongemaakt; 422 boven het maximum). Van "off" naar een frequentie
-  met een lege lijst (en zonder `keywords`): de lijst krijgt het voorstel uit het onderzoek.
+  met een lege lijst (en zonder `keywords`): de lijst krijgt het voorstel uit het onderzoek
+  (`services/monitor_settings.apply_settings`, ook gebruikt door Automatische scans).
 - `POST /customers/{cid}/run` ("Nu controleren") → `MonitorOverview`. 409 als er al een run loopt;
   422 zonder DataForSEO, met de frequentie op Uit of zonder zoekwoorden.
 - `GET  /customers/{cid}/runs` → `RunsOut`: alle runs (hooguit 100), de nieuwste eerst; de
@@ -34,14 +35,12 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
 from app.db.models import (
     CompetitorMonitorChange,
     CompetitorMonitorSettings,
-    CustomerKeywordResearch,
     CustomerWebsite,
     WorkItem,
 )
@@ -61,11 +60,11 @@ from app.features.competitor_monitor.services import prioritize as prioritize_se
 from app.features.competitor_monitor.services import history, runs
 from app.features.competitor_monitor.services.exclusions import excluded_domains
 from app.features.competitor_monitor.services.overview import build_keywords, build_overview, frequency_of
+from app.features.competitor_monitor.services.monitor_settings import apply_settings
 from app.features.competitor_monitor.services.selection import (
     TooManyKeywordsError,
     clean_keywords,
     stored_keywords,
-    suggest_from_research,
 )
 from app.features.competitor_monitor.worker.run import run_competitor_monitor_task
 from app.features.keywords.mappers import customer_domain, effective_excluded, overrides_of, snapshot_of
@@ -136,21 +135,6 @@ def get_keywords(
     return build_keywords(db, _require_customer(db, customer_id))
 
 
-def _settings_row(db: Session, customer_id: str, user_id: str) -> CompetitorMonitorSettings:
-    """De rij van de klant; maakt hem aan (frequentie off, lege lijst) als hij er nog niet is."""
-    row = db.get(CompetitorMonitorSettings, customer_id)
-    if row is not None:
-        return row
-    now = _now()
-    db.add(CompetitorMonitorSettings(customer_website_id=customer_id, frequency="off", keywords=[],
-                                     updated_by=user_id, created_at=now, updated_at=now))
-    try:
-        db.commit()
-    except IntegrityError:  # tegelijk aangemaakt: de andere aanvraag won
-        db.rollback()
-    return db.get(CompetitorMonitorSettings, customer_id)
-
-
 @router.put("/customers/{customer_id}/settings", response_model=KeywordsOut)
 def put_settings(
     customer_id: str,
@@ -167,19 +151,7 @@ def put_settings(
             raise HTTPException(status_code=422, detail=MESSAGES["too_many"].format(
                 maximum=exc.maximum, count=exc.count)) from None
 
-    row = _settings_row(db, customer_id, user_id)
-    previous = frequency_of(row)
-    if payload.frequency is not None:
-        row.frequency = payload.frequency
-    if keywords is not None:
-        row.keywords = [item.model_dump() for item in keywords]
-    elif (payload.frequency in ("weekly", "monthly") and previous == "off"
-          and not stored_keywords(row.keywords)):
-        suggestion = suggest_from_research(db.get(CustomerKeywordResearch, customer_id))
-        row.keywords = [item.model_dump() for item in suggestion]
-    row.updated_by = user_id
-    row.updated_at = _now()
-    db.commit()
+    apply_settings(db, customer, user_id, frequency=payload.frequency, keywords=keywords)
     db.expire_all()
     return build_keywords(db, customer)
 

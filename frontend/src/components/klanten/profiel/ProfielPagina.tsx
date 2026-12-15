@@ -273,6 +273,7 @@ export function ProfielKaarten({
   toggleCard,
   disabled,
   categoryName,
+  automation,
   connections,
 }: {
   form: ProfielForm
@@ -282,6 +283,8 @@ export function ProfielKaarten({
   disabled: boolean
   /** Naam van de gekozen categorie voor de leesweergave; null = geen categorie. */
   categoryName: string | null
+  /** Kaart "Automatische scans" boven Koppelingen; alleen bij een bestaande klant. */
+  automation?: React.ReactNode
   /** Kaart "Koppelingen voor deze klant" onderaan de rechterkolom. */
   connections: React.ReactNode
 }) {
@@ -305,6 +308,7 @@ export function ProfielKaarten({
         <div className="flex min-w-0 flex-col gap-6">
           <ToneCard {...cardProps("tone")} />
           <RegelsCard {...cardProps("regels")} />
+          {automation}
           {connections}
         </div>
       </div>

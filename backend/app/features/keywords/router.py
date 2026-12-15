@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
+from app.core.start_blocked import StartBlocked, http_error
 from app.db.models import CustomerCompetitorOverview as Row, CustomerWebsite
 from app.db.session import get_db
 from app.features.customers.rankings import host_of
@@ -136,7 +137,7 @@ def _delay(customer_id: str, mode: RefreshMode) -> None:
 
 
 def _enqueue(db: Session, customer_id: str, mode: RefreshMode) -> None:
-    """Plan de taak in; lukt dat niet, dan `failed` met een melding en 503."""
+    """Plan de taak in; lukt dat niet, dan `failed` met een melding (`StartBlocked`, 503)."""
     try:
         _delay(customer_id, mode)
     except Exception as exc:  # noqa: BLE001 - bijv. Redis niet bereikbaar
@@ -146,7 +147,7 @@ def _enqueue(db: Session, customer_id: str, mode: RefreshMode) -> None:
             synchronize_session=False,
         )
         db.commit()
-        raise HTTPException(status_code=503, detail=MESSAGES["not_queued"]) from exc
+        raise StartBlocked("not_queued", MESSAGES["not_queued"], status_code=503) from exc
 
 
 def _auto_refresh(db: Session, customer: CustomerWebsite, row: Row | None) -> None:
@@ -196,18 +197,16 @@ def get_competitors(
     return _response(db, customer)
 
 
-@router.post("/customers/{customer_id}/competitors/refresh", response_model=CompetitorOverview)
-def refresh_competitors(
-    customer_id: str,
-    body: RefreshRequest,
-    user_id: str = Depends(require_user_id),
-    db: Session = Depends(get_db),
-):
-    """Start een verversing; `reuse` hergebruikt de ruwe gegevens van de vorige run."""
-    customer = _require_customer(db, customer_id)
+def start_refresh(db: Session, customer: CustomerWebsite, user_id: str, mode: RefreshMode) -> Row:
+    """Start een verversing (ook gebruikt door de planner, met `mode="full"`).
+
+    `StartBlocked`: 400 als ophalen geblokkeerd is, `busy` (409) tijdens een run, 503 zonder
+    wachtrij. `reuse` zonder bruikbare ruwe gegevens wordt `full`. Geeft de rij terug.
+    """
+    customer_id = customer.id
     blocked = blocked_of(customer)
     if blocked is not None:
-        raise HTTPException(status_code=400, detail=blocked[1])
+        raise StartBlocked(blocked[0], blocked[1])
 
     created = False
     if _find(db, customer_id) is None:
@@ -223,14 +222,29 @@ def refresh_competitors(
         row = _find(db, customer_id)
         recover_stale_run(db, row)
         if row is None or row.status in ACTIVE_OVERVIEW_STATUSES or not _to_pending(db, customer_id):
-            raise HTTPException(status_code=409, detail=MESSAGES["running"])
+            raise StartBlocked("running", MESSAGES["running"], busy=True)
     db.expire_all()
     row = _find(db, customer_id)
 
-    mode: RefreshMode = body.mode
     if mode == "reuse" and reusable_raw(row, customer_domain(customer)) is None:
         mode = "full"
     _enqueue(db, customer_id, mode)
+    return row
+
+
+@router.post("/customers/{customer_id}/competitors/refresh", response_model=CompetitorOverview)
+def refresh_competitors(
+    customer_id: str,
+    body: RefreshRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Start een verversing; `reuse` hergebruikt de ruwe gegevens van de vorige run."""
+    customer = _require_customer(db, customer_id)
+    try:
+        start_refresh(db, customer, user_id, body.mode)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return _response(db, customer)
 
 

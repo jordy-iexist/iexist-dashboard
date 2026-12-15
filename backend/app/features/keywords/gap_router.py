@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
+from app.core.start_blocked import StartBlocked, http_error
 from app.db.models import CustomerCompetitorOverview, CustomerKeywordGap as Row, CustomerWebsite
 from app.db.session import get_db
 from app.features.customers.rankings import keyword_key
@@ -117,7 +118,7 @@ def _to_pending(db: Session, customer_id: str) -> bool:
 
 
 def _enqueue(db: Session, customer_id: str) -> None:
-    """Plan de taak in; lukt dat niet, dan `failed` met een melding en 503."""
+    """Plan de taak in; lukt dat niet, dan `failed` met een melding (`StartBlocked`, 503)."""
     from app.worker.tasks import run_content_gap_task  # voorkom circulaire import
 
     try:
@@ -129,7 +130,7 @@ def _enqueue(db: Session, customer_id: str) -> None:
             synchronize_session=False,
         )
         db.commit()
-        raise HTTPException(status_code=503, detail=MESSAGES["not_queued"]) from exc
+        raise StartBlocked("not_queued", MESSAGES["not_queued"], status_code=503) from exc
 
 
 # --- endpoints -------------------------------------------------------------------------------
@@ -147,17 +148,16 @@ def get_content_gap(
     return _response(db, customer)
 
 
-@router.post("/customers/{customer_id}/content-gap/start", response_model=ContentGapOverview)
-def start_content_gap(
-    customer_id: str,
-    user_id: str = Depends(require_user_id),
-    db: Session = Depends(get_db),
-):
-    """Start een run; het vorige resultaat blijft zichtbaar tot de nieuwe klaar is."""
-    customer = _require_customer(db, customer_id)
+def start_gap(db: Session, customer: CustomerWebsite, user_id: str) -> Row:
+    """Start een run (ook gebruikt door de planner); geeft de rij terug.
+
+    `StartBlocked`: 400 als starten geblokkeerd is, `busy` (409) tijdens een run, 503 zonder
+    wachtrij.
+    """
+    customer_id = customer.id
     blocked = blocked_of(customer, _scan(db, customer_id))
     if blocked is not None:
-        raise HTTPException(status_code=400, detail=blocked[1])
+        raise StartBlocked(blocked[0], blocked[1])
 
     created = False
     if _find(db, customer_id) is None:
@@ -173,9 +173,24 @@ def start_content_gap(
         row = _find(db, customer_id)
         recover_stale_run(db, row)
         if row is None or row.status in ACTIVE_GAP_STATUSES or not _to_pending(db, customer_id):
-            raise HTTPException(status_code=409, detail=MESSAGES["running"])
+            raise StartBlocked("running", MESSAGES["running"], busy=True)
 
     _enqueue(db, customer_id)
+    return _find(db, customer_id)
+
+
+@router.post("/customers/{customer_id}/content-gap/start", response_model=ContentGapOverview)
+def start_content_gap(
+    customer_id: str,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Start een run; het vorige resultaat blijft zichtbaar tot de nieuwe klaar is."""
+    customer = _require_customer(db, customer_id)
+    try:
+        start_gap(db, customer, user_id)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return _response(db, customer)
 
 

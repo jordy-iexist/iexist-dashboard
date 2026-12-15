@@ -29,6 +29,8 @@ from app.features.monthly_report.public_router import router as monthly_report_p
 from app.features.monthly_report.router import router as monthly_report_router
 from app.features.proposals.public_router import router as proposals_public_router
 from app.features.proposals.router import router as proposals_router
+from app.features.scan_schedules.notifications_router import router as notifications_router
+from app.features.scan_schedules.router import router as scan_schedules_router
 from app.features.settings.router import router as settings_router
 from app.features.site_changes.router import router as site_changes_router
 from app.features.seo_tracker.router import router as seo_tracker_router
@@ -74,3 +76,5 @@ router.include_router(keywords_cluster_router)
 router.include_router(keywords_steps_router)
 router.include_router(werkwijze_router)
 router.include_router(ai_visibility_router)
+router.include_router(scan_schedules_router)
+router.include_router(notifications_router)

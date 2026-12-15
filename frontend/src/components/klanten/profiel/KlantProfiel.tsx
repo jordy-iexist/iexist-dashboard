@@ -12,6 +12,7 @@ import { formatShortDate } from "@/components/klanten/analyses/result-parts"
 import { Button } from "@/components/ui/button"
 import type { CustomerWebsiteDetail } from "@/lib/customer-types"
 
+import { AutomatischeScansKaart } from "./AutomatischeScansKaart"
 import { formKey, parseProfile, toForm, toPayload, validate } from "./profiel-form"
 import {
   AiFillButton,
@@ -192,6 +193,7 @@ export function KlantProfiel({
         toggleCard={toggleCard}
         disabled={busy}
         categoryName={categoryName}
+        automation={<AutomatischeScansKaart customerId={saved.id} />}
         connections={connections}
       />
 

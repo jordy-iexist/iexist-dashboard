@@ -96,6 +96,7 @@ import { PROPOSALS_URL, proposalsHref } from "@/lib/proposals";
 import { AGENCY_OVERVIEW_URL } from "@/lib/agency-overview";
 import { GOOGLE_UPDATES_URL } from "@/lib/google-updates";
 import { Pill } from "@/components/livegang/shared";
+import { Meldingen } from "@/components/layout/Meldingen";
 
 const CUSTOMERS_URL = "/dashboard/klanten";
 const SEO_GEO_URL = SEO_GEO_BASE_URL;
@@ -846,7 +847,8 @@ export function AppSidebar({
     <>
       <Sidebar collapsible="icon" {...props}>
         <SidebarHeader>
-          <div className="flex h-10 items-center gap-2 px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+          {/* Ingeklapt staan de knoppen onder elkaar: eerst inklappen, dan het belletje. */}
+          <div className="flex h-10 items-center gap-2 px-1 group-data-[collapsible=icon]:h-auto group-data-[collapsible=icon]:flex-col-reverse group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
             <Link
               href="/dashboard"
               className="flex min-w-0 items-center gap-2 group-data-[collapsible=icon]:hidden"
@@ -862,7 +864,8 @@ export function AppSidebar({
                 iExist
               </span>
             </Link>
-            <SidebarTrigger className="ml-auto text-white/70 hover:bg-white/10 hover:text-white group-data-[collapsible=icon]:ml-0" />
+            <Meldingen className="ml-auto group-data-[collapsible=icon]:ml-0" />
+            <SidebarTrigger className="text-white/70 hover:bg-white/10 hover:text-white" />
           </div>
           <CustomerSwitcher
             customers={customers}

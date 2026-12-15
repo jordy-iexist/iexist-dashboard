@@ -121,6 +121,21 @@ class DispatchTest(_Base):
         self.assertEqual((row.status, row.created_by), ("pending", runs.SYSTEM_USER))
         self.assertIsNone(self.get(self.other))  # niet gevolgd: geen rij
 
+    def test_customer_switched_off_is_not_queued(self):
+        second = self.add_customer("Tweede", "https://tweede.nl/")
+        with self.Session() as db:
+            db.get(CustomerWebsite, self.tracked).ai_visibility_weekly_enabled = False
+            db.commit()
+        self.add_row(self.tracked, "completed", data=DATA)
+        result = self.run_task()
+        self.assertEqual((result["state"], result["queued"]), ("ok", [second]))
+        self.delay.assert_called_once_with(second)
+        self.assertEqual(self.get(self.tracked).status, "completed")  # ongemoeid
+
+    def test_new_customer_is_switched_on_by_default(self):
+        with self.Session() as db:
+            self.assertTrue(db.get(CustomerWebsite, self.tracked).ai_visibility_weekly_enabled)
+
     def test_customer_without_base_url_skipped(self):
         empty = self.add_customer("Leeg", "")
         result = self.run_task()

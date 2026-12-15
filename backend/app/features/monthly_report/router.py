@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
+from app.core.start_blocked import StartBlocked, http_error
 from app.db.models import CustomerWebsite, MonthlyReport as MonthlyReportRow, User
 from app.db.session import get_db
 from app.features.competitor_analysis.mappers import _model
@@ -50,6 +51,7 @@ from app.features.monthly_report.schemas import (
 )
 from app.features.monthly_report.services.periods import (
     MAX_MONTHS_BACK,
+    month_of,
     months_back,
     parse_month,
     previous_month,
@@ -58,6 +60,11 @@ from app.features.monthly_report.services.periods import (
 from app.services.anthropic import client as anthropic_client
 
 logger = logging.getLogger(__name__)
+
+MONTH_NAMES: tuple[str, ...] = (
+    "januari", "februari", "maart", "april", "mei", "juni",
+    "juli", "augustus", "september", "oktober", "november", "december",
+)
 
 router = APIRouter(prefix="/api/monthly-reports", tags=["monthly-reports"])
 
@@ -135,22 +142,22 @@ def _response(db: Session, customer_id: str, month: str, row: MonthlyReportRow |
 
 def _require_claude() -> None:
     if not anthropic_client.is_configured():
-        raise HTTPException(status_code=503, detail=MESSAGES["not_configured"])
+        raise StartBlocked("not_configured", MESSAGES["not_configured"], status_code=503)
 
 
 def _restart(db: Session, row: MonthlyReportRow, allowed: tuple[str, ...]) -> None:
-    """Atomair naar `pending`, alleen vanaf een van de `allowed` statussen; anders 409."""
+    """Atomair naar `pending`, alleen vanaf een van de `allowed` statussen; anders `StartBlocked` (409)."""
     count = db.query(MonthlyReportRow).filter(
         MonthlyReportRow.id == row.id, MonthlyReportRow.status.in_(allowed),
     ).update({"status": "pending", "error_message": None, "updated_at": _now()}, synchronize_session=False)
     db.commit()
     if count != 1:
-        raise HTTPException(status_code=409, detail=MESSAGES["running"])
+        raise StartBlocked("running", MESSAGES["running"], busy=True)
     db.refresh(row)
 
 
 def _enqueue(db: Session, row: MonthlyReportRow) -> None:
-    """Plan de taak in; lukt dat niet, dan `failed` met een melding en 503."""
+    """Plan de taak in; lukt dat niet, dan `failed` met een melding (`StartBlocked`, 503)."""
     from app.worker.tasks import run_monthly_report_task  # voorkom circulaire import
 
     try:
@@ -161,7 +168,7 @@ def _enqueue(db: Session, row: MonthlyReportRow) -> None:
         row.error_message = MESSAGES["not_queued"]
         row.updated_at = _now()
         db.commit()
-        raise HTTPException(status_code=503, detail=MESSAGES["not_queued"]) from exc
+        raise StartBlocked("not_queued", MESSAGES["not_queued"], status_code=503) from exc
 
 
 @router.get("/customers/{customer_id}/reports/{month}", response_model=MonthlyReport)
@@ -179,16 +186,10 @@ def get_report(
     return _response(db, customer_id, month, row)
 
 
-@router.post("/customers/{customer_id}/reports/{month}", response_model=MonthlyReport)
-def start_report(
-    customer_id: str,
-    month: str,
-    user_id: str = Depends(require_user_id),
-    db: Session = Depends(get_db),
-):
-    """Start het rapport (ook na `failed`, of vanaf een rij met alleen handmatige cijfers)."""
-    _require_customer(db, customer_id)
-    check_month(month)
+def start_report_run(db: Session, customer_id: str, month: str, user_id: str) -> MonthlyReportRow:
+    """Start het rapport van `month` (ook na `failed`, of vanaf een rij met alleen handmatige
+    cijfers). Ook gebruikt door de planner. `StartBlocked`: 503 zonder Claude of wachtrij, `busy`
+    (409) tijdens een run, 409 als het rapport al voltooid is. De maand controleert de aanroeper."""
     _require_claude()
 
     row = _find(db, customer_id, month)
@@ -203,17 +204,55 @@ def start_report(
             db.commit()
         except IntegrityError as exc:  # tegelijk gestart: de andere aanvraag won
             db.rollback()
-            raise HTTPException(status_code=409, detail=MESSAGES["running"]) from exc
+            raise StartBlocked("running", MESSAGES["running"], busy=True) from exc
     else:
         recover_stale_report(db, row)
         if row.status in ACTIVE_REPORT_STATUSES:
-            raise HTTPException(status_code=409, detail=MESSAGES["running"])
+            raise StartBlocked("running", MESSAGES["running"], busy=True)
         if row.status == "completed":
-            raise HTTPException(status_code=409, detail=MESSAGES["exists"])
+            raise StartBlocked("exists", MESSAGES["exists"], status_code=409)
         _restart(db, row, ("draft", "failed"))
 
     _enqueue(db, row)
     db.refresh(row)
+    return row
+
+
+def month_label(month: str) -> str:
+    """"2026-11" → "november 2026"."""
+    year, number = parse_month(month)
+    return f"{MONTH_NAMES[number - 1]} {year}"
+
+
+def start_previous_month(db: Session, customer_id: str, user_id: str, today: date | None = None) -> MonthlyReportRow:
+    """Planner: zet het rapport van de vorige maand (Europe/Amsterdam) klaar. Delen met de klant
+    blijft handmatig. Bestaat het rapport al (niet `draft` of `failed`), dan `StartBlocked` met
+    "Rapport van <maand> bestaat al"; loopt het nog, dan `busy`."""
+    month = previous_month(month_of(today or today_local()))
+    row = _find(db, customer_id, month)
+    if row is not None:
+        recover_stale_report(db, row)
+        if row.status in ACTIVE_REPORT_STATUSES:
+            raise StartBlocked("running", MESSAGES["running"], busy=True)
+        if row.status not in ("draft", "failed"):
+            raise StartBlocked("exists", f"Rapport van {month_label(month)} bestaat al")
+    return start_report_run(db, customer_id, month, user_id)
+
+
+@router.post("/customers/{customer_id}/reports/{month}", response_model=MonthlyReport)
+def start_report(
+    customer_id: str,
+    month: str,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Start het rapport (zie `start_report_run`)."""
+    _require_customer(db, customer_id)
+    check_month(month)
+    try:
+        row = start_report_run(db, customer_id, month, user_id)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return _response(db, customer_id, month, row)
 
 
@@ -233,9 +272,12 @@ def regenerate_report(
     recover_stale_report(db, row)
     if row.status in ACTIVE_REPORT_STATUSES:
         raise HTTPException(status_code=409, detail=MESSAGES["running"])
-    _require_claude()
-    _restart(db, row, ("completed", "failed"))
-    _enqueue(db, row)
+    try:
+        _require_claude()
+        _restart(db, row, ("completed", "failed"))
+        _enqueue(db, row)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     db.refresh(row)
     return _response(db, customer_id, month, row)
 

@@ -18,6 +18,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, load_only
 
 from app.core.dependencies import require_user_id
+from app.core.start_blocked import StartBlocked, http_error
 from app.core.url_guard import UnsafeURLError, validate_external_url
 from app.db.models import (
     CustomerCategory,
@@ -104,6 +105,7 @@ from app.features.launch_checklist.schemas import (
 )
 from app.core.config import settings
 from app.features.launch_checklist.services import ahrefs_enrich, bing_enrich, gsc_enrich, monday_push, prt_enrich
+from app.features.launch_checklist.services import scan_start
 from app.features.launch_checklist.services.checklist_view import (
     checklist_progress,
     latest_scans_by_customer as _latest_scans,
@@ -367,55 +369,14 @@ async def start_launch_scan(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    from app.worker.tasks import run_launch_scan_task  # voorkom circulaire import
-
     customer = db.get(CustomerWebsite, payload.customer_website_id)
     if customer is None:
         raise HTTPException(status_code=404, detail="Klant niet gevonden.")
-    if not customer.base_url:
-        raise HTTPException(status_code=400, detail="Deze klant heeft geen website-URL.")
-
-    _recover_stale_scans(db, customer.id)
-    running = (
-        db.query(LaunchScan)
-        .filter(
-            LaunchScan.customer_website_id == customer.id,
-            LaunchScan.status.in_(ACTIVE_STATUSES),
-        )
-        .first()
-    )
-    if running:
-        raise HTTPException(status_code=409, detail="Er loopt al een scan voor deze klant.")
-
-    base_url = _normalize_base_url(customer.base_url)
     try:
-        validate_external_url(base_url)
-    except UnsafeURLError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    now = _now()
-    scan = LaunchScan(
-        id=str(uuid.uuid4()),
-        customer_website_id=customer.id,
-        phase=1,
-        status="pending",
-        base_url=base_url,
-        total_urls=0,
-        inventoried_urls=0,
-        failed_urls=0,
-        max_pages=payload.max_pages,
-        vitals_max_pages=payload.vitals_max_pages,
-        vitals_total=0,
-        vitals_measured=0,
-        created_by=user_id,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
-
-    run_launch_scan_task.delay(scan.id)
+        scan = scan_start.start_nulmeting(
+            db, customer, user_id, max_pages=payload.max_pages, vitals_max_pages=payload.vitals_max_pages)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return to_scan_detail(scan)
 
 
@@ -829,53 +790,11 @@ async def start_geo_scan(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    from app.worker.tasks import run_geo_scan_task  # voorkom circulaire import
-
     customer = _get_customer(db, customer_id)
-    query = db.query(LaunchScan).filter(
-        LaunchScan.customer_website_id == customer.id, LaunchScan.phase == 1,
-        LaunchScan.status == "completed",
-    )
-    if payload.source_scan_id:
-        query = query.filter(LaunchScan.id == payload.source_scan_id)
-    source = query.order_by(LaunchScan.created_at.desc()).first()
-    if source is None:
-        raise HTTPException(status_code=400, detail="Voer eerst een voltooide fase-1 scan (nulmeting) uit.")
-
-    _recover_stale_scans(db, customer.id)
-    running = (
-        db.query(LaunchScan)
-        .filter(LaunchScan.customer_website_id == customer.id, LaunchScan.status.in_(ACTIVE_STATUSES))
-        .first()
-    )
-    if running:
-        raise HTTPException(status_code=409, detail="Er loopt al een scan voor deze klant.")
-
-    now = _now()
-    scan = LaunchScan(
-        id=str(uuid.uuid4()),
-        customer_website_id=customer.id,
-        phase=2,
-        source_scan_id=source.id,
-        status="pending",
-        base_url=source.base_url,
-        discovery_source=source.discovery_source,
-        total_urls=0,
-        inventoried_urls=0,
-        failed_urls=0,
-        max_pages=source.max_pages,
-        vitals_max_pages=0,
-        vitals_total=0,
-        vitals_measured=0,
-        created_by=user_id,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
-
-    run_geo_scan_task.delay(scan.id)
+    try:
+        scan = scan_start.start_geo(db, customer, user_id, source_scan_id=payload.source_scan_id)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return to_scan_detail(scan)
 
 
@@ -1397,49 +1316,11 @@ async def start_content_scan(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    from app.worker.tasks import run_content_scan_task  # voorkom circulaire import
-
     customer = _get_customer(db, customer_id)
-    geo = _latest_completed_geo(db, customer.id)
-    source = db.get(LaunchScan, geo.source_scan_id) if geo and geo.source_scan_id else None
-    if geo is None or source is None:
-        raise HTTPException(
-            status_code=400, detail="Voer eerst een voltooide fase-2 scan (GEO/SEO-checklist) uit.")
-
-    _recover_stale_scans(db, customer.id)
-    running = (
-        db.query(LaunchScan)
-        .filter(LaunchScan.customer_website_id == customer.id, LaunchScan.status.in_(ACTIVE_STATUSES))
-        .first()
-    )
-    if running:
-        raise HTTPException(status_code=409, detail="Er loopt al een scan voor deze klant.")
-
-    now = _now()
-    scan = LaunchScan(
-        id=str(uuid.uuid4()),
-        customer_website_id=customer.id,
-        phase=3,
-        source_scan_id=source.id,
-        status="pending",
-        base_url=source.base_url,
-        discovery_source=source.discovery_source,
-        total_urls=0,
-        inventoried_urls=0,
-        failed_urls=0,
-        max_pages=source.max_pages,
-        vitals_max_pages=0,
-        vitals_total=0,
-        vitals_measured=0,
-        created_by=user_id,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
-
-    run_content_scan_task.delay(scan.id)
+    try:
+        scan = scan_start.start_content(db, customer, user_id)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return to_scan_detail(scan)
 
 
@@ -1781,55 +1662,11 @@ async def start_quarterly_scan(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    from app.worker.tasks import run_quarterly_scan_task  # voorkom circulaire import
-
     customer = _get_customer(db, customer_id)
-    if _latest_content_scan(db, customer.id) is None:
-        raise HTTPException(
-            status_code=400, detail="Voer eerst een voltooide fase-3 scan (content & onpage) uit.")
-    nulmeting = latest_completed_scan(db, customer.id, 1)
-    if nulmeting is None:
-        raise HTTPException(status_code=400, detail="Voer eerst een voltooide fase-1 scan (nulmeting) uit.")
-
-    _recover_stale_scans(db, customer.id)
-    running = (
-        db.query(LaunchScan)
-        .filter(LaunchScan.customer_website_id == customer.id, LaunchScan.status.in_(ACTIVE_STATUSES))
-        .first()
-    )
-    if running:
-        raise HTTPException(status_code=409, detail="Er loopt al een scan voor deze klant.")
-
-    base_url = _normalize_base_url(customer.base_url or nulmeting.base_url)
     try:
-        validate_external_url(base_url)
-    except UnsafeURLError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    now = _now()
-    scan = LaunchScan(
-        id=str(uuid.uuid4()),
-        customer_website_id=customer.id,
-        phase=4,
-        period=period_of(now),
-        status="pending",
-        base_url=base_url,
-        total_urls=0,
-        inventoried_urls=0,
-        failed_urls=0,
-        max_pages=nulmeting.max_pages,
-        vitals_max_pages=0,
-        vitals_total=0,
-        vitals_measured=0,
-        created_by=user_id,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
-
-    run_quarterly_scan_task.delay(scan.id)
+        scan = scan_start.start_quarterly(db, customer, user_id)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return to_scan_detail(scan)
 
 

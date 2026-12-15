@@ -171,6 +171,23 @@ class SettingsTests(_Base):
         body = self.client.put(f"{API}/{CID}/settings", json={"frequency": "monthly"}).json()
         self.assertEqual([k["keyword"] for k in body["selected"]], ["eigen"])
 
+    def test_set_frequency_service_suggests_and_keeps_list(self):
+        """`set_frequency` (ook gebruikt door Automatische scans) doet hetzelfde als de PUT."""
+        from app.features.competitor_monitor.services.monitor_settings import set_frequency
+
+        self.add_research()
+        with self.Session() as db:
+            row = set_frequency(db, db.get(CustomerWebsite, CID), "monthly", USER)
+            self.assertEqual((row.frequency, row.updated_by, len(row.keywords)), ("monthly", USER, 20))
+            self.assertEqual(row.keywords[0], {"keyword": "seo 0", "source": "research"})
+        with self.Session() as db:
+            row = set_frequency(db, db.get(CustomerWebsite, CID), "weekly", USER)  # niet van "off": blijft
+            self.assertEqual((row.frequency, len(row.keywords)), ("weekly", 20))
+            row = set_frequency(db, db.get(CustomerWebsite, CID), "off", USER)
+            self.assertEqual((row.frequency, len(row.keywords)), ("off", 20))
+            with self.assertRaises(ValueError):
+                set_frequency(db, db.get(CustomerWebsite, CID), "daily", USER)
+
     def test_without_research_the_list_stays_empty(self):
         body = self.client.put(f"{API}/{CID}/settings", json={"frequency": "weekly"}).json()
         self.assertEqual(body["selected"], [])

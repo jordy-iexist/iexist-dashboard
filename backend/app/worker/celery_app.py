@@ -80,6 +80,8 @@ celery_app.conf.update(
         "app.worker.tasks.run_competitor_monitor_dispatch_task": {"queue": "default"},
         # Voorstel voor de klant: één Claude-aanroep, niet achter lange scans in `audit`.
         "app.worker.tasks.write_proposal_task": {"queue": "default"},
+        # Automatische scans: de planner start alleen de scans (die lopen in hun eigen rij).
+        "app.worker.tasks.run_scan_schedules_dispatch_task": {"queue": "default"},
     },
     # Celery beat (service `beat`, precies één instantie). Tijden in `timezone` hierboven.
     beat_schedule={
@@ -132,6 +134,13 @@ celery_app.conf.update(
                 minute=0,
             ),
         },
+        # Automatische scans per klant: elk kwartier kijkt de planner welke geplande scans aan de
+        # beurt zijn en of eerder gestarte runs klaar zijn. De taak kijkt zelf naar
+        # SCAN_SCHEDULES_ENABLED (noodrem) en de schakelaars per klant en per scan.
+        "automatische-scans-elk-kwartier": {
+            "task": "app.worker.tasks.run_scan_schedules_dispatch_task",
+            "schedule": crontab(minute="*/15"),
+        },
     },
 )
 
@@ -150,4 +159,5 @@ celery_app.autodiscover_tasks([
     "app.features.google_updates.worker",
     "app.features.competitor_monitor.worker",
     "app.features.proposals.worker",
+    "app.features.scan_schedules.worker",
 ])

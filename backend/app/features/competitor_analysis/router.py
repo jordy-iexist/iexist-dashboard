@@ -11,10 +11,12 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.dependencies import require_user_id
+from app.core.start_blocked import StartBlocked, http_error
 from app.db.models import (
     CompetitorAnalysis,
     CompetitorAnalysisAction,
@@ -33,6 +35,7 @@ from app.features.competitor_analysis.mappers import (
 )
 from app.features.competitor_analysis.schemas import (
     ACTIVE_STATUSES,
+    ALL_MODULES,
     ActionItem,
     ActionUpdate,
     AnalysisCreateRequest,
@@ -40,6 +43,7 @@ from app.features.competitor_analysis.schemas import (
     AnalysisListResponse,
     Estimate,
     KeywordDetail,
+    KeywordInput,
     ProposalResponse,
 )
 from app.features.competitor_analysis.services import estimate, proposal
@@ -72,6 +76,9 @@ MESSAGES: dict[str, str] = {
     "running": "Er loopt al een analyse voor deze klant. Wacht tot die klaar is of annuleer hem.",
     "not_queued": "De analyse kon niet worden ingepland: de takenwachtrij is niet bereikbaar. "
                   "Probeer het later opnieuw.",
+    "no_previous": "Nog geen concurrentieanalyse: plannen herhaalt de laatste voltooide analyse van deze klant.",
+    "invalid_previous": "De instellingen van de laatste analyse zijn niet meer geldig. Start de analyse een keer "
+                        "met de hand.",
     "cancel_final": "Deze analyse is al afgerond (status: {status}) en kan niet meer worden geannuleerd.",
 }
 
@@ -131,19 +138,19 @@ def get_proposal(
 # --- starten -----------------------------------------------------------------------------
 
 def _validated_targets(payload: AnalysisCreateRequest, host: str) -> list[str | None]:
-    """Genormaliseerde doel-URL's per zoekwoord; 400 bij een ongeldige of externe URL."""
+    """Genormaliseerde doel-URL's per zoekwoord; `StartBlocked` (400) bij een ongeldige of externe URL."""
     targets: list[str | None] = []
     for item in payload.keywords:
         if item.target_url is None:
             targets.append(None)
             continue
         if not host:
-            raise HTTPException(status_code=400, detail=MESSAGES["no_site"])
+            raise StartBlocked("no_site", MESSAGES["no_site"])
         url = proposal.normalize_url(item.target_url)
         if url is None:
-            raise HTTPException(status_code=400, detail=MESSAGES["invalid_url"].format(url=item.target_url))
+            raise StartBlocked("invalid_url", MESSAGES["invalid_url"].format(url=item.target_url))
         if not proposal.on_domain(url, host):
-            raise HTTPException(status_code=400, detail=MESSAGES["off_domain"].format(url=item.target_url, host=host))
+            raise StartBlocked("off_domain", MESSAGES["off_domain"].format(url=item.target_url, host=host))
         targets.append(url)
     return targets
 
@@ -151,33 +158,27 @@ def _validated_targets(payload: AnalysisCreateRequest, host: str) -> list[str | 
 def _validate_keywords(payload: AnalysisCreateRequest) -> None:
     maximum = settings.competitor_analysis_max_keywords
     if len(payload.keywords) > maximum:
-        raise HTTPException(
-            status_code=400, detail=MESSAGES["too_many"].format(max=maximum, count=len(payload.keywords)))
+        raise StartBlocked("too_many", MESSAGES["too_many"].format(max=maximum, count=len(payload.keywords)))
     seen: set[str] = set()
     for item in payload.keywords:
         key = keyword_key(item.keyword)
         if key in seen:
-            raise HTTPException(status_code=400, detail=MESSAGES["duplicate"].format(keyword=item.keyword))
+            raise StartBlocked("duplicate", MESSAGES["duplicate"].format(keyword=item.keyword))
         seen.add(key)
 
 
-@router.post("/customers/{customer_id}/analyses", response_model=AnalysisDetail)
-def start_analysis(
-    customer_id: str,
-    payload: AnalysisCreateRequest,
-    user_id: str = Depends(require_user_id),
-    db: Session = Depends(get_db),
-):
+def start_analysis_run(
+    db: Session, customer: CustomerWebsite, payload: AnalysisCreateRequest, user_id: str
+) -> CompetitorAnalysis:
     """Maakt de run en de zoekwoordrijen aan, bewaart de schatting en start de taak.
 
-    Eigen positie en volume komen uit het voorstel (PRT live + bewaarde quick wins) als ze
-    bekend zijn. Synchrone functie (threadpool), want PRT wordt live bevraagd.
+    Ook gebruikt door de planner (via `repeat_last_analysis`). `StartBlocked`: 400 zonder Ahrefs
+    of bij ongeldige invoer, `busy` (409) als er al een analyse loopt, 503 zonder wachtrij.
     """
     from app.worker.tasks import run_competitor_analysis_task  # voorkom circulaire import
 
-    customer = _get_customer(db, customer_id)
     if not ahrefs.is_configured():
-        raise HTTPException(status_code=400, detail=MESSAGES["ahrefs"])
+        raise StartBlocked("ahrefs", MESSAGES["ahrefs"])
     _validate_keywords(payload)
     targets = _validated_targets(payload, proposal.customer_host(customer))
 
@@ -191,7 +192,7 @@ def start_analysis(
         .first()
     )
     if running is not None:
-        raise HTTPException(status_code=409, detail=MESSAGES["running"])
+        raise StartBlocked("running", MESSAGES["running"], busy=True)
 
     known = proposal.keyword_data(db, customer)
     by_key = known.by_key()
@@ -257,9 +258,64 @@ def start_analysis(
         analysis.error_message = MESSAGES["not_queued"]
         analysis.updated_at = _now()
         db.commit()
-        raise HTTPException(status_code=503, detail=MESSAGES["not_queued"]) from exc
+        raise StartBlocked("not_queued", MESSAGES["not_queued"], status_code=503) from exc
 
     db.refresh(analysis)
+    return analysis
+
+
+def last_completed_analysis(db: Session, customer_id: str) -> CompetitorAnalysis | None:
+    """De laatste voltooide analyse van de klant (het voorbeeld voor `repeat_last_analysis`)."""
+    return (
+        db.query(CompetitorAnalysis)
+        .filter(CompetitorAnalysis.customer_website_id == customer_id, CompetitorAnalysis.status == "completed")
+        .order_by(CompetitorAnalysis.created_at.desc())
+        .first()
+    )
+
+
+def repeat_last_analysis(db: Session, customer_id: str, user_id: str) -> CompetitorAnalysis:
+    """Herhaal de laatste voltooide analyse: dezelfde zoekwoorden, doel-URL's, land, top_n,
+    modules, uitsluiten en auto_brief (voor de planner). `StartBlocked` zoals `start_analysis_run`,
+    en 400 als er nog geen voltooide analyse is of de oude instellingen niet meer geldig zijn."""
+    customer = db.get(CustomerWebsite, customer_id)
+    if customer is None:
+        raise StartBlocked("customer", NOT_FOUND_CUSTOMER, status_code=404)
+    previous = last_completed_analysis(db, customer_id)
+    if previous is None:
+        raise StartBlocked("no_previous", MESSAGES["no_previous"])
+    keywords = _keywords(db, previous.id)
+    try:
+        payload = AnalysisCreateRequest(
+            keywords=[KeywordInput(keyword=k.keyword, target_url=k.target_url) for k in keywords],
+            country=previous.country,
+            top_n=previous.top_n,
+            exclude_aggregators=previous.exclude_aggregators,
+            modules=list(previous.modules or []) or list(ALL_MODULES),
+            auto_brief=previous.auto_brief,
+        )
+    except ValidationError as exc:
+        raise StartBlocked("invalid_previous", MESSAGES["invalid_previous"]) from exc
+    return start_analysis_run(db, customer, payload, user_id)
+
+
+@router.post("/customers/{customer_id}/analyses", response_model=AnalysisDetail)
+def start_analysis(
+    customer_id: str,
+    payload: AnalysisCreateRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Start een analyse (zie `start_analysis_run`).
+
+    Eigen positie en volume komen uit het voorstel (PRT live + bewaarde quick wins) als ze
+    bekend zijn. Synchrone functie (threadpool), want PRT wordt live bevraagd.
+    """
+    customer = _get_customer(db, customer_id)
+    try:
+        analysis = start_analysis_run(db, customer, payload, user_id)
+    except StartBlocked as exc:
+        raise http_error(exc) from exc
     return _detail(db, analysis)
 
 
