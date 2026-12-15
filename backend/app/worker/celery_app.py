@@ -80,6 +80,10 @@ celery_app.conf.update(
         "app.worker.tasks.run_competitor_monitor_dispatch_task": {"queue": "default"},
         # Voorstel voor de klant: één Claude-aanroep, niet achter lange scans in `audit`.
         "app.worker.tasks.write_proposal_task": {"queue": "default"},
+        # Fase 3 › pagina: top 10 vergelijken (DataForSEO pollt met retries, tien pagina's lezen en één
+        # Claude-aanroep) en secties herschrijven (één Claude-aanroep per sectie).
+        "app.worker.tasks.run_page_insights_task": {"queue": "default"},
+        "app.worker.tasks.run_page_rewrite_task": {"queue": "default"},
         # Automatische scans: de planner start alleen de scans (die lopen in hun eigen rij).
         "app.worker.tasks.run_scan_schedules_dispatch_task": {"queue": "default"},
     },

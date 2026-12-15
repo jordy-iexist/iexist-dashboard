@@ -70,7 +70,7 @@ class ResolveModelTest(unittest.TestCase):
                     "launch_quarterly", "launch_content_analysis", "fix_prompt", "schema_markup",
                     "competitor_analysis", "content_brief", "monthly_report", "proposal", "competitor_overview",
                     "keyword_detail", "keyword_research", "customer_profile", "ai_visibility", "google_updates",
-                    "competitor_monitor", "launch_ai_review"):
+                    "competitor_monitor", "launch_ai_review", "content_page_topics", "content_page_rewrite"):
             self.assertIn(key, ai_models.FUNCTION_KEYS)
         self.assertTrue(all(len(f.key) <= 50 for f in ai_models.FUNCTIONS))
 

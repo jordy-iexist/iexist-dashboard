@@ -5,8 +5,10 @@ import { useRouter } from "next/navigation"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { ProfielHeader, type Crumb } from "@/components/klanten/profiel/ProfielPagina"
 import { ChangesNavProvider } from "@/components/livegang/ChangesWorkspace"
 import { PhaseBar, PhaseBarSkeleton } from "@/components/livegang/scan/PhaseBar"
+import { ScanSettingsDialog } from "@/components/livegang/scan/ScanSettingsDialog"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
 import {
   ACTIVE_STATUSES,
@@ -16,7 +18,8 @@ import {
   type ScanOverview,
   type ScanStatus,
 } from "@/lib/launch-checklist"
-import { seoGeoSlugForPhase, type SeoGeoPhase, type SeoGeoSlug } from "@/lib/seo-geo-sections"
+import { customerHref } from "@/lib/active-customer"
+import { SEO_GEO_BASE_URL, seoGeoSlugForPhase, type SeoGeoPhase, type SeoGeoSlug } from "@/lib/seo-geo-sections"
 import { changesHref, fetchPages, type PagesResponse } from "@/lib/site-changes"
 
 /** Nieuwste scan van één fase, voor de stand in de fasebalk. */
@@ -134,6 +137,32 @@ export function useScanPhases(): ScanPhases {
   return value
 }
 
+/**
+ * Kop van een subpagina die de standaardkop van de scan vervangt (bijv. de pagina van één URL in fase 3).
+ * Het kruimelpad begint altijd met Klanten / klant / SEO/GEO-scan; `crumbs` komt daarachter.
+ */
+export type ScanHeaderOverride = {
+  crumbs: Crumb[]
+  title: React.ReactNode
+  subtitle: React.ReactNode
+  actions: React.ReactNode
+}
+
+const ScanHeaderContext = createContext<((override: ScanHeaderOverride | null) => void) | null>(null)
+
+/**
+ * Vervangt zolang de aanroepende pagina open is de kop van de scan. Geef een met `useMemo` vaste waarde mee;
+ * null = de standaardkop. Bij het verlaten van de pagina komt de standaardkop terug.
+ */
+export function useScanHeader(override: ScanHeaderOverride | null) {
+  const setOverride = useContext(ScanHeaderContext)
+  useEffect(() => {
+    if (!setOverride) return
+    setOverride(override)
+    return () => setOverride(null)
+  }, [setOverride, override])
+}
+
 /** Aantallen in de fasebalk ververst hooguit zo vaak, tenzij de fasestatus echt veranderd is. */
 const OVERVIEW_MIN_INTERVAL_MS = 30_000
 
@@ -216,15 +245,38 @@ function useScanCounts(customerId: string) {
  */
 export function LaunchScanWorkspace({
   customerId,
-  header,
+  customerName,
+  header: defaultHeader,
   children,
 }: {
   customerId: string
+  /** Naam van de klant, voor het kruimelpad van een vervangende kop (`useScanHeader`). */
+  customerName: string
   /** Kop van de pagina (een eigen `<header>`: kruimelpad, titel, domein en de knop Instellingen). */
   header: React.ReactNode
   children: React.ReactNode
 }) {
   const router = useRouter()
+  const [headerOverride, setHeaderOverride] = useState<ScanHeaderOverride | null>(null)
+  // Vervangende kop van een subpagina; het venster Instellingen blijft (zonder knop) bereikbaar via openScanSettings().
+  const header = headerOverride ? (
+    <>
+      <ProfielHeader
+        crumbs={[
+          { label: "Klanten", href: "/dashboard/klanten" },
+          { label: customerName, href: customerHref("home", customerId) },
+          { label: "SEO/GEO-scan", href: `${SEO_GEO_BASE_URL}/${encodeURIComponent(customerId)}` },
+          ...headerOverride.crumbs,
+        ]}
+        title={headerOverride.title}
+        subtitle={headerOverride.subtitle}
+        actions={headerOverride.actions}
+      />
+      <ScanSettingsDialog customerId={customerId} hideTrigger />
+    </>
+  ) : (
+    defaultHeader
+  )
   const [phaseState, setPhaseState] = useState<PhaseState | null>(null)
   // Eerste keer laden mislukt: geen fase tonen (die zou ten onrechte "vergrendeld" lijken).
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -340,9 +392,11 @@ export function LaunchScanWorkspace({
       </div>
       {context && (
         <ScanPhasesContext.Provider value={context}>
-          <ChangesNavProvider customerId={customerId} onOpen={openChanges}>
-            {children}
-          </ChangesNavProvider>
+          <ScanHeaderContext.Provider value={setHeaderOverride}>
+            <ChangesNavProvider customerId={customerId} onOpen={openChanges}>
+              {children}
+            </ChangesNavProvider>
+          </ScanHeaderContext.Provider>
         </ScanPhasesContext.Provider>
       )}
     </div>

@@ -1,33 +1,43 @@
-// Samenvatting "Jouw keuzes" en het blok "Wat gebeurt er daarna?" (Figma 137:5631, rechterkolom).
-// Zonder hooks: de openbare pagina geeft naam en versturen mee, het voorbeeld laat ze weg.
+// Zijkolom van de klantpagina (Figma 112:760): "Jouw keuzes", "Wat gebeurt er daarna?" en het
+// contactblok. Zonder hooks: de openbare pagina geeft naam en versturen mee, het voorbeeld laat ze weg.
 
-import { Loader2 } from "lucide-react"
+import { ArrowRight, Loader2, Mail, Phone } from "lucide-react"
 
 import { NAME_MAX, type ChoiceCounts, type ProposalChoice } from "@/lib/proposal-share"
 import { cn } from "@/lib/utils"
 
-import { focusRing } from "./ProposalItemCard"
-import { CHOICE_LABELS, progressText, type ClientTexts } from "./texts"
+import { CHOICE_LABELS, CONTACT, progressText, type ClientTexts } from "./texts"
+import { CHOICE_TONE, PENDING_FILL, focusRing, kop, primaryButtonClass } from "./theme"
 
 const DOT: Record<ProposalChoice | "pending", string> = {
-  akkoord: "bg-green-500",
-  niet_akkoord: "bg-red-500",
-  vraag: "bg-orange-400",
-  pending: "bg-slate-300",
+  akkoord: CHOICE_TONE.akkoord.fill,
+  niet_akkoord: CHOICE_TONE.niet_akkoord.fill,
+  vraag: CHOICE_TONE.vraag.fill,
+  pending: PENDING_FILL,
 }
 
-export const submitButtonClass = cn(
-  "inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-700",
-  "disabled:cursor-not-allowed disabled:bg-indigo-300",
-  focusRing
-)
+/** Label + wit pijlbolletje (of spinner) in de gele hoofdknop. */
+export function SubmitButtonContent({ label, busy }: { label: string; busy: boolean }) {
+  return (
+    <>
+      <span>{label}</span>
+      <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white">
+        {busy ? (
+          <Loader2 className="size-4 animate-spin text-(--klant-navy)" />
+        ) : (
+          <ArrowRight className="size-4 text-(--klant-navy)" strokeWidth={2.5} />
+        )}
+      </span>
+    </>
+  )
+}
 
 function CountRow({ tone, label, value }: { tone: ProposalChoice | "pending"; label: string; value: number }) {
   return (
-    <li className="flex items-center gap-2 text-[13px] text-slate-700">
+    <li className="flex items-center gap-2.5 text-[15px] leading-[22px] text-(--klant-navy)">
       <span aria-hidden="true" className={cn("size-2 rounded-full", DOT[tone])} />
       <span>{label}</span>
-      <span className="ml-auto font-semibold tabular-nums text-slate-900">{value}</span>
+      <span className="ml-auto font-bold tabular-nums">{value}</span>
     </li>
   )
 }
@@ -73,8 +83,11 @@ export function ProposalSummary({
   const titleId = `${idPrefix}-titel`
 
   return (
-    <section aria-labelledby={titleId} className={cn("rounded-xl border border-slate-200 bg-white p-4", className)}>
-      <h2 id={titleId} className="text-sm font-semibold text-slate-900">
+    <section
+      aria-labelledby={titleId}
+      className={cn("rounded-[15px] border border-(--klant-lijn) bg-white p-6", className)}
+    >
+      <h2 id={titleId} className={cn(kop, "text-lg leading-[26px] text-(--klant-navy)")}>
         {texts.yourChoices}
       </h2>
 
@@ -87,13 +100,13 @@ export function ProposalSummary({
             aria-valuenow={done}
             aria-valuetext={progressText(counts)}
             aria-labelledby={titleId}
-            className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100"
+            className="mt-4 h-2 overflow-hidden rounded-full bg-(--klant-lijn)"
           >
-            <div className="h-full rounded-full bg-indigo-600 transition-[width]" style={{ width: `${percent}%` }} />
+            <div className="h-full rounded-full bg-(--klant-geel) transition-[width]" style={{ width: `${percent}%` }} />
           </div>
-          <p className="mt-1.5 text-xs text-slate-500">{progressText(counts)}</p>
+          <p className="mt-2 text-[13px] leading-[18px] text-(--klant-zacht)">{progressText(counts)}</p>
 
-          <ul className="mt-3 space-y-1.5">
+          <ul className="mt-4 space-y-1.5">
             <CountRow tone="akkoord" label={CHOICE_LABELS.akkoord} value={counts.akkoord} />
             <CountRow tone="niet_akkoord" label={CHOICE_LABELS.niet_akkoord} value={counts.niet_akkoord} />
             <CountRow tone="vraag" label={CHOICE_LABELS.vraag} value={counts.vraag} />
@@ -103,8 +116,8 @@ export function ProposalSummary({
       )}
 
       {onNameChange && (
-        <div className={cn(showCounts && "mt-4")}>
-          <label htmlFor={nameId} className="text-xs font-semibold text-slate-900">
+        <div className={cn(showCounts ? "mt-5 border-t border-(--klant-lijn) pt-5" : "mt-4")}>
+          <label htmlFor={nameId} className="text-[13px] leading-[18px] font-bold text-(--klant-navy)">
             {texts.yourName}
           </label>
           <input
@@ -118,7 +131,7 @@ export function ProposalSummary({
             placeholder={texts.namePlaceholder}
             onChange={(event) => onNameChange(event.target.value)}
             className={cn(
-              "mt-1.5 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400",
+              "mt-2 block h-12 w-full rounded-[10px] border border-(--klant-rand) bg-white px-4 text-[15px] text-(--klant-navy) placeholder:text-(--klant-stil)",
               focusRing
             )}
           />
@@ -130,14 +143,13 @@ export function ProposalSummary({
         disabled={!onSubmit || !ready || submitting}
         aria-describedby={missing.length > 0 ? missingId : undefined}
         onClick={() => onSubmit?.()}
-        className={cn(submitButtonClass, "mt-3")}
+        className={cn(primaryButtonClass, "mt-4 w-full justify-between")}
       >
-        {submitting && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-        {submitting ? "Bezig met versturen…" : "Keuzes versturen"}
+        <SubmitButtonContent label={submitting ? "Bezig met versturen…" : "Keuzes versturen"} busy={submitting} />
       </button>
 
       {missing.length > 0 && (
-        <ul id={missingId} className="mt-2 space-y-0.5 text-xs text-slate-600">
+        <ul id={missingId} className="mt-3 space-y-1 text-[13px] leading-[18px] text-(--klant-zacht)">
           {missing.map((line) => (
             <li key={line}>{line}</li>
           ))}
@@ -145,17 +157,17 @@ export function ProposalSummary({
       )}
 
       {error && (
-        <p role="alert" className="mt-2 text-xs font-medium text-red-700">
+        <p role="alert" className="mt-3 text-[13px] leading-[18px] font-bold text-[#DC2626]">
           {error}
         </p>
       )}
 
-      <p className="mt-3 text-xs leading-relaxed text-slate-500">{texts.autoSaved}</p>
+      <p className="mt-4 text-xs leading-[18px] text-(--klant-stil)">{texts.autoSaved}</p>
     </section>
   )
 }
 
-/** "Wat gebeurt er daarna?": per soort keuze wat het bureau doet. */
+/** "Wat gebeurt er daarna?": per soort keuze wat het bureau doet (navy blok). */
 export function NextSteps({
   texts,
   idPrefix,
@@ -167,18 +179,89 @@ export function NextSteps({
 }) {
   const titleId = `${idPrefix}-daarna`
   return (
-    <section aria-labelledby={titleId} className={cn("rounded-xl bg-indigo-50 p-4", className)}>
-      <h2 id={titleId} className="text-sm font-semibold text-indigo-900">
+    <section
+      aria-labelledby={titleId}
+      className={cn(
+        "rounded-[15px] bg-(--klant-navy) p-6 text-white print:border print:border-(--klant-lijn) print:bg-white print:text-(--klant-navy)",
+        className
+      )}
+    >
+      <h2 id={titleId} className={cn(kop, "text-lg leading-[26px]")}>
         Wat gebeurt er daarna?
       </h2>
-      <dl className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-700">
+      <dl className="mt-3 space-y-3">
         {(["akkoord", "niet_akkoord", "vraag"] as const).map((choice) => (
           <div key={choice}>
-            <dt className="inline font-semibold text-slate-900">{CHOICE_LABELS[choice]}: </dt>
-            <dd className="inline">{texts.afterChoice[choice]}</dd>
+            <dt
+              className={cn(
+                kop,
+                "text-xs leading-4 tracking-[1.5px] text-(--klant-geel) uppercase print:text-(--klant-navy)"
+              )}
+            >
+              {CHOICE_LABELS[choice]}
+            </dt>
+            <dd className="mt-1 text-[15px] leading-[22px] text-white/75 print:text-(--klant-zacht)">
+              {texts.afterChoice[choice]}
+            </dd>
           </div>
         ))}
       </dl>
+    </section>
+  )
+}
+
+/** Telefoon en e-mail van het bureau, elk met een icoon in een geel rondje. */
+export function ContactLines({ className }: { className?: string }) {
+  const line = cn(
+    "inline-flex items-center gap-3 rounded-full text-[15px] leading-[22px] font-bold text-(--klant-navy) hover:underline",
+    focusRing
+  )
+  const icon = "flex size-8 shrink-0 items-center justify-center rounded-full bg-(--klant-geel) text-(--klant-navy)"
+  return (
+    <ul className={cn("flex flex-col gap-3", className)}>
+      <li>
+        <a href={CONTACT.phoneHref} className={line}>
+          <span aria-hidden="true" className={icon}>
+            <Phone className="size-4" strokeWidth={2.25} />
+          </span>
+          {CONTACT.phoneLabel}
+        </a>
+      </li>
+      <li>
+        <a href={CONTACT.emailHref} className={line}>
+          <span aria-hidden="true" className={icon}>
+            <Mail className="size-4" strokeWidth={2.25} />
+          </span>
+          {CONTACT.emailLabel}
+        </a>
+      </li>
+    </ul>
+  )
+}
+
+/** Contactblok "Vragen over dit voorstel?" in de zijkolom. */
+export function ContactCard({
+  texts,
+  preparedBy,
+  idPrefix,
+  className,
+}: {
+  texts: ClientTexts
+  preparedBy: string | null
+  idPrefix: string
+  className?: string
+}) {
+  const titleId = `${idPrefix}-contact`
+  return (
+    <section
+      aria-labelledby={titleId}
+      className={cn("rounded-[15px] border border-(--klant-lijn) bg-white p-6", className)}
+    >
+      <h2 id={titleId} className={cn(kop, "text-lg leading-[26px] text-(--klant-navy)")}>
+        Vragen over dit voorstel?
+      </h2>
+      <p className="mt-2 text-sm leading-[21px] text-(--klant-zacht)">{texts.contactText(preparedBy ?? "")}</p>
+      <ContactLines className="mt-4" />
     </section>
   )
 }

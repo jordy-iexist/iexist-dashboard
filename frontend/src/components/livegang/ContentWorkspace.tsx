@@ -1,6 +1,6 @@
 "use client"
 
-import { useSearchParams } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { ContentGapTab } from "@/components/livegang/ContentGapTab"
@@ -34,6 +34,7 @@ import {
   type LaunchScan,
   type LaunchScanDetail,
 } from "@/lib/launch-checklist"
+import { contentPageHref } from "@/lib/content-page"
 import { usePolling } from "@/hooks/use-polling"
 import { writeUrlParams } from "@/lib/url-state"
 
@@ -91,6 +92,7 @@ export function ContentWorkspace({
   // Tabblad uit het adres van de router: bij navigeren binnen de app staat window.location
   // tijdens de eerste render nog op het vorige adres.
   const searchParams = useSearchParams()
+  const router = useRouter()
   const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab")))
   const [storedTab, setTabState] = useState<TabKey>(fromUrl.tab)
   const [checklistFocus, setChecklistFocus] = useState<(ContentChecklistFocus & { nonce: number }) | null>(null)
@@ -292,12 +294,6 @@ export function ContentWorkspace({
     onChange(true)
   }, [loadChecklist, onChange])
 
-  /** Na een wijziging in het paneel van een pagina: pagina's (open voorstellen) en checklist verversen. */
-  const onPagesChanged = useCallback(() => {
-    if (scanId) void loadPages(scanId).catch(() => {})
-    void onChecklistChanged().catch(() => {})
-  }, [scanId, loadPages, onChecklistChanged])
-
   const onGapUpdated = useCallback(
     (next: ContentSuggestion) => {
       setGapState((current) =>
@@ -384,7 +380,7 @@ export function ContentWorkspace({
       <ContentItemPages
         itemKey={item.key}
         pages={pages}
-        onOpenPage={(pageId) => openPages({ item: item.key, pageId })}
+        onOpenPage={(pageId) => router.push(contentPageHref(customerId, pageId, { tab: "verbeterpunten", punt: item.key }))}
         onOpenAll={() => openPages({ item: item.key })}
       />
     )
@@ -499,7 +495,6 @@ export function ContentWorkspace({
           {tab === "pages" && scan && (
             <ContentPagesTab
               key={scan.id}
-              scanId={scan.id}
               customerId={customerId}
               pages={pages}
               loadError={pagesData?.error ?? null}
@@ -509,7 +504,6 @@ export function ContentWorkspace({
               maxPages={checklist.max_pages_per_analysis}
               focus={pagesFocus}
               onStart={startAnalysis}
-              onChanged={onPagesChanged}
             />
           )}
 

@@ -2,9 +2,11 @@
 // en het aantal onderdelen. Zonder hooks: de toestand per onderdeel komt van buiten.
 
 import { groupByCategory, type ProposalChoice, type PublicProposalItem } from "@/lib/proposal-share"
+import { cn } from "@/lib/utils"
 
 import { ProposalItemCard, type ItemCardMode } from "./ProposalItemCard"
 import { onderdelenText, type ClientTexts } from "./texts"
+import { kop } from "./theme"
 
 type Props = {
   items: PublicProposalItem[]
@@ -36,16 +38,24 @@ export function ProposalItemList({
   const numbers = new Map(groups.flatMap((group) => group.items).map((item, index) => [item.id, index + 1]))
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-12">
       {groups.map((group, groupIndex) => {
         const headingId = `categorie-${groupIndex}`
         return (
           <section key={group.label} aria-labelledby={headingId}>
-            <h2 id={headingId} className="flex items-baseline gap-2 text-lg font-bold tracking-tight text-slate-900">
+            <h2
+              id={headingId}
+              className={cn(
+                kop,
+                "flex flex-col gap-0.5 text-[22px] leading-7 text-(--klant-navy) print:break-after-avoid @xl:flex-row @xl:items-baseline @xl:gap-3 @xl:text-2xl @xl:leading-[30px]"
+              )}
+            >
               {group.label}
-              <span className="text-xs font-normal text-slate-500">{onderdelenText(group.items.length)}</span>
+              <span className="font-[family-name:var(--font-klant-tekst)] text-[15px] leading-[22px] font-normal text-(--klant-stil)">
+                {onderdelenText(group.items.length)}
+              </span>
             </h2>
-            <div className="mt-3 space-y-3">
+            <div className="mt-4 space-y-4">
               {group.items.map((item) => (
                 <ProposalItemCard
                   key={item.id}

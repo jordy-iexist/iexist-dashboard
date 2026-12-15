@@ -1,15 +1,14 @@
 "use client"
 
-// Openbare klantpagina van een voorstel (Figma 137:5631 desktop, 137:5922 mobiel, 137:6115 bevestiging).
+// Openbare klantpagina van een voorstel in iExist-stijl (Figma 112:710 desktop, 113:1062/113:1481
+// mobiel, 114:1752 bevestiging, 115:1995 staten).
 // Elke keuze wordt meteen opgeslagen (optimistisch, terugzetten bij een fout), een opmerking bij
 // het verlaten van het veld. Versturen kan als alles beoordeeld is, elke Vraag een opmerking
 // heeft en de naam is ingevuld; de backend controleert hetzelfde.
 
 import { useCallback, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Loader2 } from "lucide-react"
 
-import { PrintButton } from "@/components/klanten/zoekwoorden/onderzoek/klantversie/PrintButton"
 import {
   ProposalShareError,
   countChoices,
@@ -20,11 +19,13 @@ import {
 } from "@/lib/proposal-share"
 import { cn } from "@/lib/utils"
 
-import { ProposalHeader, ProposalTopBar } from "./ProposalHeader"
+import { BrandBand, ProposalHeader, ProposalTopBar, StepsCard } from "./ProposalHeader"
 import { ProposalItemList } from "./ProposalItemList"
-import { NextSteps, ProposalSummary, submitButtonClass } from "./ProposalSummary"
+import { ProposalPrintButton } from "./ProposalPrintButton"
+import { ContactCard, NextSteps, ProposalSummary, SubmitButtonContent } from "./ProposalSummary"
 import { SubmittedView } from "./SubmittedView"
 import { clientTexts, missingRatingsText, progressText, shortCountsText } from "./texts"
+import { klantThemeClass, klantThemeStyle, primaryButtonClass } from "./theme"
 
 type Saved = { choice: ProposalChoice | null; comment: string | null }
 
@@ -191,12 +192,13 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
     }
   }
 
+  const wrapperClass = cn("@container min-h-screen bg-(--klant-bg) print:bg-white", klantThemeClass)
+
   if (submitted) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 print:bg-white">
-        <ProposalTopBar />
-        <main className="mx-auto w-full max-w-[880px] px-4 py-10 sm:px-6 sm:py-14">
-          <SubmittedView proposal={submitted} actions={<PrintButton />} />
+      <div className={wrapperClass} style={klantThemeStyle}>
+        <main>
+          <SubmittedView proposal={submitted} actions={<ProposalPrintButton />} />
         </main>
       </div>
     )
@@ -214,29 +216,32 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 print:bg-white">
-      <ProposalTopBar />
-      <main className="mx-auto w-full max-w-[1200px] px-4 pt-8 pb-36 sm:px-6 lg:pt-10 lg:pb-16">
-        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
-          <div className="min-w-0">
-            <ProposalHeader proposal={proposal} />
-            <div className="mt-8">
-              <ProposalItemList
-                items={proposal.items}
-                texts={texts}
-                mode="edit"
-                choices={choices}
-                comments={drafts}
-                errors={errors}
-                missingComments={missingComments}
-                onChoose={choose}
-                onCommentChange={(itemId, value) => setDrafts((current) => ({ ...current, [itemId]: value }))}
-                onCommentBlur={blurComment}
-              />
-            </div>
+    <div className={wrapperClass} style={klantThemeStyle}>
+      <BrandBand innerClassName="pb-20 @2xl:pb-28 print:pb-6">
+        <ProposalTopBar />
+        <ProposalHeader proposal={proposal} />
+      </BrandBand>
 
-            {/* Mobiel: naamveld, versturen en uitleg onderaan de lijst. */}
-            <div className="mt-8 space-y-4 lg:hidden print:hidden">
+      <main className="mx-auto w-full max-w-[1248px] px-5 pb-40 sm:px-6 lg:pb-20">
+        <StepsCard texts={texts} className="-mt-10 @2xl:-mt-14" />
+
+        <div className="mt-10 grid gap-10 lg:mt-12 lg:grid-cols-[minmax(0,1fr)_300px] print:mt-6">
+          <div className="min-w-0">
+            <ProposalItemList
+              items={proposal.items}
+              texts={texts}
+              mode="edit"
+              choices={choices}
+              comments={drafts}
+              errors={errors}
+              missingComments={missingComments}
+              onChoose={choose}
+              onCommentChange={(itemId, value) => setDrafts((current) => ({ ...current, [itemId]: value }))}
+              onCommentBlur={blurComment}
+            />
+
+            {/* Mobiel: naamveld, versturen, uitleg en contact onderaan de lijst. */}
+            <div className="mt-10 space-y-4 lg:hidden print:hidden">
               <ProposalSummary
                 {...summaryProps}
                 idPrefix={MOBILE_PREFIX}
@@ -244,6 +249,7 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
                 onSubmit={() => void submit(MOBILE_PREFIX)}
               />
               <NextSteps texts={texts} idPrefix={MOBILE_PREFIX} />
+              <ContactCard texts={texts} preparedBy={proposal.prepared_by} idPrefix={MOBILE_PREFIX} />
             </div>
           </div>
 
@@ -255,26 +261,26 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
                 onSubmit={() => void submit(DESKTOP_PREFIX)}
               />
               <NextSteps texts={texts} idPrefix={DESKTOP_PREFIX} />
+              <ContactCard texts={texts} preparedBy={proposal.prepared_by} idPrefix={DESKTOP_PREFIX} />
             </div>
           </aside>
         </div>
       </main>
 
       {/* Mobiel: vaste balk onderaan met de voortgang en de verstuurknop. */}
-      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_12px_rgba(15,23,42,0.06)] lg:hidden print:hidden">
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-(--klant-lijn) bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(22,29,53,0.08)] lg:hidden print:hidden">
         <div className="mx-auto flex max-w-[1200px] items-center gap-3">
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-slate-900">{progressText(counts)}</p>
-            <p className="truncate text-xs text-slate-500">{shortCountsText(counts)}</p>
+            <p className="text-[15px] leading-[22px] font-bold text-(--klant-navy)">{progressText(counts)}</p>
+            <p className="truncate text-[13px] leading-[18px] text-(--klant-zacht)">{shortCountsText(counts)}</p>
           </div>
           <button
             type="button"
             disabled={submitting}
             onClick={() => void submit(MOBILE_PREFIX)}
-            className={cn(submitButtonClass, "w-auto shrink-0 px-5", !ready && "bg-indigo-500")}
+            className={cn(primaryButtonClass, "shrink-0 py-2.5 pr-2.5 pl-5")}
           >
-            {submitting && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-            Versturen
+            <SubmitButtonContent label="Versturen" busy={submitting} />
           </button>
         </div>
       </div>

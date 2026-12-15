@@ -115,15 +115,17 @@ def to_issue_item(row: Any) -> LaunchScanIssueItem:
 def to_suggestion_item(row: Any, page_url: str | None = None):
     from app.features.launch_checklist.schemas import ContentSuggestionItem
     from app.features.launch_checklist.services.content_checklist import ITEMS as CONTENT_ITEMS
+    from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM, SECTION_REWRITE_LABEL
 
     item = CONTENT_ITEMS.get(row.item_key)
+    label = item.label if item else (SECTION_REWRITE_LABEL if row.item_key == SECTION_REWRITE_ITEM else row.item_key)
     return ContentSuggestionItem(
         id=row.id,
         scan_id=row.scan_id,
         content_page_id=row.content_page_id,
         page_url=page_url,
         item_key=row.item_key,
-        item_label=item.label if item else row.item_key,
+        item_label=label,
         agent=row.agent,
         title=row.title,
         current_value=row.current_value,

@@ -1,6 +1,7 @@
 "use client"
 
 import { ChevronRight, Loader2, Search, X } from "lucide-react"
+import { useRouter } from "next/navigation"
 import { useMemo, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -18,9 +19,9 @@ import {
   type ContentPagesFocus,
   type PagesFilter,
 } from "@/components/livegang/scan/content-logic"
-import { ContentPageSheet } from "@/components/livegang/scan/ContentPageSheet"
 import { shortDate } from "@/components/livegang/scan/GeoScanRegel"
 import { Dot, FilterSelect } from "@/components/livegang/scan/ui"
+import { contentPageHref } from "@/lib/content-page"
 import { formatCount, PAGE_TYPE_LABELS, type ContentPage } from "@/lib/launch-checklist"
 import { cn } from "@/lib/utils"
 
@@ -30,7 +31,7 @@ const td = "px-2.5 py-3 align-middle first:pl-4 last:pr-4"
 const rowClass =
   "cursor-pointer border-t hover:bg-muted/40 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
 
-/** Rij opent met Enter of spatie het paneel (alleen als de rij zelf de focus heeft, niet een vinkje). */
+/** Rij opent met Enter of spatie de pagina (alleen als de rij zelf de focus heeft, niet een vinkje). */
 function rowKeyDown(open: () => void) {
   return (e: React.KeyboardEvent<HTMLTableRowElement>) => {
     if (e.target !== e.currentTarget) return
@@ -61,7 +62,6 @@ function SuggestionsCell({ page }: { page: ContentPage }) {
 }
 
 export type ContentPagesTabProps = {
-  scanId: string
   customerId: string
   /** Pagina's van de scan; null zolang ze laden. */
   pages: ContentPage[] | null
@@ -72,20 +72,17 @@ export type ContentPagesTabProps = {
   analysing: boolean
   gapAnalysed: boolean
   maxPages: number
-  /** Sprong vanuit het Overzicht of de Checklist: filter, punt en eventueel een pagina open. */
+  /** Sprong vanuit het Overzicht of de Checklist: filter en punt. */
   focus: ContentPagesFocus | null
   /** Analyse starten; gooit bij een fout. */
   onStart: (pageIds: string[], runGap: boolean) => Promise<void>
-  /** Na een wijziging in het paneel: pagina's en checklist verversen. */
-  onChanged: () => void
 }
 
 /**
- * Tab Pagina's van fase 3: tabel met alle pagina's van de scan, filters, aanvinken voor de AI-analyse (donkere
- * balk) en een paneel rechts per pagina met de verbeterpunten en voorstellen.
+ * Tab Pagina's van fase 3: tabel met alle pagina's van de scan, filters en aanvinken voor de AI-analyse (donkere
+ * balk). Een klik op een rij opent de eigen pagina van die URL (met het punt van het filter open).
  */
 export function ContentPagesTab({
-  scanId,
   customerId,
   pages,
   loadError,
@@ -95,14 +92,13 @@ export function ContentPagesTab({
   maxPages,
   focus,
   onStart,
-  onChanged,
 }: ContentPagesTabProps) {
+  const router = useRouter()
   const [filter, setFilter] = useState<PagesFilter>("problems")
   const [pageType, setPageType] = useState("")
   const [search, setSearch] = useState("")
   const [itemFilter, setItemFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [openId, setOpenId] = useState<string | null>(null)
   const [limit, setLimit] = useState(PAGE_LIMIT)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -114,7 +110,6 @@ export function ContentPagesTab({
     setItemFilter(focus.item ?? null)
     // Met een punt alle pagina's tonen: ook pagina's met alleen een open voorstel horen erbij.
     setFilter(focus.filter ?? (focus.item ? "all" : "problems"))
-    setOpenId(focus.pageId ?? null)
     setPageType("")
     setSearch("")
     setLimit(PAGE_LIMIT)
@@ -144,7 +139,6 @@ export function ContentPagesTab({
   const shown = visible.slice(0, limit)
   const types = useMemo(() => [...new Set((pages ?? []).map((p) => p.page_type ?? "overig"))].sort(), [pages])
 
-  const openPage = pages?.find((p) => p.id === openId) ?? null
   const remaining = maxPages - selected.size
   const tooMany = remaining < 0
   const selectable = shown.filter((p) => !isAnalysisBusy(p))
@@ -219,8 +213,8 @@ export function ContentPagesTab({
     <div className="space-y-4">
       <p className="text-[13px] text-muted-foreground">
         De regelcontrole heeft alle {formatCount(pages.length)} pagina&apos;s bekeken. Vink pagina&apos;s aan om ze
-        door de AI-agents te laten beoordelen (maximaal {maxPages} per keer). Klik een pagina voor de bevindingen en de
-        voorstellen.
+        door de AI-agents te laten beoordelen (maximaal {maxPages} per keer). Klik een pagina voor de bevindingen, de
+        vergelijking met de top 10 en de voorstellen.
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -350,7 +344,10 @@ export function ContentPagesTab({
             </thead>
             <tbody>
               {shown.map((page) => {
-                const open = () => setOpenId(page.id)
+                const open = () =>
+                  router.push(
+                    contentPageHref(customerId, page.id, itemFilter ? { tab: "verbeterpunten", punt: itemFilter } : {})
+                  )
                 const chosen = selected.has(page.id)
                 const busy = isAnalysisBusy(page)
                 return (
@@ -359,9 +356,9 @@ export function ContentPagesTab({
                     tabIndex={0}
                     onClick={open}
                     onKeyDown={rowKeyDown(open)}
-                    className={cn(rowClass, (chosen || openId === page.id) && "bg-muted/50")}
+                    className={cn(rowClass, chosen && "bg-muted/50")}
                   >
-                    {/* Klikken in deze cel opent het paneel niet. */}
+                    {/* Klikken in deze cel opent de pagina niet. */}
                     <td className={cn(td, "w-10")} onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
@@ -437,19 +434,6 @@ export function ContentPagesTab({
         )}
       </div>
 
-      <ContentPageSheet
-        scanId={scanId}
-        customerId={customerId}
-        page={openPage}
-        items={items}
-        focusItem={itemFilter}
-        analysing={analysing}
-        onClose={() => setOpenId(null)}
-        onAnalyse={async (page) => {
-          await analyse([page.id])
-        }}
-        onChanged={onChanged}
-      />
     </div>
   )
 }

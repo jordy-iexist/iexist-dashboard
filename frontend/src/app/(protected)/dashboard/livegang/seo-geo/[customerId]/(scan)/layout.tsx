@@ -22,6 +22,7 @@ export default async function SeoGeoScanLayout({ children, params }: SeoGeoScanL
   return (
     <LaunchScanWorkspace
       customerId={customer.id}
+      customerName={customer.name}
       header={
         <ProfielHeader
           crumbs={[

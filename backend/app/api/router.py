@@ -22,6 +22,7 @@ from app.features.keywords.steps_router import router as keywords_steps_router
 from app.features.keywords.theme_router import router as keywords_theme_router
 from app.features.landing_pages.router import router as landing_pages_router
 from app.features.launch_checklist.analytics_router import router as launch_checklist_analytics_router
+from app.features.launch_checklist.content_page_router import router as launch_checklist_content_page_router
 from app.features.launch_checklist.fix_prompt_router import router as launch_checklist_fix_prompt_router
 from app.features.launch_checklist.router import router as launch_checklist_router
 from app.features.launch_checklist.schema_markup_router import router as launch_checklist_schema_markup_router
@@ -51,6 +52,7 @@ router.include_router(seo_meta_router)
 router.include_router(website_audit_router)
 router.include_router(launch_checklist_router)
 router.include_router(launch_checklist_analytics_router)
+router.include_router(launch_checklist_content_page_router)
 router.include_router(launch_checklist_fix_prompt_router)
 router.include_router(launch_checklist_schema_markup_router)
 router.include_router(site_changes_router)

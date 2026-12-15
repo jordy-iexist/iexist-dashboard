@@ -57,6 +57,8 @@ ITEM_TOPICS: dict[str, str] = {
     "c3_internal_links": "internal_links",
     "c3_redirects_404": "technical",
     "c3_meta_fixed": "technical",
+    # Herschreven of nieuwe sectie uit fase 3 › pagina › Verbeteren (geen checklistpunt).
+    "c3_section_rewrite": "text",
 }
 # Actiepunten uit de paginaregels (services/issues.py, ISSUE_TYPES).
 ISSUE_TOPICS: dict[str, str] = {

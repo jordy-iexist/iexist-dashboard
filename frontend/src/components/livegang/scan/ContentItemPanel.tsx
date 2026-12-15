@@ -30,7 +30,7 @@ function suggestionState(page: ContentPage, key: string): string {
 
 /**
  * Paneel van een checklistpunt (tab Checklist): de pagina's van de scan met dit punt, met de melding van de
- * regelcontrole en de stand van de voorstellen. Een klik opent de pagina op de tab Pagina's.
+ * regelcontrole en de stand van de voorstellen. Een klik opent de eigen pagina van die URL, met dit punt open.
  */
 export function ContentItemPages({
   itemKey,

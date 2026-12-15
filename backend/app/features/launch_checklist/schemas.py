@@ -547,6 +547,205 @@ class SuggestionStatusUpdate(BaseModel):
     status: SuggestionStatus
 
 
+# --- Fase 3 › eigen pagina per URL (content_page_router.py) ---------------------
+
+class ContentPageWorkspaceDetail(ContentPageDetail):
+    """`GET /content-pages/{id}`: de pagina zonder scan in het adres.
+
+    `is_latest`: de rij hoort bij de nieuwste voltooide fase 3-scan van de klant.
+    `latest_page_id`: dezelfde URL in die scan (gelijk aan `id` als `is_latest`), of None.
+    """
+    scan_id: str
+    customer_id: str
+    is_latest: bool
+    latest_page_id: str | None = None
+
+
+class PerformancePrev(BaseModel):
+    clicks: int
+    impressions: int
+    ctr: float
+    position: float | None = None
+
+
+class PerformanceTotals(PerformancePrev):
+    # De 90 dagen vóór de meetperiode; None als die niet op te halen was.
+    prev: PerformancePrev | None = None
+
+
+class PerformanceWeek(BaseModel):
+    # Maandag van de week (ISO-datum).
+    week: str
+    clicks: int
+
+
+class PerformanceMarker(BaseModel):
+    date: str
+    label: str
+
+
+class PerformanceKeyword(BaseModel):
+    keyword: str
+    position: float | None = None
+    # Positief = gestegen (PRT: monthagorank − rank; GSC: positie vorige periode − nu).
+    change: float | None = None
+    impressions: int | None = None
+    clicks: int | None = None
+    source: Literal["prt", "gsc"]
+
+
+class PerformanceFocus(BaseModel):
+    keyword: str | None = None
+    position: int | None = None
+    previous: int | None = None
+    source: Literal["prt", "monitoring"] | None = None
+    checked_at: str | None = None
+
+
+class PagePerformanceResponse(BaseModel):
+    # Search Console: ok | not_configured | token_expired | no_property | property_inaccessible | error
+    state: str
+    message: str | None = None
+    # ProRankTracker: ok | not_configured | not_tracked | error (los van `state`).
+    prt_state: str | None = None
+    prt_message: str | None = None
+    totals: PerformanceTotals | None = None
+    weekly: list[PerformanceWeek] = []
+    markers: list[PerformanceMarker] = []
+    keywords: list[PerformanceKeyword] = []
+    focus: PerformanceFocus
+
+
+PageInsightStatus = Literal["none", "queued", "serp", "fetching", "analyzing", "done", "failed"]
+
+
+class PageInsightStep(BaseModel):
+    n: int
+    total: int
+    label: str
+
+
+class PageTop10Item(BaseModel):
+    position: int | None = None
+    url: str
+    domain: str
+    title: str | None = None
+    words: int | None = None
+    h2: int | None = None
+    # ok | blocked | not_html | error | None (niet opgehaald: eigen domein of uitgesloten)
+    fetch_status: str | None = None
+    fetch_error: str | None = None
+    excluded: bool = False
+    is_own: bool = False
+
+
+class PageComparisonRow(BaseModel):
+    """Eén rij van jij / mediaan / top 3 / verschil.
+
+    `kind` "number": `own`, `median`, `top3` en `diff` zijn getallen. `kind` "bool": `own` is
+    ja/nee, `median` = aantal meegetelde concurrenten met het kenmerk (van `total`), `top3` = aantal
+    in de top 3 (van `top3_total`). `flag` = duidelijk slechter dan de top 10.
+    """
+    key: Literal["words", "h2_count", "faq", "answer_first", "images", "internal_links", "title_length", "schema"]
+    label: str
+    kind: Literal["number", "bool"]
+    own: float | bool | None = None
+    median: float | None = None
+    top3: float | None = None
+    diff: float | None = None
+    flag: bool = False
+    total: int = 0
+    top3_total: int = 0
+
+
+class PageMissingTopic(BaseModel):
+    topic: str
+    covered: int
+    total: int
+
+
+class PageTopics(BaseModel):
+    missing: list[PageMissingTopic] = []
+    covered: list[str] = []
+    # ok | skipped | not_configured | error | None (nog niet bepaald)
+    state: str | None = None
+    message: str | None = None
+
+
+class PagePaaItem(BaseModel):
+    question: str
+    in_text: bool
+
+
+class PageCompetitorsResponse(BaseModel):
+    keyword: str | None = None
+    status: PageInsightStatus
+    error: str | None = None
+    source: Literal["monitoring", "dataforseo"] | None = None
+    fetched_at: datetime | None = None
+    # Alleen tijdens een run.
+    step: PageInsightStep | None = None
+    # De top 10 uit de laatste Monitoring-run als het zoekwoord daar in staat, anders None.
+    monitor_top10: list[PageTop10Item] | None = None
+    monitor_checked_at: datetime | None = None
+    top10: list[PageTop10Item] = []
+    comparison: list[PageComparisonRow] = []
+    topics: PageTopics = PageTopics()
+    paa: list[PagePaaItem] = []
+
+
+class PageCompetitorsStart(BaseModel):
+    """Optioneel: `fresh` = altijd een nieuwe top 10 bij DataForSEO, ook als Monitoring er een heeft."""
+    fresh: bool = False
+
+
+class PageRewriteJob(BaseModel):
+    # none | queued | running | done | failed
+    status: str
+    done: int = 0
+    total: int = 0
+    current_key: str | None = None
+    error: str | None = None
+
+
+class PageSection(BaseModel):
+    key: str
+    kind: Literal["intro", "h2", "whole"]
+    heading: str
+    text: str
+    words: int
+    suggestion: ContentSuggestionItem | None = None
+
+
+class PageNewSection(BaseModel):
+    key: str
+    topic: str
+    covered: int | None = None
+    total: int | None = None
+    suggestion: ContentSuggestionItem | None = None
+
+
+class PageSectionsResponse(BaseModel):
+    sections: list[PageSection]
+    new_sections: list[PageNewSection] = []
+    job: PageRewriteJob
+
+
+class PageRewriteRequest(BaseModel):
+    # Lijst sleutels uit GET /sections, of "all" (al overgenomen secties worden dan overgeslagen).
+    section_keys: list[str] | Literal["all"]
+    instruction: str | None = Field(default=None, max_length=1000)
+
+
+class PageNewSectionRequest(BaseModel):
+    topic: str = Field(..., min_length=1, max_length=200)
+    instruction: str | None = Field(default=None, max_length=1000)
+
+
+class PageRewriteJobResponse(BaseModel):
+    job: PageRewriteJob
+
+
 # --- Fase 4: kwartaal GEO-werkzaamheden -----------------------------------------
 
 class QuarterlyPeriodOption(BaseModel):

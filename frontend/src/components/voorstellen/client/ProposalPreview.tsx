@@ -1,40 +1,50 @@
 // Alleen-lezen voorbeeld van de klantpagina voor het interne scherm: dezelfde weergave als de
-// klant ziet, met uitgeschakelde keuzeknoppen, zonder naamveld en zonder vaste balk. De indeling
-// volgt de breedte van de container (niet van het venster), zodat hij in het dashboard past.
+// klant ziet (iExist-stijl), met uitgeschakelde keuzeknoppen, zonder naamveld en zonder vaste
+// balk. De indeling volgt de breedte van de container (niet van het venster), zodat hij in het
+// dashboard past. Lettertypen en kleuren staan op de wrapper; het dashboard blijft Inter.
 
 import { countChoices, type PublicProposal } from "@/lib/proposal-share"
+import { cn } from "@/lib/utils"
 
-import { ProposalHeader, ProposalTopBar } from "./ProposalHeader"
+import { BrandBand, ProposalHeader, ProposalTopBar, StepsCard } from "./ProposalHeader"
 import { ProposalItemList } from "./ProposalItemList"
-import { NextSteps, ProposalSummary } from "./ProposalSummary"
+import { ContactCard, NextSteps, ProposalSummary } from "./ProposalSummary"
 import { SubmittedView } from "./SubmittedView"
 import { clientTexts } from "./texts"
+import { klantThemeClass, klantThemeStyle } from "./theme"
 
 export function ProposalPreview({ proposal }: { proposal: PublicProposal }) {
   const texts = clientTexts(proposal.form_of_address)
   const counts = countChoices(proposal.items.map((item) => item.choice))
 
   return (
-    <div className="@container overflow-clip rounded-xl border border-slate-200 bg-slate-50 text-slate-900">
-      <ProposalTopBar />
-      <div className="px-4 py-6 @2xl:px-6 @2xl:py-8">
-        {proposal.state === "submitted" ? (
-          <SubmittedView proposal={proposal} />
-        ) : (
-          <div className="grid gap-8 @4xl:grid-cols-[minmax(0,1fr)_280px]">
-            <div className="min-w-0">
-              <ProposalHeader proposal={proposal} />
-              <div className="mt-8">
+    <div
+      className={cn("@container overflow-clip rounded-xl border border-slate-200 bg-(--klant-bg)", klantThemeClass)}
+      style={klantThemeStyle}
+    >
+      {proposal.state === "submitted" ? (
+        <SubmittedView proposal={proposal} />
+      ) : (
+        <>
+          <BrandBand innerClassName="pb-20 @2xl:pb-28">
+            <ProposalTopBar />
+            <ProposalHeader proposal={proposal} />
+          </BrandBand>
+          <div className="mx-auto w-full max-w-[1248px] px-5 pb-8 @2xl:px-6 @2xl:pb-10">
+            <StepsCard texts={texts} className="-mt-10 @2xl:-mt-14" />
+            <div className="mt-10 grid gap-10 @4xl:grid-cols-[minmax(0,1fr)_280px] @5xl:grid-cols-[minmax(0,1fr)_300px]">
+              <div className="min-w-0">
                 <ProposalItemList items={proposal.items} texts={texts} mode="disabled" />
               </div>
+              <aside className="space-y-4 @4xl:sticky @4xl:top-4 @4xl:self-start">
+                <ProposalSummary counts={counts} texts={texts} idPrefix="voorbeeld" />
+                <NextSteps texts={texts} idPrefix="voorbeeld" />
+                <ContactCard texts={texts} preparedBy={proposal.prepared_by} idPrefix="voorbeeld" />
+              </aside>
             </div>
-            <aside className="space-y-4 @4xl:sticky @4xl:top-4 @4xl:self-start">
-              <ProposalSummary counts={counts} texts={texts} idPrefix="voorbeeld" />
-              <NextSteps texts={texts} idPrefix="voorbeeld" />
-            </aside>
           </div>
-        )}
-      </div>
+        </>
+      )}
     </div>
   )
 }

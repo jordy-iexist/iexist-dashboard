@@ -14,6 +14,14 @@ import {
 /** Sectie van de checklist met de punten voor nieuwe content (F15/F16). */
 export const NEW_CONTENT_SECTION = "nieuw"
 
+/**
+ * Namen van voorstelsoorten die geen punt van de checklist zijn (zonder naam uit de checklist valt de weergave
+ * terug op deze naam, en anders op `item_label` van de backend).
+ */
+export const EXTRA_ITEM_LABELS: Record<string, string> = {
+  c3_section_rewrite: "Sectie herschreven (Verbeteren)",
+}
+
 /** Punten die alleen de regelcontrole oplevert; de AI maakt hier geen voorstellen voor. */
 export const RULE_ONLY_KEYS = new Set(["c3_redirects_404"])
 
@@ -41,8 +49,6 @@ export type ContentPagesFocus = {
   filter?: PagesFilter | null
   /** Alleen pagina's met dit checklistpunt. */
   item?: string | null
-  /** Deze pagina meteen openen in het paneel. */
-  pageId?: string | null
   nonce: number
 }
 
@@ -130,7 +136,7 @@ export function gapGroups(suggestions: ContentSuggestion[], items: ContentItemIn
     let group = map.get(s.item_key)
     if (!group) {
       const info = items.find((i) => i.key === s.item_key)
-      group = { key: s.item_key, code: info?.code ?? null, label: info?.label ?? s.item_label, suggestions: [], open: 0 }
+      group = { key: s.item_key, code: info?.code ?? null, label: info?.label ?? EXTRA_ITEM_LABELS[s.item_key] ?? s.item_label, suggestions: [], open: 0 }
       map.set(s.item_key, group)
     }
     group.suggestions.push(s)

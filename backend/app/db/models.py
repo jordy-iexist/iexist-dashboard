@@ -2028,6 +2028,59 @@ class LaunchContentSuggestion(Base):
     )
 
 
+class LaunchPageInsight(Base):
+    """Fase 3 › pagina: vergelijking met de top 10 en de stand van het herschrijven.
+
+    Eén rij per klant + `url_key` + focuszoekwoord (`keyword`, als `keyword_key`); de sleutel is
+    de URL, zodat de vergelijking een nieuwe scan overleeft. De rij met `keyword == ""` bewaart
+    alleen `rewrite_state` (herschrijven per sectie, los van het focuszoekwoord).
+
+    `status`: none | queued | serp | fetching | analyzing | done | failed. `source`: monitoring |
+    dataforseo. `serp_task`: {posted_at, task_id, cost}. `serp`: lijst `{position, url, domain,
+    title, is_own, excluded, fetch_status, fetch_error, onpage, answer_first}`. `own_onpage`: de
+    on-page van de eigen pagina (OnPage + answer_first). `topics`: {state, message, items,
+    serp_summary, search_intent, usage, model}. `missing_topics`: lijst `MissingTopic`. `paa`:
+    lijst vragen. `rewrite_state`: {status, done, total, current_key, items, instruction, error,
+    started_at, updated_at} (zie `services/page_rewrite.py`).
+    """
+
+    __tablename__ = "launch_page_insights"
+    __table_args__ = (
+        UniqueConstraint("customer_website_id", "url_key", "keyword", name="uq_launch_page_insights_page"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    url_key: Mapped[str] = mapped_column(Text, nullable=False)
+    page_url: Mapped[str] = mapped_column(Text, nullable=False)
+    keyword: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="none", server_default=text("'none'")
+    )
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    serp_task: Mapped[Any] = mapped_column(JSON, nullable=True)
+    serp: Mapped[Any] = mapped_column(JSON, nullable=True)
+    own_onpage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    topics: Mapped[Any] = mapped_column(JSON, nullable=True)
+    missing_topics: Mapped[Any] = mapped_column(JSON, nullable=True)
+    paa: Mapped[Any] = mapped_column(JSON, nullable=True)
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    rewrite_state: Mapped[Any] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
 class SiteChange(Base):
     """Beslissing of afhandeling van een medewerker over één voorstel of actiepunt op een pagina.
 

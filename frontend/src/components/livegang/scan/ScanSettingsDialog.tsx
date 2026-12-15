@@ -32,7 +32,14 @@ export function openScanSettings() {
  * voor deze klant (Monday-bord, Search Console en Bing Webmaster). De inhoud laadt pas als het venster opengaat.
  * Na de Bing-koppeling (terug met `?bing=`) opent het venster vanzelf, zodat de melding daarvan zichtbaar is.
  */
-export function ScanSettingsDialog({ customerId }: { customerId: string }) {
+export function ScanSettingsDialog({
+  customerId,
+  hideTrigger = false,
+}: {
+  customerId: string
+  /** Zonder knop: alleen het venster, te openen met `openScanSettings()` (bijv. op de pagina van één URL). */
+  hideTrigger?: boolean
+}) {
   const searchParams = useSearchParams()
   const [open, setOpen] = useState(() => searchParams.has("bing"))
 
@@ -44,11 +51,13 @@ export function ScanSettingsDialog({ customerId }: { customerId: string }) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline">
-          <Settings aria-hidden="true" /> Instellingen
-        </Button>
-      </DialogTrigger>
+      {!hideTrigger && (
+        <DialogTrigger asChild>
+          <Button variant="outline">
+            <Settings aria-hidden="true" /> Instellingen
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent className="max-h-[90vh] gap-0 overflow-y-auto p-0 sm:max-w-xl">
         <DialogHeader className="border-b px-6 pt-6 pb-4">
           <DialogTitle>Instellingen</DialogTitle>

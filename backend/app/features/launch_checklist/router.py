@@ -159,6 +159,7 @@ from app.features.launch_checklist.services.content_rebuild import (
 from app.features.launch_checklist.services.geo_rebuild import rebuild_checklist
 from app.features.launch_checklist.services.issues import ISSUE_TYPES, checklist_issue_status
 from app.features.launch_checklist.services.page_types import PAGE_TYPES
+from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM
 from app.features.launch_checklist.services.scan_catalog import code_label, entry_for, types_in_group
 from app.features.launch_checklist.services.scan_changes import build_changes
 from app.features.launch_checklist.services.scan_recovery import recover_stale_scan
@@ -1299,7 +1300,8 @@ def _suggestion_counts(db: Session, scan_id: str) -> dict[str | None, tuple[int,
             LaunchContentSuggestion.status,
             func.count(LaunchContentSuggestion.id),
         )
-        .filter(LaunchContentSuggestion.scan_id == scan_id)
+        .filter(LaunchContentSuggestion.scan_id == scan_id,
+                LaunchContentSuggestion.item_key != SECTION_REWRITE_ITEM)
         .group_by(LaunchContentSuggestion.content_page_id, LaunchContentSuggestion.status)
         .all()
     )
@@ -1421,7 +1423,8 @@ async def list_content_pages(
     for page_id, key in (
         db.query(LaunchContentSuggestion.content_page_id, LaunchContentSuggestion.item_key)
         .filter(LaunchContentSuggestion.scan_id == scan.id, LaunchContentSuggestion.status == "open",
-                LaunchContentSuggestion.content_page_id.isnot(None))
+                LaunchContentSuggestion.content_page_id.isnot(None),
+                LaunchContentSuggestion.item_key != SECTION_REWRITE_ITEM)
         .distinct()
     ):
         open_items.setdefault(page_id, set()).add(key)
@@ -1439,9 +1442,11 @@ async def list_content_pages(
 
 
 def _content_page_detail(db: Session, page: LaunchContentPage) -> ContentPageDetail:
+    # Herschreven secties (Verbeteren) staan in GET /content-pages/{id}/sections, niet bij de verbeterpunten.
     suggestions = (
         db.query(LaunchContentSuggestion)
-        .filter(LaunchContentSuggestion.content_page_id == page.id)
+        .filter(LaunchContentSuggestion.content_page_id == page.id,
+                LaunchContentSuggestion.item_key != SECTION_REWRITE_ITEM)
         .order_by(LaunchContentSuggestion.item_key, LaunchContentSuggestion.created_at)
         .all()
     )

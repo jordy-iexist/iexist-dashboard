@@ -23,6 +23,7 @@ from app.features.launch_checklist.worker.content_scan import (
 from app.features.launch_checklist.worker.geo_scan import run_geo_scan_task
 from app.features.launch_checklist.worker.golive_scan import run_golive_scan_task
 from app.features.launch_checklist.worker.launch_scan import run_launch_scan_task
+from app.features.launch_checklist.worker.page_insights import run_page_insights_task, run_page_rewrite_task
 from app.features.launch_checklist.worker.quarterly_scan import run_quarterly_scan_task
 from app.features.launch_checklist.worker.sitemap_monitor import (
     run_sitemap_monitor_dispatch_task,
@@ -77,6 +78,8 @@ __all__ = [
     "run_keyword_theme_map_task",
     "run_launch_scan_task",
     "run_monthly_report_task",
+    "run_page_insights_task",
+    "run_page_rewrite_task",
     "run_quarterly_scan_task",
     "run_scan_schedules_dispatch_task",
     "run_sitemap_monitor_dispatch_task",

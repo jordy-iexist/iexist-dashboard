@@ -1,5 +1,7 @@
-// Na het versturen (Figma 137:6115): bevestiging en daaronder de onderdelen alleen-lezen.
-// Zonder hooks; de printknop komt van buiten (alleen op de openbare pagina).
+// Na het versturen (Figma 114:1752 desktop, 115:1995 mobiel): navy kop met vinkje, een kaart met
+// de tellingen die over de kop valt, en daaronder de onderdelen alleen-lezen. Zonder hooks; de
+// afdrukknop komt van buiten (alleen op de openbare pagina). Rendert de hele pagina-inhoud,
+// inclusief de kop; de wrapper (achtergrond, lettertypen, kleuren) komt van de aanroeper.
 
 import { Check } from "lucide-react"
 
@@ -10,10 +12,13 @@ import {
   type ProposalChoice,
   type PublicProposal,
 } from "@/lib/proposal-share"
+import { cn } from "@/lib/utils"
 
+import { BrandBand, ProposalTopBar } from "./ProposalHeader"
 import { ProposalItemList } from "./ProposalItemList"
 import { ChoicePill } from "./ProposalItemCard"
-import { clientTexts } from "./texts"
+import { CONTACT, clientTexts } from "./texts"
+import { focusRing, kop } from "./theme"
 
 function submittedLine(proposal: PublicProposal): string {
   const date = formatLongDate(proposal.submitted_at)
@@ -28,40 +33,76 @@ export function SubmittedView({ proposal, actions }: { proposal: PublicProposal;
   const counts = countChoices(proposal.items.map((item) => item.choice))
   const line = submittedLine(proposal)
   const rows = (["akkoord", "vraag", "niet_akkoord"] as ProposalChoice[]).filter((choice) => counts[choice] > 0)
+  const link = cn("rounded-sm font-bold text-(--klant-navy) underline-offset-2 hover:underline", focusRing)
 
   return (
-    <div className="space-y-8">
-      <section
-        aria-labelledby="voorstel-bevestiging"
-        className="mx-auto w-full max-w-[620px] rounded-2xl border border-slate-200 bg-white px-5 py-8 text-center sm:px-10 print:border-0 print:py-0"
-      >
-        <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-green-50">
-          <Check aria-hidden="true" className="size-6 text-green-600" strokeWidth={3} />
+    <div>
+      <section aria-labelledby="voorstel-bevestiging">
+        <BrandBand innerClassName="pb-[104px] @2xl:pb-[144px] print:pb-6">
+          <ProposalTopBar />
+          <div className="mt-10 text-center @2xl:mt-14">
+            <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-(--klant-geel) @2xl:size-[72px] print:border print:border-(--klant-navy)">
+              <Check aria-hidden="true" className="size-7 text-(--klant-navy) @2xl:size-8" strokeWidth={2.5} />
+            </div>
+            <h1
+              id="voorstel-bevestiging"
+              className={cn(
+                kop,
+                "mx-auto mt-5 max-w-[760px] text-[26px] leading-[33px] text-white @2xl:mt-4 @2xl:text-[40px] @2xl:leading-[48px] print:text-(--klant-navy)"
+              )}
+            >
+              {texts.thanks}
+            </h1>
+            <p className="mt-3 text-base text-white/72 @2xl:mt-4 @2xl:text-lg print:text-(--klant-zacht)">
+              Akkoord op aanpassingen voor {proposal.customer_name}
+            </p>
+            {line && <p className="mt-3 text-sm text-white/72 @2xl:mt-4 @2xl:text-[15px] print:text-(--klant-zacht)">{line}</p>}
+          </div>
+        </BrandBand>
+
+        <div className="px-5 @2xl:px-6">
+          <div className="relative mx-auto -mt-[72px] w-full max-w-[720px] rounded-[15px] bg-white px-5 py-3 shadow-[0_12px_32px_rgba(22,29,53,0.08)] @2xl:px-8 print:mt-0 print:border print:border-(--klant-lijn) print:shadow-none">
+            {rows.length > 0 && (
+              <ul className="divide-y divide-(--klant-lijn)">
+                {rows.map((choice) => (
+                  <li key={choice} className="flex flex-col gap-1 py-4 @xl:flex-row @xl:items-baseline @xl:gap-5">
+                    <span className="flex shrink-0 items-center gap-2 @xl:w-[170px]">
+                      <ChoicePill choice={choice} />
+                      <span className="text-[13px] font-bold text-(--klant-navy) tabular-nums">· {counts[choice]}</span>
+                    </span>
+                    <span className="text-[15px] leading-[22px] text-(--klant-zacht)">{texts.afterChoice[choice]}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div
+              className={cn(
+                "flex flex-col gap-4 py-4 @xl:flex-row @xl:items-center @xl:justify-between",
+                rows.length > 0 && "border-t border-(--klant-lijn)"
+              )}
+            >
+              <p className="text-sm leading-5 text-(--klant-zacht)">
+                Vragen? Bel{" "}
+                <a href={CONTACT.phoneHref} className={link}>
+                  {CONTACT.phoneLabel}
+                </a>{" "}
+                of mail{" "}
+                <a href={CONTACT.emailHref} className={link}>
+                  {CONTACT.emailLabel}
+                </a>
+              </p>
+              {actions && <div className="flex shrink-0 print:hidden [&>*]:w-full @xl:[&>*]:w-auto">{actions}</div>}
+            </div>
+          </div>
         </div>
-        <h1 id="voorstel-bevestiging" className="mt-5 text-2xl font-bold tracking-tight text-slate-900">
-          {texts.thanks}
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">Akkoord op aanpassingen voor {proposal.customer_name}</p>
-        {line && <p className="mt-3 text-sm text-slate-600">{line}</p>}
-
-        {rows.length > 0 && (
-          <ul className="mt-6 divide-y divide-slate-100 text-left">
-            {rows.map((choice) => (
-              <li key={choice} className="flex items-start gap-3 py-3">
-                <span className="flex shrink-0 items-center gap-1">
-                  <ChoicePill choice={choice} />
-                  <span className="text-[11px] font-semibold text-slate-700 tabular-nums">· {counts[choice]}</span>
-                </span>
-                <span className="text-sm text-slate-700">{texts.afterChoice[choice]}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {actions && <div className="mt-6 flex justify-center print:hidden">{actions}</div>}
       </section>
 
-      <ProposalItemList items={proposal.items} texts={texts} mode="readonly" />
+      <div className="mx-auto w-full max-w-[908px] px-5 pt-12 pb-16 @2xl:px-6 @2xl:pt-14 @2xl:pb-20">
+        <h2 className={cn(kop, "text-2xl leading-[30px] text-(--klant-navy)")}>{texts.choicesPerItem}</h2>
+        <div className="mt-8">
+          <ProposalItemList items={proposal.items} texts={texts} mode="readonly" />
+        </div>
+      </div>
     </div>
   )
 }

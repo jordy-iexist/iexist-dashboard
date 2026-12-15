@@ -68,6 +68,8 @@ FUNCTIONS: tuple[AIFunction, ...] = (
     AIFunction("launch_ai_review", "AI-beoordeling per pagina", "Livegang (SEO/GEO-scan)"),
     AIFunction("fix_prompt", "Fixprompt", "Livegang (SEO/GEO-scan)"),
     AIFunction("schema_markup", "Schema-markup", "Livegang (SEO/GEO-scan)"),
+    AIFunction("content_page_topics", "Pagina vs top 10: onderwerpen", "Livegang (SEO/GEO-scan)"),
+    AIFunction("content_page_rewrite", "Pagina verbeteren: herschrijven", "Livegang (SEO/GEO-scan)"),
     # Zoekwoorden
     AIFunction(
         "keyword_research",

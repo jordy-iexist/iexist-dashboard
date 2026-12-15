@@ -1,0 +1,261 @@
+"""Fase 3 › eigen pagina per URL: Overzicht, Concurrenten en Verbeteren.
+
+Alle routes gaan uit van de pagina-id (`LaunchContentPage.id`); de scan wordt uit de rij gelezen.
+
+- `GET  /content-pages/{id}`: de pagina (zoals `GET /scans/{scan}/content-pages/{id}`) plus
+  `scan_id`, `customer_id`, `is_latest` en `latest_page_id`.
+- `GET  /content-pages/{id}/performance`: Search Console + ProRankTracker live (1 uur cache).
+- `GET  /content-pages/{id}/competitors`: de vergelijking met de top 10 van het focuszoekwoord.
+- `POST /content-pages/{id}/competitors`: start de vergelijking (`run_page_insights_task`).
+- `GET  /content-pages/{id}/sections`: de secties met hun voorstel en de stand van het herschrijven.
+- `POST /content-pages/{id}/rewrite` en `/new-section`: start `run_page_rewrite_task`.
+
+Herschrijven gebeurt altijd op dezelfde URL in de nieuwste voltooide fase 3-scan, want daar horen
+de voorstellen bij (en zo komen ze in Aanpassingen).
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.core.dependencies import require_user_id
+from app.db.models import CustomerWebsite, LaunchContentPage, LaunchScan
+from app.db.session import get_db
+from app.features.customers.rankings import keyword_key
+from app.features.launch_checklist.mappers import to_suggestion_item
+from app.features.launch_checklist.router import _content_page_detail
+from app.features.launch_checklist.schemas import (
+    ContentPageWorkspaceDetail,
+    PageCompetitorsResponse,
+    PageCompetitorsStart,
+    PageNewSection,
+    PageNewSectionRequest,
+    PagePerformanceResponse,
+    PageRewriteJob,
+    PageRewriteJobResponse,
+    PageRewriteRequest,
+    PageSection,
+    PageSectionsResponse,
+)
+from app.features.launch_checklist.services import page_insights, page_performance, page_rewrite
+from app.features.launch_checklist.services.page_sections import new_section_key, split_sections
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/launch-checklist", tags=["launch-checklist-content-page"])
+
+NOT_QUEUED_MESSAGE = "De vergelijking kon niet worden ingepland: de takenwachtrij is niet bereikbaar."
+
+
+def _resolve(db: Session, page_id: str) -> tuple[LaunchContentPage, LaunchScan, CustomerWebsite]:
+    page = db.get(LaunchContentPage, page_id)
+    scan = db.get(LaunchScan, page.scan_id) if page is not None else None
+    if page is None or scan is None or scan.phase != 3:
+        raise HTTPException(status_code=404, detail="Pagina niet gevonden.")
+    customer = db.get(CustomerWebsite, scan.customer_website_id)
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Klant niet gevonden.")
+    return page, scan, customer
+
+
+@router.get("/content-pages/{page_id}", response_model=ContentPageWorkspaceDetail)
+def get_content_page_by_id(
+    page_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    page, scan, customer = _resolve(db, page_id)
+    latest_scan, latest = page_insights.latest_page(db, customer.id, page.url)
+    is_latest = latest_scan is not None and latest_scan.id == scan.id
+    detail = _content_page_detail(db, page)
+    return ContentPageWorkspaceDetail(
+        **detail.model_dump(),
+        scan_id=scan.id,
+        customer_id=customer.id,
+        is_latest=is_latest,
+        latest_page_id=page.id if is_latest else (latest.id if latest is not None else None),
+    )
+
+
+@router.get("/content-pages/{page_id}/performance", response_model=PagePerformanceResponse)
+def get_content_page_performance(
+    page_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    page, _scan, customer = _resolve(db, page_id)
+    return page_performance.page_performance(db, customer, page.url, page.focus_keyword)
+
+
+# --- Concurrenten -------------------------------------------------------------------------------
+
+
+def _insight_row(db: Session, customer: CustomerWebsite, page: LaunchContentPage):
+    keyword = keyword_key(page.focus_keyword)
+    if not keyword:
+        return None
+    row = page_insights.find_row(db, customer.id, page.url, keyword)
+    page_insights.recover_stale(db, row)
+    return row
+
+
+@router.get("/content-pages/{page_id}/competitors", response_model=PageCompetitorsResponse)
+def get_content_page_competitors(
+    page_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    page, _scan, customer = _resolve(db, page_id)
+    return page_insights.view(db, customer, page, _insight_row(db, customer, page))
+
+
+@router.post("/content-pages/{page_id}/competitors", response_model=PageCompetitorsResponse)
+def start_content_page_competitors(
+    page_id: str,
+    payload: PageCompetitorsStart | None = Body(default=None),
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Start de vergelijking met de top 10. Loopt er al een, dan komt de huidige stand terug."""
+    from app.worker.tasks import run_page_insights_task  # voorkom circulaire import
+
+    page, _scan, customer = _resolve(db, page_id)
+    keyword = keyword_key(page.focus_keyword)
+    if not keyword:
+        raise HTTPException(status_code=400, detail=page_insights.MESSAGES["no_keyword"])
+    row = page_insights.get_or_create_row(db, customer.id, page.url, keyword, user_id)
+    db.commit()
+    page_insights.recover_stale(db, row)
+    if not page_insights.is_active(row):
+        page_insights.start(db, row, fresh=bool(payload and payload.fresh), user_id=user_id)
+        try:
+            run_page_insights_task.delay(row.id)
+        except Exception as exc:  # noqa: BLE001 - bijv. Redis niet bereikbaar
+            logger.warning("Pagina-vergelijking %s niet ingepland (%s)", row.id, type(exc).__name__)
+            page_insights.fail(db, row, NOT_QUEUED_MESSAGE)
+        db.refresh(row)
+    return page_insights.view(db, customer, page, row)
+
+
+# --- Verbeteren ---------------------------------------------------------------------------------
+
+
+def _target(db: Session, customer: CustomerWebsite, page: LaunchContentPage):
+    """(scan, pagina) in de nieuwste voltooide fase 3-scan met dezelfde URL, of (None, None)."""
+    return page_insights.latest_page(db, customer.id, page.url)
+
+
+def _job(db: Session, customer: CustomerWebsite, page_url: str) -> PageRewriteJob:
+    row = page_insights.find_row(db, customer.id, page_url, "")
+    page_rewrite.recover_stale(db, row)
+    return PageRewriteJob(**page_rewrite.public_job(row))
+
+
+@router.get("/content-pages/{page_id}/sections", response_model=PageSectionsResponse)
+def get_content_page_sections(
+    page_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    page, _scan, customer = _resolve(db, page_id)
+    _latest_scan, target = _target(db, customer, page)
+    source = target or page
+    suggestions = page_rewrite.section_suggestions(db, source.scan_id, source.id)
+    latest = page_rewrite.latest_by_key(suggestions)
+
+    def item(row):
+        return to_suggestion_item(row, source.url) if row is not None else None
+
+    sections = [
+        PageSection(key=s.key, kind=s.kind, heading=s.heading, text=s.text, words=s.words,
+                    suggestion=item(latest.get(s.key)))
+        for s in split_sections(source.body_text)
+    ]
+    new_sections: list[PageNewSection] = []
+    seen: set[str] = set()
+    keyword = keyword_key(source.focus_keyword)
+    insight = page_insights.find_row(db, customer.id, source.url, keyword) if keyword else None
+    if insight is not None and insight.status == "done":
+        for missing in insight.missing_topics or []:
+            topic = str((missing or {}).get("topic") or "").strip() if isinstance(missing, dict) else ""
+            if not topic:
+                continue
+            key = new_section_key(topic)
+            if key in seen:
+                continue
+            seen.add(key)
+            new_sections.append(PageNewSection(key=key, topic=topic, covered=missing.get("covered"),
+                                               total=missing.get("total"), suggestion=item(latest.get(key))))
+    for key, row in latest.items():
+        details = row.details if isinstance(row.details, dict) else {}
+        if details.get("kind") != "new" or key in seen:
+            continue
+        seen.add(key)
+        new_sections.append(PageNewSection(key=key, topic=str(details.get("topic") or details.get("heading") or ""),
+                                           suggestion=item(row)))
+    return PageSectionsResponse(sections=sections, new_sections=new_sections, job=_job(db, customer, source.url))
+
+
+def _start_rewrite(
+    db: Session, customer: CustomerWebsite, page: LaunchContentPage, items: list[page_rewrite.Item],
+    instruction: str | None, user_id: str,
+) -> PageRewriteJobResponse:
+    from app.worker.tasks import run_page_rewrite_task  # voorkom circulaire import
+
+    try:
+        row, run_id = page_rewrite.prepare(db, customer.id, page.url, items, instruction, user_id)
+    except page_rewrite.RewriteError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    try:
+        run_page_rewrite_task.delay(row.id, run_id)
+    except Exception as exc:  # noqa: BLE001 - bijv. Redis niet bereikbaar
+        logger.warning("Herschrijven %s niet ingepland (%s)", row.id, type(exc).__name__)
+        page_rewrite.mark_not_queued(db, row)
+    return PageRewriteJobResponse(job=PageRewriteJob(**page_rewrite.public_job(row)))
+
+
+def _require_target(db: Session, customer: CustomerWebsite, page: LaunchContentPage):
+    _scan, target = _target(db, customer, page)
+    if target is None:
+        raise HTTPException(status_code=409, detail=page_rewrite.MESSAGES["no_scan_page"])
+    return target
+
+
+@router.post("/content-pages/{page_id}/rewrite", response_model=PageRewriteJobResponse)
+def rewrite_content_page_sections(
+    page_id: str,
+    payload: PageRewriteRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    page, _scan, customer = _resolve(db, page_id)
+    target = _require_target(db, customer, page)
+    sections = split_sections(target.body_text)
+    if not sections:
+        raise HTTPException(status_code=400, detail=page_rewrite.MESSAGES["no_text"])
+    if isinstance(payload.section_keys, list) and len(payload.section_keys) > 100:
+        raise HTTPException(status_code=400, detail="Kies hooguit 100 secties.")
+    latest = page_rewrite.latest_by_key(page_rewrite.section_suggestions(db, target.scan_id, target.id))
+    try:
+        items = page_rewrite.plan_rewrite(sections, latest, payload.section_keys)
+    except page_rewrite.RewriteError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return _start_rewrite(db, customer, target, items, payload.instruction, user_id)
+
+
+@router.post("/content-pages/{page_id}/new-section", response_model=PageRewriteJobResponse)
+def write_content_page_new_section(
+    page_id: str,
+    payload: PageNewSectionRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    page, _scan, customer = _resolve(db, page_id)
+    target = _require_target(db, customer, page)
+    topic = " ".join(payload.topic.split())
+    if not topic:
+        raise HTTPException(status_code=400, detail=page_rewrite.MESSAGES["no_topic"])
+    item = page_rewrite.Item(new_section_key(topic), "new", topic)
+    return _start_rewrite(db, customer, target, [item], payload.instruction, user_id)

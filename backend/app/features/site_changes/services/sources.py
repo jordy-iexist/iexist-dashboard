@@ -32,6 +32,7 @@ from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.geo_extract import all_types
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
+from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM, SECTION_REWRITE_LABEL
 from app.features.launch_checklist.services.rankmath_schema import (
     REVIEW_APPROVED,
     REVIEW_REJECTED,
@@ -213,13 +214,15 @@ def _suggestion_items(
         if key in items:
             continue  # letterlijk hetzelfde voorstel twee keer
         item = CONTENT_ITEMS.get(row.item_key)
+        label = item.label if item else (
+            SECTION_REWRITE_LABEL if row.item_key == SECTION_REWRITE_ITEM else row.item_key)
         items[key] = SourceItem(
             key=key, source_kind=KIND_SUGGESTION, type_key=row.item_key, topic=topic,
             page_url=page.url, url_key=ukey,
-            title=row.title or (item.label if item else row.item_key),
+            title=row.title or label,
             description=None, current_value=row.current_value, proposed_value=row.proposed_value,
             rationale=row.rationale, ref=ref, severity=None,
-            item_label=item.label if item else row.item_key,
+            item_label=label,
             status=row.status, source_ref={"suggestion_id": row.id},
             updated_by=row.updated_by, updated_at=row.updated_at, details=row.details, suggestion=row,
             source_phase=scan.phase, source_date=scan_date(scan),

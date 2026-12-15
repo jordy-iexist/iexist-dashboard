@@ -30,6 +30,7 @@ from app.features.launch_checklist.services.content_checks import (
     recheck_meta,
 )
 from app.features.launch_checklist.services.issues import content_issue
+from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM
 from app.features.launch_checklist.services.scan_recovery import is_older_than
 
 
@@ -43,13 +44,16 @@ def content_pages(db: Session, scan_id: str) -> list[LaunchContentPage]:
 
 
 def open_suggestion_counts(db: Session, scan_id: str) -> dict[tuple[str | None, str], int]:
+    """Open voorstellen per (pagina, punt). Herschreven secties (fase 3 › pagina › Verbeteren) zijn
+    geen checklistpunt en tellen niet mee."""
     rows = (
         db.query(
             LaunchContentSuggestion.content_page_id,
             LaunchContentSuggestion.item_key,
             func.count(LaunchContentSuggestion.id),
         )
-        .filter(LaunchContentSuggestion.scan_id == scan_id, LaunchContentSuggestion.status == "open")
+        .filter(LaunchContentSuggestion.scan_id == scan_id, LaunchContentSuggestion.status == "open",
+                LaunchContentSuggestion.item_key != SECTION_REWRITE_ITEM)
         .group_by(LaunchContentSuggestion.content_page_id, LaunchContentSuggestion.item_key)
         .all()
     )
