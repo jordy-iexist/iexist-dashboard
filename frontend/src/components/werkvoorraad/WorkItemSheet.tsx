@@ -6,13 +6,13 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { ArrowRight, MessageCircleQuestionMark } from "lucide-react"
+import { ArrowRight, FileText, Loader2, MessageCircleQuestionMark } from "lucide-react"
 
 import { ErrorNote } from "@/components/analytics/states"
 import { fieldClassName } from "@/components/settings/SettingsSection"
 import { selectClass } from "@/components/klanten/analyses/form-controls"
 import { shortUrl } from "@/components/klanten/analyses/result-parts"
-import { SeverityBadge } from "@/components/livegang/shared"
+import { Pill, SeverityBadge } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -22,9 +22,12 @@ import type { DeleteResult } from "@/components/werkvoorraad/use-work-board"
 import type { IssueSeverity } from "@/lib/launch-checklist"
 import { PROPOSAL_STATUS_LABELS, proposalHref } from "@/lib/proposals"
 import {
+  contentPageHrefOf,
   EFFORT_LABELS,
   EFFORTS,
   fetchCard,
+  groupPoints,
+  POINT_GROUP_LABELS,
   formatDayMonth,
   KINDS,
   scoreOf,
@@ -57,6 +60,14 @@ type WorkItemSheetProps = {
   onPatch: (id: string, patch: WorkCardPatch) => Promise<WorkCardDetail | null>
   onMove: (id: string, toStatus: WorkStatus) => Promise<boolean>
   onDelete: (id: string) => Promise<DeleteResult>
+  /**
+   * Maakt een voorstel van alleen deze kaart en opent het (de pagina wisselt). Geeft een
+   * foutmelding terug als het niet lukt. Zonder deze functie toont het paneel de oude stap
+   * "Naar In voorstel".
+   */
+  onPropose?: (card: WorkCard) => Promise<string | null>
+  /** Sluit het paneel en start op het bord het kiezen van kaarten, met deze kaart al gekozen. */
+  onPickMore?: (card: WorkCard) => void
 }
 
 /** Aantal bevindingen dat zonder "meer tonen" zichtbaar is. */
@@ -76,7 +87,17 @@ const NEXT_STEPS: Partial<Record<WorkStatus, { status: WorkStatus; label: string
   ],
 }
 
-export function WorkItemSheet({ cardId, card, users, onClose, onPatch, onMove, onDelete }: WorkItemSheetProps) {
+export function WorkItemSheet({
+  cardId,
+  card,
+  users,
+  onClose,
+  onPatch,
+  onMove,
+  onDelete,
+  onPropose,
+  onPickMore,
+}: WorkItemSheetProps) {
   // Het laatst geopende id blijft staan tijdens de sluitanimatie, zodat de inhoud niet wegspringt.
   const [shownId, setShownId] = useState(cardId)
   if (cardId && cardId !== shownId) setShownId(cardId)
@@ -94,6 +115,8 @@ export function WorkItemSheet({ cardId, card, users, onClose, onPatch, onMove, o
             onPatch={onPatch}
             onMove={onMove}
             onDelete={onDelete}
+            onPropose={onPropose}
+            onPickMore={onPickMore}
           />
         ) : (
           <SheetHeader>
@@ -115,6 +138,8 @@ function SheetBody({
   onPatch,
   onMove,
   onDelete,
+  onPropose,
+  onPickMore,
 }: Omit<WorkItemSheetProps, "cardId"> & { id: string }) {
   const [detail, setDetail] = useState<WorkCardDetail | null>(null)
   const [loadState, setLoadState] = useState<LoadState>("loading")
@@ -205,6 +230,8 @@ function SheetBody({
             onMove={onMove}
             onSaved={setDetail}
             onMoved={(status) => setDetail((current) => (current ? { ...current, status } : current))}
+            onPropose={onPropose}
+            onPickMore={onPickMore}
           />
         )}
 
@@ -227,7 +254,9 @@ function SheetBody({
           )
         )}
 
-        {detail ? (
+        {detail && detail.points ? (
+          <PageCardSection detail={detail} />
+        ) : detail ? (
           <ItemsSection detail={detail} />
         ) : (
           loadState === "loading" && (
@@ -240,7 +269,7 @@ function SheetBody({
           )
         )}
 
-        {detail && <SourceSection detail={detail} />}
+        {detail && !detail.points && <SourceSection detail={detail} />}
       </div>
 
       {view && (
@@ -268,6 +297,8 @@ function CardFields({
   onMove,
   onSaved,
   onMoved,
+  onPropose,
+  onPickMore,
 }: {
   id: string
   view: WorkCard
@@ -277,6 +308,8 @@ function CardFields({
   onMove: WorkItemSheetProps["onMove"]
   onSaved: (detail: WorkCardDetail) => void
   onMoved: (status: WorkStatus) => void
+  onPropose?: WorkItemSheetProps["onPropose"]
+  onPickMore?: WorkItemSheetProps["onPickMore"]
 }) {
   const manual = view.source === "manual"
   // Tijdelijke waarden tijdens het opslaan; daarna (of bij een fout) geldt weer de kaart.
@@ -292,7 +325,11 @@ function CardFields({
   const kind = pendingKind ?? view.kind
   const effort = pendingEffort ?? view.effort
   const severity = pendingSeverity ?? view.severity
-  const nextSteps = NEXT_STEPS[status] ?? []
+  // Een kans gaat via een echt voorstel naar In voorstel; alleen verschuiven zou een kaart In
+  // voorstel zetten zonder voorstel.
+  const canPropose = Boolean(onPropose) && status === "kans" && !view.proposal
+  const nextSteps = (NEXT_STEPS[status] ?? []).filter((step) => !(canPropose && step.status === "voorstel"))
+  const [proposing, setProposing] = useState(false)
   const assigneeKnown = !view.assignee_id || users.some((user) => user.id === view.assignee_id)
 
   async function changeStatus(next: WorkStatus) {
@@ -303,6 +340,18 @@ function CardFields({
     setPendingStatus(null)
     if (ok) onMoved(next)
     else setError("Verplaatsen mislukt")
+  }
+
+  async function propose() {
+    if (!onPropose || proposing) return
+    setError(null)
+    setProposing(true)
+    const message = await onPropose(view)
+    // Gelukt: de pagina wisselt naar het voorstel; "bezig" blijft tot dan staan.
+    if (message) {
+      setError(message)
+      setProposing(false)
+    }
   }
 
   async function changeAssignee(value: string) {
@@ -350,21 +399,49 @@ function CardFields({
     <div className="space-y-4">
       {manual && <TitleField id={id} title={view.title} onPatch={onPatch} onSaved={onSaved} />}
 
-      {nextSteps.length > 0 && (
+      {(canPropose || nextSteps.length > 0) && (
         <div className="flex flex-wrap items-center gap-2">
-          {nextSteps.map((step, index) => (
-            <Button
-              key={step.status}
-              size="sm"
-              variant={index === 0 ? "default" : "ghost"}
-              className={index === 0 ? "font-semibold" : "text-muted-foreground"}
-              disabled={pendingStatus !== null || !loaded}
-              onClick={() => void changeStatus(step.status)}
-            >
-              {step.label}
-              {index === 0 && <ArrowRight aria-hidden="true" />}
-            </Button>
-          ))}
+          {canPropose && (
+            <>
+              <Button
+                size="sm"
+                className="font-semibold"
+                disabled={proposing || pendingStatus !== null || !loaded}
+                onClick={() => void propose()}
+              >
+                {proposing ? <Loader2 className="animate-spin" aria-hidden="true" /> : <FileText aria-hidden="true" />}
+                {proposing ? "Voorstel wordt gemaakt…" : "Voorstel maken"}
+              </Button>
+              {onPickMore && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-muted-foreground"
+                  disabled={proposing}
+                  title="Kies op het bord meer kansen van deze klant voor hetzelfde voorstel"
+                  onClick={() => onPickMore(view)}
+                >
+                  Meer kaarten kiezen
+                </Button>
+              )}
+            </>
+          )}
+          {nextSteps.map((step, index) => {
+            const primary = index === 0 && !canPropose
+            return (
+              <Button
+                key={step.status}
+                size="sm"
+                variant={primary ? "default" : "ghost"}
+                className={primary ? "font-semibold" : "text-muted-foreground"}
+                disabled={pendingStatus !== null || !loaded || proposing}
+                onClick={() => void changeStatus(step.status)}
+              >
+                {step.label}
+                {primary && <ArrowRight aria-hidden="true" />}
+              </Button>
+            )
+          })}
         </div>
       )}
 
@@ -785,6 +862,117 @@ function SourceSection({ detail }: { detail: WorkCardDetail }) {
         </p>
       )}
     </section>
+  )
+}
+
+// --- Paginakaart -----------------------------------------------------------------------------
+
+/** Kop boven de gekozen punten, naar de stand van de kaart. */
+function scopedHeading(status: WorkStatus): string {
+  if (status === "kans") return "Gekozen punten"
+  if (status === "voorstel") return "Punten in het voorstel"
+  return "Punten in het akkoord"
+}
+
+/**
+ * Paginakaart ("Content verbeteren /pad"): de knoppen naar de contentpagina en Aanpassingen, de
+ * punten in drie groepjes en hoe de kaart afgerond wordt. Met een scope (uit een voorstel) staan
+ * de overige punten grijs in "Niet in het voorstel" (In voorstel) of, na het akkoord van de klant,
+ * "Niet in het akkoord" (niet gekozen of door de klant afgewezen): die komen na Klaar terug als kans.
+ */
+function PageCardSection({ detail }: { detail: WorkCardDetail }) {
+  const pageHref = contentPageHrefOf(detail.source_link)
+  const changesHref = sourceHref(detail.source_link)
+  const scope = detail.scope_keys && detail.scope_keys.length > 0 ? new Set(detail.scope_keys) : null
+  const inScope = scope ? detail.items.filter((item) => scope.has(item.key)) : detail.items
+  const outOfScope = scope ? detail.items.filter((item) => !scope.has(item.key)) : []
+  const scoped = outOfScope.length > 0
+  const heading = scoped ? scopedHeading(detail.status) : "Punten op deze pagina"
+  // Na het voorstel: punten die niet gekozen zijn of waarmee de klant niet akkoord ging.
+  const outOfScopeLabel =
+    detail.status === "kans" || detail.status === "voorstel" ? "Niet in het voorstel" : "Niet in het akkoord"
+  const done = detail.status === "done"
+
+  return (
+    <>
+      {(pageHref || changesHref) && (
+        <div className="flex flex-wrap gap-2">
+          {pageHref && (
+            <Button asChild className="font-semibold">
+              <Link href={pageHref}>Open contentpagina</Link>
+            </Button>
+          )}
+          {changesHref?.startsWith("/dashboard/") && (
+            <Button asChild variant="outline">
+              <Link href={changesHref}>Bekijk in Aanpassingen</Link>
+            </Button>
+          )}
+        </div>
+      )}
+
+      <section className="space-y-3 border-t pt-4">
+        <h3 className="text-sm font-semibold">
+          {heading} ({inScope.length.toLocaleString("nl-NL")})
+        </h3>
+        {inScope.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Er staan geen punten meer open.</p>
+        ) : (
+          groupPoints(inScope).map((group) => (
+            <div key={group.group ?? "overig"} className="space-y-1.5">
+              <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                {group.group ? POINT_GROUP_LABELS[group.group] : "Overige punten"} · {group.items.length}
+              </p>
+              <ul className="space-y-1">
+                {group.items.map((item) => (
+                  <li key={item.key} className="flex items-start gap-3 rounded-md bg-muted/60 px-3 py-2">
+                    <p className="min-w-0 flex-1 text-sm break-words">{item.title}</p>
+                    {isIssueSeverity(item.severity) && (
+                      <span className="shrink-0">
+                        <SeverityBadge severity={item.severity} />
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        )}
+
+        {scoped && (
+          <div className="space-y-1.5 pt-1">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-muted-foreground">
+              {outOfScopeLabel} ({outOfScope.length.toLocaleString("nl-NL")})
+              <Pill tone="muted">komen terug als kans</Pill>
+            </p>
+            <ul className="space-y-0.5 text-[13px] text-muted-foreground">
+              {outOfScope.map((item) => (
+                <li key={item.key} className="flex gap-2">
+                  <span aria-hidden="true">–</span>
+                  <span className="min-w-0 break-words">{item.title}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      {!done && (
+        <section aria-label="Afronden" className="space-y-1 rounded-lg bg-muted/60 px-3 py-2.5">
+          <h3 className="text-sm font-semibold">Afronden</h3>
+          <p className="text-[13px] text-muted-foreground">
+            {scoped
+              ? `Rond de punten af op de contentpagina of in Aanpassingen. De kaart gaat vanzelf naar Klaar zodra ${
+                  inScope.length === 1 ? "dit punt af is" : `deze ${inScope.length} punten af zijn`
+                }. ${
+                  outOfScope.length === 1
+                    ? "Het andere punt houdt dat niet tegen."
+                    : `De ${outOfScope.length} andere punten houden dat niet tegen.`
+                }`
+              : "Rond de punten af op de contentpagina of in Aanpassingen. Staat er niets meer open, dan gaat de kaart vanzelf naar Klaar. Zelf naar Klaar slepen kan pas als alles af is."}
+          </p>
+        </section>
+      )}
+    </>
   )
 }
 

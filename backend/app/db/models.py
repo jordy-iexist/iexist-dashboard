@@ -2514,7 +2514,9 @@ class WorkItem(Base):
     (de sync vult hem met de standaard van de bron, het bord toont dan middel). `items` is een
     momentopname: lijst van `{key, title, url, severity, ref, suppress_key}` (zie
     `features/work_queue/services/types.py`). `resolved_by_source`: vanzelf afgerond omdat de
-    bron niets open meer heeft.
+    bron niets open meer heeft. `scope_keys`: de itemsleutels die in een voorstel gekozen zijn
+    (alleen bij de paginakaart van `site_changes`); NULL = alle punten. De sync rondt de kaart
+    af zodra binnen de scope niets meer open staat.
     """
 
     __tablename__ = "work_items"
@@ -2561,6 +2563,8 @@ class WorkItem(Base):
         DateTime(timezone=True), nullable=True
     )
     done_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    # Gekozen punten in een voorstel (lijst itemsleutels); NULL = alle punten.
+    scope_keys: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Leeg = automatisch aangemaakt door de synchronisatie.
     created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -2794,6 +2798,15 @@ class ProposalItem(Base):
     `choice` (akkoord | niet_akkoord | vraag) is de keuze van de klant; `resolution` (akkoord |
     niet_akkoord) legt een medewerker vast na contact over een Vraag, waarbij `choice` blijft
     staan. `card_fingerprint` is `work_items.fingerprint` op het moment van aanmaken.
+
+    Alleen bij een paginakaart (`site_changes`): `point_keys` zijn de gekozen itemsleutels van de
+    kaart (NULL = alle punten, zie `work_items.scope_keys`), en `points` de tekst per gekozen punt,
+    een lijst `{key, label, current_text, proposed_text, approach}`; die vervangt dan de algemene
+    velden `current_text` en `proposed_text`. Heeft een onderdeel `points`, dan kiest de klant per
+    punt: `point_choices` is `{point_key: {choice, comment, chosen_at, resolution, resolved_at}}`
+    (tijdstippen als ISO-tekst) en `choice`, `comment`, `chosen_at`, `resolution`, `resolved_by`
+    en `resolved_at` van het onderdeel zijn daar een samenvatting van (zie
+    `proposals/services/state.py`).
     """
 
     __tablename__ = "proposal_items"
@@ -2840,6 +2853,9 @@ class ProposalItem(Base):
         DateTime(timezone=True), nullable=True
     )
     card_fingerprint: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    point_keys: Mapped[Any] = mapped_column(JSON, nullable=True)
+    points: Mapped[Any] = mapped_column(JSON, nullable=True)
+    point_choices: Mapped[Any] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

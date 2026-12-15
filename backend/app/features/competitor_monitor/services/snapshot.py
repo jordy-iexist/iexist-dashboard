@@ -4,6 +4,8 @@ Ophalen en uitlezen gaat via de concurrentieanalyse (`pipeline.fetch_and_extract
 die geeft de on-page-kenmerken (`page_facts.onpage_from_extract`, met `has_faq`) en de
 paginatekst als markdown (`extract_content().body_text`: "## kop", "- lijstitem", alinea's).
 De tekstblokken zijn die regels in paginavolgorde; H2 en H3 worden "H2  tekst" / "H3  tekst".
+Regels uit herhaalde blokken ("» ", reviews/cases/sliders) worden gewone tekst zonder "» ": hun
+koppen zijn geen koppen van de pagina (ook niet in `onpage.headings`).
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ HEADING_PREFIX = {2: "H2  ", 3: "H3  "}
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _TRUNCATED = "…(ingekort)"
+_REPEATED = "»"  # `content_extract.REPEATED_SEPARATOR`; regels in een herhaald blok beginnen met "» "
 
 
 def is_heading_block(block: str) -> bool:
@@ -40,10 +43,15 @@ def blocks_from_text(text: str, *, limit: int = MAX_BLOCKS) -> list[str]:
     blocks: list[str] = []
     for raw in (text or "").splitlines():
         line = " ".join(raw.split())
-        if not line or line == _TRUNCATED:
+        if not line or line == _TRUNCATED or line == _REPEATED:
             continue
+        repeated = line.startswith(_REPEATED + " ")
+        if repeated:
+            line = line[len(_REPEATED) + 1:]
         match = _HEADING_RE.match(line)
-        if match:
+        if match and repeated:
+            line = match.group(2).strip()
+        elif match:
             level = len(match.group(1))
             body = match.group(2).strip()
             if not body:

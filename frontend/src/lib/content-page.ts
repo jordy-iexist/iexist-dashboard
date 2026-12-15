@@ -14,6 +14,10 @@ export type ContentPageFull = ContentPageDetail & {
   is_latest: boolean
   /** Dezelfde URL in de nieuwste voltooide fase 3-scan; null als die er niet in staat. */
   latest_page_id: string | null
+  /** De open paginakaart "Content verbeteren /pad" in de werkvoorraad; null als er niets open staat. */
+  work_item_id?: string | null
+  /** Status van die kaart (kans, voorstel, todo, …). */
+  work_item_status?: string | null
 }
 
 export function fetchContentPage(pageId: string) {
@@ -175,7 +179,8 @@ export function startPageCompetitors(pageId: string, fresh = false) {
 
 // --- Verbeteren (secties) -----------------------------------------------------------------------
 
-export type SectionKind = "intro" | "h2" | "whole"
+/** `block`: herhaalde blokken (reviews, cases, sliders) onder een sectie; alleen te lezen, nooit herschreven. */
+export type SectionKind = "intro" | "h2" | "whole" | "block"
 
 /** `details` van een suggestie met `item_key = "c3_section_rewrite"`. */
 export type SectionRewriteDetails = {
@@ -212,6 +217,8 @@ export type PageSection = {
   heading: string
   text: string
   words: number
+  /** Alleen bij `block`: het aantal herhaalde items (bijv. 20 reviews). */
+  items?: number | null
   suggestion: ContentSuggestion | null
 }
 

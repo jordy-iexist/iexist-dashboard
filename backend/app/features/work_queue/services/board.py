@@ -38,6 +38,7 @@ from app.features.work_queue.services.types import (
     BOARD_STATUSES,
     STATUS_DONE,
     STATUS_KANS,
+    SOURCE_SITE_CHANGES,
     Adapter,
     Group,
     score,
@@ -97,6 +98,9 @@ class BoardData:
     user_emails: dict[str, str] = field(default_factory=dict)
     # Kaart-id → (voorstel, open onderdeel) voor de kaarten in een open voorstel.
     proposals: dict[str, tuple[Proposal, ProposalItem]] = field(default_factory=dict)
+    # Kaart-id → momentopname van de items, alleen voor de paginakaarten (bron site_changes):
+    # voor de aantallen per groep op de kaart.
+    page_items: dict[str, list] = field(default_factory=dict)
 
 
 def opportunity_order(card: WorkItem) -> tuple[int, datetime, str]:
@@ -123,8 +127,9 @@ def build_board(
     assignee_id: str | None = None,
 ) -> BoardData:
     """De kaarten op het bord, gefilterd op klant en medewerker (`UNASSIGNED` = niet
-    toegewezen). De lijsten met klanten en medewerkers zijn ongefilterd. Laadt `items` niet.
-    Met één extra query de open voorstellen van de kaarten (veld `proposal` per kaart)."""
+    toegewezen). De lijsten met klanten en medewerkers zijn ongefilterd. Laadt `items` alleen
+    voor de paginakaarten (bron site_changes, één extra query). Met één extra query de open
+    voorstellen van de kaarten (veld `proposal` per kaart)."""
     week_start = week_start_utc(now)
 
     query = db.query(WorkItem).filter(
@@ -175,4 +180,14 @@ def build_board(
         user_emails={uid: email for uid, email, _count in users},
         # Eén query voor alle kaarten op het bord.
         proposals=open_items_by_card(db, [card.id for cards in columns.values() for card in cards]),
+        page_items=_page_items(db, [card.id for cards in columns.values() for card in cards
+                                    if card.source == SOURCE_SITE_CHANGES]),
     )
+
+
+def _page_items(db: Session, card_ids: list[str]) -> dict[str, list]:
+    """Kaart-id → items, in één query (alleen de lichte kolommen id en items)."""
+    if not card_ids:
+        return {}
+    rows = db.query(WorkItem.id, WorkItem.items).filter(WorkItem.id.in_(sorted(set(card_ids)))).all()
+    return {card_id: items if isinstance(items, list) else [] for card_id, items in rows}

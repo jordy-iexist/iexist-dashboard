@@ -5,7 +5,8 @@ import { getBackendApiUrl, readBackendError } from "@/lib/backend-api"
 /**
  * Openbare route (zonder login) waarlangs de klantpagina van een voorstel keuzes opslaat en
  * verstuurt. Bewust geen loginsessie, geen `Authorization` en geen cookies naar de backend.
- * Alleen `PUT items/{id}` en `POST submit` gaan door; de rest krijgt 404 of 405 zonder details.
+ * Alleen `PUT items/{id}`, `PUT items/{id}/points/{sleutel}` en `POST submit` gaan door; de rest
+ * krijgt 404 of 405 zonder details.
  * Het lezen van het voorstel gebeurt server-side door de pagina zelf, niet via deze route.
  */
 
@@ -15,6 +16,8 @@ type RouteContext = {
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const ITEM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** Sleutel van een punt (een hash; ruim genomen, zonder slash of andere bijzondere tekens). */
+const POINT_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/
 const MAX_BODY_BYTES = 8 * 1024
 
 const NO_STORE = { "Cache-Control": "no-store" }
@@ -30,6 +33,16 @@ function allowedPath(method: "PUT" | "POST", path: string[] | undefined): string
   if (!path) return null
   if (method === "PUT" && path.length === 2 && path[0] === "items" && ITEM_ID_PATTERN.test(path[1])) {
     return `items/${path[1]}`
+  }
+  if (
+    method === "PUT" &&
+    path.length === 4 &&
+    path[0] === "items" &&
+    ITEM_ID_PATTERN.test(path[1]) &&
+    path[2] === "points" &&
+    POINT_KEY_PATTERN.test(path[3])
+  ) {
+    return `items/${path[1]}/points/${encodeURIComponent(path[3])}`
   }
   if (method === "POST" && path.length === 1 && path[0] === "submit") {
     return "submit"

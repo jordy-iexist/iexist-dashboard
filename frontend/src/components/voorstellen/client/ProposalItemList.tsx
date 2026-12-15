@@ -12,14 +12,19 @@ type Props = {
   items: PublicProposalItem[]
   texts: ClientTexts
   mode: ItemCardMode
-  /** Toestand per onderdeel-id; ontbreekt hij, dan geldt de waarde uit het onderdeel zelf. */
+  /**
+   * Toestand per keuze: onderdeel-id, of `pointUnitId(onderdeel, punt)` bij een punt van een
+   * onderdeel met punten. Ontbreekt een sleutel, dan geldt de waarde uit het onderdeel zelf.
+   */
   choices?: Record<string, ProposalChoice | null>
   comments?: Record<string, string>
   errors?: Record<string, string | null>
   missingComments?: ReadonlySet<string>
-  onChoose?: (itemId: string, choice: ProposalChoice) => void
-  onCommentChange?: (itemId: string, value: string) => void
-  onCommentBlur?: (itemId: string) => void
+  onChoose?: (unitId: string, choice: ProposalChoice) => void
+  /** "Alles akkoord" bij een onderdeel met punten. */
+  onChooseAll?: (itemId: string) => void
+  onCommentChange?: (unitId: string, value: string) => void
+  onCommentBlur?: (unitId: string) => void
 }
 
 export function ProposalItemList({
@@ -31,6 +36,7 @@ export function ProposalItemList({
   errors,
   missingComments,
   onChoose,
+  onChooseAll,
   onCommentChange,
   onCommentBlur,
 }: Props) {
@@ -62,15 +68,16 @@ export function ProposalItemList({
                   item={item}
                   number={numbers.get(item.id) ?? item.position}
                   total={items.length}
-                  choice={choices && item.id in choices ? choices[item.id] : item.choice}
-                  comment={comments && item.id in comments ? comments[item.id] : (item.comment ?? "")}
                   texts={texts}
                   mode={mode}
-                  error={errors?.[item.id] ?? null}
-                  commentMissing={missingComments?.has(item.id) ?? false}
-                  onChoose={onChoose ? (choice) => onChoose(item.id, choice) : undefined}
-                  onCommentChange={onCommentChange ? (value) => onCommentChange(item.id, value) : undefined}
-                  onCommentBlur={onCommentBlur ? () => onCommentBlur(item.id) : undefined}
+                  choices={choices}
+                  comments={comments}
+                  errors={errors}
+                  missingComments={missingComments}
+                  onChoose={onChoose}
+                  onChooseAll={onChooseAll ? () => onChooseAll(item.id) : undefined}
+                  onCommentChange={onCommentChange}
+                  onCommentBlur={onCommentBlur}
                 />
               ))}
             </div>

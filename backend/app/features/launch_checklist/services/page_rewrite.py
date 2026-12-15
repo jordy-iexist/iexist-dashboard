@@ -35,6 +35,7 @@ from app.features.customers.profile import parse_profile
 from app.features.customers.rankings import host_of, keyword_key
 from app.features.launch_checklist.services import page_insights
 from app.features.launch_checklist.services.page_sections import (
+    BLOCK_KIND,
     INTRO_HEADING,
     SECTION_REWRITE_AGENT,
     SECTION_REWRITE_ITEM,
@@ -62,6 +63,7 @@ MESSAGES = {
                     "uit de nieuwste scan.",
     "no_text": "Er is geen tekst van deze pagina opgeslagen om te herschrijven.",
     "unknown_section": "Onbekende sectie: {key}.",
+    "block_section": "Herhaalde blokken (zoals reviews en cases) worden niet herschreven.",
     "nothing_to_do": "Er is geen sectie om te herschrijven (alle secties zijn al overgenomen of te kort).",
     "busy": "Er wordt al een sectie van deze pagina herschreven. Wacht tot dat klaar is.",
     "no_topic": "Geef een onderwerp op voor de nieuwe sectie.",
@@ -180,17 +182,22 @@ def plan_rewrite(
     sections: list[Section], latest: dict[str, LaunchContentSuggestion], section_keys: list[str] | str
 ) -> list[Item]:
     """De secties die herschreven worden. Bij "all" vallen al overgenomen secties af, en secties met minder dan
-    `MIN_ALL_WORDS` woorden (kaartjes, teasers onder een H2): die kun je nog wel los laten herschrijven."""
-    known = {section.key for section in sections}
+    `MIN_ALL_WORDS` woorden (kaartjes, teasers onder een H2): die kun je nog wel los laten herschrijven.
+    Herhaalde blokken (`kind` "block": reviews, cases, sliders) worden nooit herschreven."""
+    known = {section.key for section in sections if section.kind != BLOCK_KIND}
+    blocks = {section.key for section in sections if section.kind == BLOCK_KIND}
     if section_keys == "all":
         items = [Item(s.key, "rewrite") for s in sections
-                 if s.words >= MIN_ALL_WORDS
+                 if s.kind != BLOCK_KIND
+                 and s.words >= MIN_ALL_WORDS
                  and not (s.key in latest and latest[s.key].status == "overgenomen")]
         if not items:
             raise RewriteError(MESSAGES["nothing_to_do"])
         return items
     keys = list(dict.fromkeys(k for k in section_keys if k))
     for key in keys:
+        if key in blocks:
+            raise RewriteError(MESSAGES["block_section"])
         if key not in known:
             raise RewriteError(MESSAGES["unknown_section"].format(key=key))
     if not keys:
@@ -452,6 +459,9 @@ def run(db: Session, row_id: str, run_id: str, *, write: WriteFn | None = None) 
         section = sections.get(item.key) if item.kind == "rewrite" else None
         if item.kind == "rewrite" and section is None:
             failed.append(MESSAGES["failed_item"].format(key=item.key, detail=MESSAGES["section_gone"]))
+            continue
+        if section is not None and section.kind == BLOCK_KIND:  # een opdracht van vóór een nieuwe scan
+            failed.append(MESSAGES["failed_item"].format(key=item.key, detail=MESSAGES["block_section"]))
             continue
         system, prompt = build_prompt(
             item=item, section=section, page_text=page.body_text or "", keyword=keyword, comparison=comparison,

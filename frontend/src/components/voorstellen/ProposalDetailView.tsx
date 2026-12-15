@@ -20,8 +20,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { ProposalPreview } from "@/components/voorstellen/client/ProposalPreview"
 import type { FieldSaveState } from "@/components/voorstellen/EditableField"
-import { fieldKey, ItemHeader, ProposalEditor } from "@/components/voorstellen/ProposalEditor"
-import { ProposalResults } from "@/components/voorstellen/ProposalResults"
+import { fieldKey, ItemHeader, pointFieldKey, ProposalEditor } from "@/components/voorstellen/ProposalEditor"
+import { pointBusyId, ProposalResults } from "@/components/voorstellen/ProposalResults"
 import { BackLink, ConfirmDialog, errorMessage, ProposalStatusPill } from "@/components/voorstellen/parts"
 import { SharePanel, useCopyLink } from "@/components/voorstellen/SharePanel"
 import { usePolling } from "@/hooks/use-polling"
@@ -36,14 +36,18 @@ import {
   ProposalError,
   proposalsHref,
   resolveProposalItem,
+  resolveProposalPoint,
   rewriteProposal,
+  rewriteProposalItem,
   setProposalShared,
   toPublicPreview,
   updateProposal,
   updateProposalItem,
+  updateProposalItemPoints,
   type ProposalDetail,
   type ProposalItem,
   type ProposalItemField,
+  type ProposalPointField,
 } from "@/lib/proposals"
 import { cn } from "@/lib/utils"
 
@@ -60,6 +64,8 @@ type Confirm = { kind: "rewrite" } | { kind: "delete" } | { kind: "unshare" } | 
  * - `writing`: Claude schrijft (elke 3 seconden ververst);
  * - `failed`: de fout, opnieuw proberen of verwijderen;
  * - `concept`: alle teksten bewerkbaar (opslaan per veld bij het verlaten), voorbeeld, delen;
+ *   bij een paginakaart ook punten kiezen en één onderdeel opnieuw laten schrijven (dan is het
+ *   voorstel weer even `writing`, met alleen dat onderdeel in de laadstand);
  * - `shared`: het deelpaneel en het voorbeeld alleen-lezen;
  * - `answered`: het resultatenoverzicht met het afhandelen van vragen.
  */
@@ -79,7 +85,14 @@ export function ProposalDetailView({ id }: { id: string }) {
   const [previewOpen, setPreviewOpen] = useState(false)
   const [replyByError, setReplyByError] = useState<string | null>(null)
   const [removingItemId, setRemovingItemId] = useState<string | null>(null)
-  const [resolvingItemId, setResolvingItemId] = useState<string | null>(null)
+  // Onderdeel-id, of `pointBusyId(onderdeel, punt)` bij een punt.
+  const [resolvingId, setResolvingId] = useState<string | null>(null)
+  // Onderdeel dat Claude opnieuw schrijft (na "Tekst opnieuw schrijven"); alleen in deze sessie
+  // bekend. Na een herlaadactie tijdens het schrijven toont de pagina de gewone schrijfstand.
+  const [rewritingItemId, setRewritingItemId] = useState<string | null>(null)
+  const [rewriteBusyItemId, setRewriteBusyItemId] = useState<string | null>(null)
+  // Gekozen punten die nog naar de server gaan, per onderdeel (direct zichtbaar bij het vinkje).
+  const [pendingPoints, setPendingPoints] = useState<Record<string, string[] | undefined>>({})
   const { copied, copy } = useCopyLink()
 
   // Veldwijzigingen gaan in volgorde naar de server; per veld een zichtbare stand.
@@ -108,6 +121,8 @@ export function ProposalDetailView({ id }: { id: string }) {
   }, [id, attempt])
 
   const writing = proposal?.status === "writing"
+  // Klaar met schrijven (of mislukt): het onderdeel is weer gewoon te bewerken.
+  if (!writing && rewritingItemId !== null && proposal) setRewritingItemId(null)
   const { failing } = usePolling(
     async () => {
       setProposal(await fetchProposal(id))
@@ -131,7 +146,7 @@ export function ProposalDetailView({ id }: { id: string }) {
     setFields((current) => ({ ...current, [key]: state }))
   }
 
-  function queueSave(key: string, run: () => Promise<ProposalDetail>) {
+  function queueSave(key: string, run: () => Promise<ProposalDetail>, settle?: () => void) {
     markField(key, { state: "saving" })
     setPendingSaves((count) => count + 1)
     setActionError(null)
@@ -146,6 +161,7 @@ export function ProposalDetailView({ id }: { id: string }) {
         markField(key, { state: "error", message: errorMessage(error) })
         if (error instanceof ProposalError && error.status === 409) await refresh()
       } finally {
+        settle?.()
         setPendingSaves((count) => count - 1)
       }
     })
@@ -157,6 +173,44 @@ export function ProposalDetailView({ id }: { id: string }) {
 
   function saveItem(itemId: string, field: ProposalItemField, value: string) {
     queueSave(fieldKey(itemId, field), () => updateProposalItem(id, itemId, { [field]: value }))
+  }
+
+  /** Keuze van punten (paginakaart): meteen zichtbaar, daarna in de wachtrij naar de server. */
+  function savePoints(itemId: string, keys: string[]) {
+    setPendingPoints((current) => ({ ...current, [itemId]: keys }))
+    queueSave(
+      fieldKey(itemId, "points"),
+      () => updateProposalItemPoints(id, itemId, keys),
+      // Alleen wissen als er intussen geen nieuwere keuze is gemaakt.
+      () => setPendingPoints((current) => (current[itemId] === keys ? { ...current, [itemId]: undefined } : current))
+    )
+  }
+
+  function savePoint(itemId: string, pointKey: string, field: ProposalPointField, value: string) {
+    queueSave(pointFieldKey(itemId, pointKey, field), () =>
+      updateProposalItem(id, itemId, { points: [{ key: pointKey, [field]: value }] })
+    )
+  }
+
+  /** Alleen dit onderdeel opnieuw laten schrijven (na een gewijzigde keuze van punten). */
+  async function rewriteItem(itemId: string) {
+    setRewriteBusyItemId(itemId)
+    setActionError(null)
+    setInfo(null)
+    try {
+      await flushSaves()
+      const next = await rewriteProposalItem(id, itemId)
+      setFields((current) =>
+        Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${itemId}:`)))
+      )
+      if (next.status === "writing") setRewritingItemId(itemId)
+      setProposal(next)
+      setPreviewOpen(false)
+    } catch (error) {
+      failAction(error)
+    } finally {
+      setRewriteBusyItemId(null)
+    }
   }
 
   /** Wacht tot alle veldwijzigingen bij de server zijn (bijv. vóór delen of opnieuw schrijven). */
@@ -251,16 +305,20 @@ export function ProposalDetailView({ id }: { id: string }) {
   }
 
   const resolve = useCallback(
-    async (itemId: string, resolution: "akkoord" | "niet_akkoord") => {
-      setResolvingItemId(itemId)
+    async (itemId: string, resolution: "akkoord" | "niet_akkoord", pointKey?: string) => {
+      setResolvingId(pointKey ? pointBusyId(itemId, pointKey) : itemId)
       setActionError(null)
       try {
-        setProposal(await resolveProposalItem(id, itemId, resolution))
+        setProposal(
+          await (pointKey
+            ? resolveProposalPoint(id, itemId, pointKey, resolution)
+            : resolveProposalItem(id, itemId, resolution))
+        )
       } catch (error) {
         setActionError(errorMessage(error))
         if (error instanceof ProposalError && error.status === 409) void refresh()
       } finally {
-        setResolvingItemId(null)
+        setResolvingId(null)
       }
     },
     [id, refresh]
@@ -308,7 +366,8 @@ export function ProposalDetailView({ id }: { id: string }) {
   const status = proposal.status
   const items = [...proposal.items].sort((a, b) => a.position - b.position)
   const saving = pendingSaves > 0
-  const actionsDisabled = busy !== null || removingItemId !== null
+  const actionsDisabled = busy !== null || removingItemId !== null || rewriteBusyItemId !== null
+  const rewritingOne = status === "writing" && rewritingItemId !== null && items.some((item) => item.id === rewritingItemId)
   const createdOn = formatProposalDate(proposal.created_at)
   const shared = status === "shared"
 
@@ -394,7 +453,22 @@ export function ProposalDetailView({ id }: { id: string }) {
         )}
       </div>
 
-      {status === "writing" && (
+      {rewritingOne && rewritingItemId !== null && (
+        <ProposalEditor
+          proposal={proposal}
+          fields={fields}
+          removingItemId={null}
+          writingItemId={rewritingItemId}
+          onSaveIntro={saveIntro}
+          onSaveItem={saveItem}
+          onSavePoints={savePoints}
+          onSavePoint={savePoint}
+          onRewriteItem={(itemId) => void rewriteItem(itemId)}
+          onRemoveItem={() => undefined}
+        />
+      )}
+
+      {status === "writing" && !rewritingOne && (
         <div className="space-y-4">
           <Notice tone="neutral" icon={<Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />}>
             <span className="font-medium">Claude schrijft het voorstel…</span>
@@ -420,8 +494,13 @@ export function ProposalDetailView({ id }: { id: string }) {
             proposal={proposal}
             fields={fields}
             removingItemId={removingItemId}
+            rewriteBusyItemId={rewriteBusyItemId}
+            pendingPoints={pendingPoints}
             onSaveIntro={saveIntro}
             onSaveItem={saveItem}
+            onSavePoints={savePoints}
+            onSavePoint={savePoint}
+            onRewriteItem={(itemId) => void rewriteItem(itemId)}
             onRemoveItem={(item) => setConfirm({ kind: "remove_item", item })}
           />
         ))}
@@ -445,7 +524,12 @@ export function ProposalDetailView({ id }: { id: string }) {
       )}
 
       {status === "answered" && (
-        <ProposalResults proposal={proposal} busyItemId={resolvingItemId} onResolve={(itemId, resolution) => void resolve(itemId, resolution)} />
+        <ProposalResults
+          proposal={proposal}
+          busyId={resolvingId}
+          onResolve={(itemId, resolution) => void resolve(itemId, resolution)}
+          onResolvePoint={(itemId, pointKey, resolution) => void resolve(itemId, resolution, pointKey)}
+        />
       )}
 
       <ShareDialog

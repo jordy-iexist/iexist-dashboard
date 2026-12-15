@@ -4,9 +4,9 @@
 // Vrij van React. Importeert uit `work-queue.ts` (niet andersom, behalve types).
 
 import type { PublicProposal } from "@/lib/proposal-share"
-import { BOARD_PARAMS, STATUS_LABELS, WORK_BOARD_URL, type WorkKind } from "@/lib/work-queue"
+import { BOARD_PARAMS, STATUS_LABELS, WORK_BOARD_URL, type PointGroup, type WorkKind } from "@/lib/work-queue"
 
-export type { WorkKind }
+export type { PointGroup, WorkKind }
 
 // --- Types ----------------------------------------------------------------------------------
 
@@ -53,6 +53,35 @@ export type ProposalItemCard = {
   changed: boolean
 }
 
+/** Eén punt op de paginakaart, om te kiezen (vinkje). */
+export type ProposalPointOption = {
+  key: string
+  label: string
+  group: PointGroup | null
+}
+
+/** De tekst bij één gekozen punt: Nu + Voorstel, of Aanpak. */
+export type ProposalPointText = {
+  key: string
+  label: string
+  current_text: string
+  proposed_text: string
+  approach: string
+  /** Uit de kaart; null als het punt niet meer op de kaart staat. */
+  group: PointGroup | null
+  /** Keuze van de klant voor dit punt, en de afhandeling van een vraag. */
+  choice?: ProposalChoice | null
+  comment?: string | null
+  chosen_at?: string | null
+  resolution?: ProposalResolution | null
+  resolved_at?: string | null
+}
+
+export type ProposalPointField = "label" | "current_text" | "proposed_text" | "approach"
+
+/** Wijziging van één punt: alleen de meegestuurde velden tellen. */
+export type ProposalPointPatch = { key: string } & Partial<Record<ProposalPointField, string>>
+
 export type ProposalItem = {
   id: string
   position: number
@@ -64,6 +93,7 @@ export type ProposalItem = {
   current_text: string
   proposed_text: string
   impact: string
+  /** Met `points` een samenvatting van de keuzes per punt (vraag > akkoord > niet akkoord). */
   choice: ProposalChoice | null
   comment: string | null
   chosen_at: string | null
@@ -72,6 +102,14 @@ export type ProposalItem = {
   resolved_at: string | null
   /** null als de kaart niet meer bestaat. */
   card: ProposalItemCard | null
+  /** Alleen bij een paginakaart (anders null): alle punten die nu op de kaart staan. */
+  available_points?: ProposalPointOption[] | null
+  /** De gekozen punten (paginakaart); anders null. */
+  point_keys?: string[] | null
+  /** Tekst per gekozen punt; null zolang Claude niet geschreven heeft. Vervangt dan Nu/Voorstel. */
+  points?: ProposalPointText[] | null
+  /** De keuze wijkt af van de punten in `points` ("Je keuze is gewijzigd"). */
+  points_changed?: boolean
 }
 
 export type ProposalDetail = ProposalSummary & {
@@ -90,11 +128,11 @@ export type ProposalCreate = { customer_id: string; card_ids: string[] }
 
 export type ProposalPatch = { intro?: string; reply_by?: string }
 
-export type ProposalItemPatch = Partial<
-  Pick<ProposalItem, "title" | "description" | "current_text" | "proposed_text" | "impact">
->
+export type ProposalItemField = "title" | "description" | "current_text" | "proposed_text" | "impact"
 
-export type ProposalItemField = keyof Required<ProposalItemPatch>
+export type ProposalItemPatch = Partial<Pick<ProposalItem, ProposalItemField>> & {
+  points?: ProposalPointPatch[]
+}
 
 // --- Grenzen en labels ----------------------------------------------------------------------
 
@@ -109,7 +147,17 @@ export const PROPOSAL_LIMITS = {
   proposed_text: 2000,
   impact: 500,
   intro: 2000,
+  point_label: 150,
+  point_text: 1000,
 } as const
+
+/** Hooguit zoveel punten per onderdeel (paginakaart). */
+export const MAX_PROPOSAL_POINTS = 20
+
+/** Of een onderdeel over een paginakaart gaat (punten kiezen en teksten per punt). */
+export function isPageItem(item: ProposalItem): boolean {
+  return Array.isArray(item.available_points)
+}
 
 export const PROPOSAL_STATUS_LABELS: Record<ProposalStatus, string> = {
   writing: "Wordt geschreven",
@@ -233,6 +281,20 @@ export function countsText(counts: ProposalCounts): string {
   return parts.join(" · ")
 }
 
+/** Uitkomst van een punt: de keuze, of bij een vraag de afhandeling (null = nog open of geen keuze). */
+export function pointOutcome(point: Pick<ProposalPointText, "choice" | "resolution">): ProposalResolution | null {
+  if (point.choice === "vraag") return point.resolution ?? null
+  return point.choice ?? null
+}
+
+/** "3 van 5 punten akkoord" (na contact meegeteld); null zonder punten. */
+export function pointsAgreedText(item: ProposalItem): string | null {
+  const points = item.points ?? []
+  if (points.length === 0) return null
+  const agreed = points.filter((point) => pointOutcome(point) === "akkoord").length
+  return `${agreed} van ${points.length} ${points.length === 1 ? "punt" : "punten"} akkoord`
+}
+
 export function itemCountText(count: number): string {
   return plural(count, "onderdeel", "onderdelen")
 }
@@ -274,6 +336,18 @@ export function toPublicPreview(detail: ProposalDetail): PublicProposal {
         impact: item.impact,
         choice: item.choice,
         comment: item.comment,
+        points:
+          item.points && item.points.length > 0
+            ? item.points.map((point) => ({
+                key: point.key,
+                label: point.label,
+                current_text: point.current_text,
+                proposed_text: point.proposed_text,
+                approach: point.approach,
+                choice: point.choice ?? null,
+                comment: point.comment ?? null,
+              }))
+            : null,
       })),
   }
 }
@@ -375,12 +449,36 @@ export function updateProposalItem(id: string, itemId: string, patch: ProposalIt
   return apiFetch<ProposalDetail>(itemPath(id, itemId), jsonInit("PATCH", patch))
 }
 
+/** Kiest de punten van een onderdeel met een paginakaart (minstens één); alleen bij `concept`. */
+export function updateProposalItemPoints(id: string, itemId: string, pointKeys: string[]) {
+  return apiFetch<ProposalDetail>(`${itemPath(id, itemId)}/points`, jsonInit("PATCH", { point_keys: pointKeys }))
+}
+
+/** Alleen dit onderdeel opnieuw laten schrijven; het voorstel gaat naar `writing`. */
+export function rewriteProposalItem(id: string, itemId: string) {
+  return apiFetch<ProposalDetail>(`${itemPath(id, itemId)}/rewrite`, { method: "POST" })
+}
+
 /** Haalt een onderdeel uit het voorstel; de kaart gaat terug naar Kans. */
 export function deleteProposalItem(id: string, itemId: string) {
   return apiFetch<ProposalDetail>(itemPath(id, itemId), { method: "DELETE" })
 }
 
-/** Legt vast wat een Vraag van de klant na contact is geworden. */
+/**
+ * Legt vast wat een Vraag van de klant na contact is geworden. Bij een onderdeel met punten geldt
+ * dat voor alle open vragen van het onderdeel.
+ */
 export function resolveProposalItem(id: string, itemId: string, resolution: ProposalResolution) {
   return apiFetch<ProposalDetail>(`${itemPath(id, itemId)}/resolve`, jsonInit("POST", { resolution }))
+}
+
+/**
+ * Legt vast wat de Vraag bij één punt na contact is geworden. Na de laatste open vraag van het
+ * onderdeel verschuift de kaart (akkoordpunten naar Te doen, anders Kans).
+ */
+export function resolveProposalPoint(id: string, itemId: string, pointKey: string, resolution: ProposalResolution) {
+  return apiFetch<ProposalDetail>(
+    `${itemPath(id, itemId)}/points/${encodeURIComponent(pointKey)}/resolve`,
+    jsonInit("POST", { resolution })
+  )
 }

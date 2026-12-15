@@ -78,7 +78,8 @@ _GENERIC_FILENAME_RE = re.compile(
     r"adobestock|pexels|unsplash|depositphotos|design|canva|banner|header|slide)[-_ ]?[\d\-_ ()]*$",
     re.IGNORECASE,
 )
-_MARKDOWN_PREFIX_RE = re.compile(r"^(?:#+ |- )")
+# Markdown-voorvoegsel van een regel, ook in een herhaald blok ("» ## Naam", zie content_extract).
+_MARKDOWN_PREFIX_RE = re.compile(r"^(?:» )?(?:#+ |- )?")
 _TRUNCATED_LINE = "…(ingekort)"
 _SITE_WIDE_NOTE = "woorden in blokken die op veel pagina's terugkomen, zoals reviews, niet meegeteld"
 _REGION_RE = re.compile(r"\b(regio|omgeving|werkgebied|omstreken|omliggende)\b", re.IGNORECASE)

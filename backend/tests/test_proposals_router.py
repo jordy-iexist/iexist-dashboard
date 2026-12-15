@@ -584,5 +584,286 @@ class ResolveTests(_Base):
         self.assertIsNone(row.note)
 
 
+
+# --- paginakaart: punten kiezen ----------------------------------------------------------
+
+
+PAGE_ITEMS = [
+    {"key": "k-faq", "title": "FAQ toevoegen", "url": "https://klant.nl/seo/", "severity": "hoog",
+     "ref": {"page_url": "https://klant.nl/seo/", "group": "scan"}},
+    {"key": "k-title", "title": "Meta title herschrijven", "url": "https://klant.nl/seo/", "severity": None,
+     "ref": {"page_url": "https://klant.nl/seo/", "group": "suggestion"}},
+    {"key": "k-sectie", "title": "Sectie: Diensten", "url": "https://klant.nl/seo/", "severity": None,
+     "ref": {"page_url": "https://klant.nl/seo/", "group": "section"}},
+]
+POINTS = [
+    {"key": "k-faq", "label": "FAQ", "current_text": "", "proposed_text": "", "approach": "We voegen vragen toe."},
+    {"key": "k-title", "label": "Titel", "current_text": "Oud", "proposed_text": "Nieuw", "approach": ""},
+    {"key": "k-sectie", "label": "Sectie", "current_text": "Oud", "proposed_text": "Nieuw", "approach": ""},
+]
+
+
+class _PageBase(_Base):
+    def add_page_card(self, status="voorstel", **fields):
+        return self.add_card(status=status, source="site_changes", items=list(PAGE_ITEMS), title="Content verbeteren /seo/",
+                             **fields)
+
+    def add_card(self, *, items=None, **fields):
+        card_id = super().add_card(**fields)
+        if items is not None:
+            self.set_card(card_id, items=items, item_count=len(items))
+        return card_id
+
+    def points_url(self, proposal, item):
+        return f"{API}/{proposal}/items/{item}/points"
+
+
+class PageCardTests(_PageBase):
+    def test_create_sets_scope_to_current_points(self):
+        page = self.add_page_card(status="kans")
+        manual = self.add_card()
+        body = self.create([page, manual]).json()
+        self.assertEqual(self.card(page).scope_keys, ["k-faq", "k-title", "k-sectie"])
+        self.assertIsNone(self.card(manual).scope_keys)
+        page_item, manual_item = body["items"]
+        self.assertIsNone(self.item(page_item["id"]).point_keys)
+        self.assertEqual(page_item["point_keys"], ["k-faq", "k-title", "k-sectie"])
+        self.assertEqual(page_item["available_points"], [
+            {"key": "k-faq", "label": "FAQ toevoegen", "group": "scan"},
+            {"key": "k-title", "label": "Meta title herschrijven", "group": "suggestion"},
+            {"key": "k-sectie", "label": "Sectie: Diensten", "group": "section"},
+        ])
+        self.assertEqual((page_item["points"], page_item["points_changed"]), (None, False))
+        self.assertEqual((manual_item["available_points"], manual_item["point_keys"], manual_item["points"]),
+                         (None, None, None))
+
+    def test_choose_points_sets_scope_and_flags_change(self):
+        card = self.add_page_card(scope_keys=["k-faq", "k-title", "k-sectie"])
+        proposal, [item] = self.add_proposal(cards=[{"card": card, "points": POINTS, "choice": "akkoord"}])
+        detail = self.client.get(f"{API}/{proposal}").json()
+        self.assertFalse(detail["items"][0]["points_changed"])
+        self.assertEqual([p["group"] for p in detail["items"][0]["points"]], ["scan", "suggestion", "section"])
+
+        response = self.client.patch(self.points_url(proposal, item), json={"point_keys": ["k-title", "k-faq"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()["items"][0]
+        self.assertEqual(body["point_keys"], ["k-title", "k-faq"])
+        self.assertTrue(body["points_changed"])
+        self.assertIsNone(body["choice"])
+        # De teksten blijven staan tot opnieuw schrijven.
+        self.assertEqual(len(body["points"]), 3)
+        self.assertEqual(self.card(card).scope_keys, ["k-title", "k-faq"])
+        self.assertEqual(self.item(item).point_keys, ["k-title", "k-faq"])
+
+    def test_choose_points_refusals(self):
+        card = self.add_page_card()
+        proposal, [item] = self.add_proposal(cards=[card])
+        url = self.points_url(proposal, item)
+        self.assert_error(self.client.patch(url, json={"point_keys": []}), 422, MESSAGES["points_empty"])
+        self.assert_error(self.client.patch(url, json={"point_keys": "k-faq"}), 422, MESSAGES["points_format"])
+        self.assert_error(self.client.patch(url, json={}), 422, MESSAGES["points_format"])
+        self.assert_error(self.client.patch(url, json={"point_keys": ["k-faq", "onbekend"]}), 422,
+                          MESSAGES["points_unknown"])
+        self.assertIsNone(self.card(card).scope_keys)
+
+        manual = self.add_card(status="voorstel")
+        other, [manual_item] = self.add_proposal(cards=[manual])
+        self.assert_error(self.client.patch(self.points_url(other, manual_item), json={"point_keys": ["x"]}), 422,
+                          MESSAGES["points_card"])
+        shared, [shared_item] = self.add_proposal(status="shared", cards=[self.add_page_card()])
+        self.assert_error(self.client.patch(self.points_url(shared, shared_item), json={"point_keys": ["k-faq"]}),
+                          409, MESSAGES["edit_state"])
+        moved = self.add_page_card(status="todo")
+        third, [moved_item] = self.add_proposal(cards=[moved])
+        self.assert_error(self.client.patch(self.points_url(third, moved_item), json={"point_keys": ["k-faq"]}),
+                          409, MESSAGES["points_card_state"])
+        self.assert_error(self.client.patch(self.points_url(proposal, "onbekend"), json={"point_keys": ["k-faq"]}),
+                          404, MESSAGES["item_not_found"])
+
+    def test_rewrite_one_item(self):
+        card = self.add_page_card()
+        other = self.add_card(status="voorstel")
+        proposal, [item, other_item] = self.add_proposal(
+            warning="Let op", cards=[{"card": card, "choice": "vraag", "comment": "?"},
+                                     {"card": other, "choice": "akkoord"}])
+        response = self.client.post(f"{API}/{proposal}/items/{item}/rewrite")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual((body["status"], body["warning"]), ("writing", "Let op"))
+        self.assertEqual([i["choice"] for i in body["items"]], [None, "akkoord"])
+        self.enqueue.assert_called_once_with(proposal, [item])
+
+        # Tijdens het schrijven, of als het voorstel niet klaar is: 409.
+        self.assert_error(self.client.post(f"{API}/{proposal}/items/{item}/rewrite"), 409,
+                          MESSAGES["item_rewrite_state"])
+        failed, [failed_item] = self.add_proposal(status="failed", cards=[self.add_page_card()])
+        self.assert_error(self.client.post(f"{API}/{failed}/items/{failed_item}/rewrite"), 409,
+                          MESSAGES["item_rewrite_state"])
+
+    def test_rewrite_one_item_not_queued_goes_back_to_concept(self):
+        proposal, [item] = self.add_proposal(warning="Let op", cards=[self.add_page_card()])
+        self.enqueue.return_value = False
+        body = self.client.post(f"{API}/{proposal}/items/{item}/rewrite").json()
+        self.assertEqual((body["status"], body["error_message"]), ("concept", None))
+        self.assertEqual(body["warning"], f"{MESSAGES['not_queued']}\nLet op")
+
+    def test_rewrite_one_item_claude_not_configured(self):
+        proposal, [item] = self.add_proposal(cards=[self.add_page_card()])
+        self.configured.return_value = False
+        self.assert_error(self.client.post(f"{API}/{proposal}/items/{item}/rewrite"), 503)
+        self.assertEqual(self.proposal(proposal).status, "concept")
+
+    def test_rewrite_item_recovers_stale_writing_on_get(self):
+        proposal, [item] = self.add_proposal(cards=[self.add_page_card()])
+        self.client.post(f"{API}/{proposal}/items/{item}/rewrite")
+        with self.Session() as db:
+            db.get(Proposal, proposal).updated_at = NOW - timedelta(minutes=30)
+            db.commit()
+        self.assertEqual(self.client.get(f"{API}/{proposal}").json()["status"], "failed")
+
+    def test_edit_point_texts(self):
+        proposal, [item] = self.add_proposal(cards=[{"card": self.add_page_card(), "points": POINTS,
+                                                     "choice": "akkoord"}])
+        url = f"{API}/{proposal}/items/{item}"
+        response = self.client.patch(url, json={"points": [
+            {"key": "k-title", "proposed_text": "Nog beter", "label": "  Titel   in Google "},
+            {"key": "k-faq", "approach": None, "label": None},
+        ]})
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = self.item(item).points
+        self.assertEqual(stored[1], {"key": "k-title", "label": "Titel in Google", "current_text": "Oud",
+                                     "proposed_text": "Nog beter", "approach": ""})
+        self.assertEqual(stored[0], {**POINTS[0], "approach": ""})
+        self.assertEqual(stored[2], POINTS[2])
+        self.assertIsNone(self.item(item).choice)
+
+        self.assert_error(self.client.patch(url, json={"points": [{"key": "weg", "label": "x"}]}), 422,
+                          MESSAGES["point_missing"])
+        self.assert_error(self.client.patch(url, json={"points": [{"key": "k-faq", "label": "  "}]}), 422,
+                          MESSAGES["point_label_empty"])
+        self.assert_error(self.client.patch(url, json={"points": [{"key": "k-faq", "approach": "x" * 1001}]}), 422)
+        self.assert_error(self.client.patch(url, json={"points": "x"}), 422, MESSAGES["points_format"])
+        self.assertEqual(self.item(item).points[1]["proposed_text"], "Nog beter")
+
+    def test_back_to_kans_clears_scope(self):
+        removed = self.add_page_card(scope_keys=["k-faq"])
+        kept = self.add_card(status="voorstel")
+        proposal, [item, _] = self.add_proposal(cards=[removed, kept])
+        self.assertEqual(self.client.delete(f"{API}/{proposal}/items/{item}").status_code, 200)
+        self.assertEqual((self.card(removed).status, self.card(removed).scope_keys), ("kans", None))
+
+        whole = self.add_page_card(scope_keys=["k-faq"])
+        proposal, _ = self.add_proposal(cards=[whole])
+        self.assertEqual(self.client.delete(f"{API}/{proposal}").status_code, 200)
+        self.assertEqual((self.card(whole).status, self.card(whole).scope_keys), ("kans", None))
+
+    def test_resolve_akkoord_keeps_scope(self):
+        card = self.add_page_card(scope_keys=["k-faq"])
+        proposal, [item] = self.add_proposal(status="answered", cards=[{"card": card, "choice": "vraag",
+                                                                        "comment": "?"}])
+        self.client.post(f"{API}/{proposal}/items/{item}/resolve", json={"resolution": "akkoord"})
+        self.assertEqual((self.card(card).status, self.card(card).scope_keys), ("todo", ["k-faq"]))
+
+# --- paginaonderdeel: vragen per punt afhandelen -----------------------------------------
+
+
+def _point_choices(**choices):
+    return {key: {"choice": choice, "comment": "?" if choice == "vraag" else None,
+                  "chosen_at": NOW.isoformat()} for key, choice in choices.items()}
+
+
+class PointResolveTests(_PageBase):
+    def answered(self, choices, **card_fields):
+        card = self.add_page_card(scope_keys=["k-faq", "k-title", "k-sectie"], **card_fields)
+        point_choices = _point_choices(**choices)
+        summary = "vraag" if "vraag" in choices.values() else "akkoord"
+        proposal, [item] = self.add_proposal(status="answered", cards=[
+            {"card": card, "points": POINTS, "point_choices": point_choices, "choice": summary}])
+        return card, proposal, item
+
+    def resolve_point(self, proposal, item, key, resolution):
+        return self.client.post(f"{API}/{proposal}/items/{item}/points/{key}/resolve",
+                                json={"resolution": resolution})
+
+    def test_detail_shows_choice_per_point(self):
+        _card, proposal, _item = self.answered({"k-faq": "vraag", "k-title": "akkoord", "k-sectie": "niet_akkoord"})
+        [body] = self.client.get(f"{API}/{proposal}").json()["items"]
+        self.assertEqual([(p["key"], p["choice"], p["comment"]) for p in body["points"]],
+                         [("k-faq", "vraag", "?"), ("k-title", "akkoord", None), ("k-sectie", "niet_akkoord", None)])
+        self.assertIsNotNone(body["points"][0]["chosen_at"])
+        self.assertIsNone(body["points"][0]["resolution"])
+
+    def test_resolve_per_point_moves_after_last_question(self):
+        card, proposal, item = self.answered({"k-faq": "vraag", "k-title": "akkoord", "k-sectie": "vraag"})
+        response = self.resolve_point(proposal, item, "k-faq", "akkoord")
+        self.assertEqual(response.status_code, 200, response.text)
+        [body] = response.json()["items"]
+        self.assertEqual((body["points"][0]["resolution"], body["resolution"], body["resolved_at"]),
+                         ("akkoord", None, None))
+        self.assertIsNotNone(body["points"][0]["resolved_at"])
+        self.assertEqual(response.json()["counts"]["open_questions"], 1)
+        self.assertEqual(self.card(card).status, "voorstel")
+
+        self.assert_error(self.resolve_point(proposal, item, "k-faq", "akkoord"), 409, MESSAGES["resolve_point_state"])
+        self.assert_error(self.resolve_point(proposal, item, "k-title", "akkoord"), 409,
+                          MESSAGES["resolve_point_state"])
+
+        response = self.resolve_point(proposal, item, "k-sectie", "niet_akkoord")
+        self.assertEqual(response.status_code, 200, response.text)
+        [body] = response.json()["items"]
+        self.assertEqual((body["choice"], body["resolution"], body["resolved_by_name"]), ("vraag", "akkoord", "jan"))
+        self.assertEqual(response.json()["counts"]["open_questions"], 0)
+        row = self.card(card)
+        self.assertEqual((row.status, row.scope_keys), ("todo", ["k-faq", "k-title"]))
+
+    def test_resolve_all_points_rejected_goes_to_kans_with_note(self):
+        card, proposal, item = self.answered({"k-faq": "vraag", "k-title": "niet_akkoord", "k-sectie": "niet_akkoord"})
+        self.assertEqual(self.resolve_point(proposal, item, "k-faq", "niet_akkoord").status_code, 200)
+        row = self.card(card)
+        self.assertEqual((row.status, row.scope_keys), ("kans", None))
+        self.assertEqual(row.note, "Niet akkoord na contact (voorstel 9 dec, vastgelegd door jan).")
+        self.assertEqual(self.item(item).resolution, "niet_akkoord")
+
+    def test_item_resolve_handles_every_open_point(self):
+        card, proposal, item = self.answered({"k-faq": "vraag", "k-title": "vraag", "k-sectie": "niet_akkoord"})
+        response = self.client.post(f"{API}/{proposal}/items/{item}/resolve", json={"resolution": "akkoord"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([p["resolution"] for p in response.json()["items"][0]["points"]], ["akkoord", "akkoord", None])
+        self.assertEqual((self.card(card).status, self.card(card).scope_keys), ("todo", ["k-faq", "k-title"]))
+        self.assert_error(self.client.post(f"{API}/{proposal}/items/{item}/resolve", json={"resolution": "akkoord"}),
+                          409, MESSAGES["resolve_state"])
+
+    def test_resolve_point_refusals(self):
+        _card, proposal, item = self.answered({"k-faq": "vraag", "k-title": "akkoord", "k-sectie": "akkoord"})
+        self.assert_error(self.resolve_point(proposal, item, "k-faq", "vraag"), 422, MESSAGES["resolution"])
+        self.assert_error(self.resolve_point(proposal, item, "onbekend", "akkoord"), 404, MESSAGES["point_not_found"])
+        shared_card = self.add_page_card()
+        shared, [shared_item] = self.add_proposal(status="shared", cards=[
+            {"card": shared_card, "points": POINTS, "point_choices": _point_choices(**{"k-faq": "vraag"})}])
+        self.assert_error(self.resolve_point(shared, shared_item, "k-faq", "akkoord"), 409, MESSAGES["resolve_state"])
+
+    def test_changing_points_or_texts_clears_point_choices(self):
+        card = self.add_page_card(scope_keys=["k-faq", "k-title", "k-sectie"])
+        choices = _point_choices(**{"k-faq": "akkoord", "k-title": "akkoord", "k-sectie": "akkoord"})
+        proposal, [item] = self.add_proposal(cards=[{"card": card, "points": POINTS, "point_choices": choices,
+                                                     "choice": "akkoord"}])
+        response = self.client.patch(self.points_url(proposal, item), json={"point_keys": ["k-faq"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([p["choice"] for p in response.json()["items"][0]["points"]], [None] * 3)
+        self.assertIsNone(self.item(item).point_choices)
+
+        with self.Session() as db:
+            db.get(ProposalItem, item).point_choices = choices
+            db.commit()
+        self.client.patch(f"{API}/{proposal}/items/{item}", json={"title": "Nieuwe titel"})
+        self.assertIsNone(self.item(item).point_choices)
+
+        with self.Session() as db:
+            db.get(ProposalItem, item).point_choices = choices
+            db.commit()
+        self.assertEqual(self.client.post(f"{API}/{proposal}/items/{item}/rewrite").status_code, 200)
+        self.assertIsNone(self.item(item).point_choices)
+
+
 if __name__ == "__main__":
     unittest.main()

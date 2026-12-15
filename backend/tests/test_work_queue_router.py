@@ -223,7 +223,11 @@ class BoardTests(_Base):
                          ("Title te lang", 2, "bevindingen", "hoog"))
         self.assertEqual((scan_card["customer_name"], scan_card["kind"]), ("Klant A", "content"))
         self.assertEqual(self.card_by_source(board, "analysis")["unit"], "punt")
-        self.assertEqual(self.card_by_source(board, "site_changes")["unit"], "voorstel")
+        page_card = self.card_by_source(board, "site_changes")
+        self.assertEqual((page_card["title"], page_card["unit"]), ("Content verbeteren /diensten/seo/", "punt"))
+        # Aantallen per groep op de paginakaart; zonder scope geen `in_scope`.
+        self.assertEqual(page_card["points"], {"scan": 0, "suggestion": 1, "section": 0, "in_scope": None})
+        self.assertIsNone(scan_card["points"])
         # Standaardmoeite per bron en de score: scan on-page klein (hoog × klein = 9), Aanpassingen
         # klein (middel × klein = 6), analyse zonder moeite bij de punten middel (middel × middel = 4).
         scored = [(card["source"], card["effort"], card["score"]) for card in kans["cards"]]
@@ -319,7 +323,8 @@ class DetailTests(_Base):
         detail = self.client.get(f"{API}/cards/{card['id']}").json()
 
         self.assertEqual(detail["items"], [{"key": "klant.nl/a?x=1", "title": "/a?x=1", "url": "https://klant.nl/a?x=1",
-                                            "path": "/a?x=1", "severity": "middel"}])
+                                            "path": "/a?x=1", "severity": "middel", "group": None}])
+        self.assertIsNone(detail["scope_keys"])
         self.assertEqual(detail["source_link"],
                          {"source": "scan", "customer_id": self.customer, "phase": 1, "issue_type": "title_too_long"})
         self.assertIsNone(detail["note"])
@@ -339,8 +344,11 @@ class DetailTests(_Base):
         self.assertEqual(analysis["source_link"], {"source": "analysis", "customer_id": self.customer,
                                                    "analysis_id": analysis_id, "keyword_id": keyword_id})
         changes = self.client.get(f"{API}/cards/{self.card_by_source(board, 'site_changes')['id']}").json()
-        self.assertEqual(changes["source_link"], {"source": "site_changes", "customer_id": self.customer, "url": PAGE_A})
-        self.assertEqual(changes["items"][0]["path"], "/diensten/seo/")
+        with self.Session() as db:
+            page_id = db.query(LaunchContentPage.id).scalar()
+        self.assertEqual(changes["source_link"], {"source": "site_changes", "customer_id": self.customer, "url": PAGE_A,
+                                                  "content_page_id": page_id})
+        self.assertEqual((changes["items"][0]["path"], changes["items"][0]["group"]), ("/diensten/seo/", "suggestion"))
 
         gsc = self.add_card(source="search_console", group_key="ctr",
                             items=[{"key": "k", "title": "seo", "url": PAGE_A, "ref": {}}])
@@ -695,10 +703,26 @@ class SiteChangesFlowTests(_Base):
     def test_done_with_open_suggestions_is_409(self):
         response = self.patch(self.card, status="done")
         self.assertEqual(response.status_code, 409)
-        self.assertIn("nog 1 voorstel open in Aanpassingen", response.json()["detail"])
+        self.assertIn("nog 1 punt open in Aanpassingen", response.json()["detail"])
         row = self.card_row(self.card)
         self.assertEqual((row.status, row.done_at), ("kans", None))
         self.assertEqual(self.ids(self.board(), "kans"), [self.card])
+
+    def test_scope_on_board_and_detail_and_cleared_back_to_kans(self):
+        with self.Session() as db:
+            row = db.get(WorkItem, self.card)
+            key = row.items[0]["key"]
+            row.scope_keys = [key]
+            row.status = "todo"
+            db.commit()
+        card = self.card_by_source(self.board(), "site_changes")
+        self.assertEqual(card["points"], {"scan": 0, "suggestion": 1, "section": 0, "in_scope": 1})
+        detail = self.client.get(f"{API}/cards/{self.card}").json()
+        self.assertEqual(detail["scope_keys"], [key])
+        # Naar een andere open kolom: de scope blijft; naar Kans: weg.
+        self.assertEqual(self.patch(self.card, status="doing").json()["scope_keys"], [key])
+        self.assertIsNone(self.patch(self.card, status="kans").json()["scope_keys"])
+        self.assertIsNone(self.card_row(self.card).scope_keys)
 
     def test_reopen_is_409(self):
         with self.Session() as db:

@@ -50,6 +50,20 @@ export type WorkCard = {
   created_at: string
   /** Alleen bij een open onderdeel van een voorstel, anders null. */
   proposal: WorkCardProposal | null
+  /** Alleen bij een paginakaart (bron `site_changes`), anders null. */
+  points: WorkCardPoints | null
+}
+
+/** Groep van een punt op een paginakaart. */
+export type PointGroup = "scan" | "suggestion" | "section"
+
+/** Aantallen op een paginakaart per groep, en binnen de scope (de gekozen punten). */
+export type WorkCardPoints = {
+  scan: number
+  suggestion: number
+  section: number
+  /** Open punten binnen de scope; null zonder scope (dan telt alles, `item_count`). */
+  in_scope: number | null
 }
 
 export type WorkColumn = {
@@ -89,6 +103,8 @@ export type WorkCardItem = {
   url: string | null
   path: string | null
   severity: string | null
+  /** Alleen bij een paginakaart: scan, suggestion of section; anders null. */
+  group: PointGroup | null
 }
 
 /** Waar een automatische kaart vandaan komt; `null` bij een eigen taak. */
@@ -96,11 +112,19 @@ export type SourceLink =
   | { source: "scan"; customer_id: string; phase: 1 | 2 | 3 | 4 | 6; issue_type: string }
   | { source: "analysis"; customer_id: string; analysis_id: string; keyword_id: string }
   | { source: "search_console"; customer_id: string }
-  | { source: "site_changes"; customer_id: string; url: string }
+  | {
+      source: "site_changes"
+      customer_id: string
+      url: string
+      /** Pagina in fase 3 (contentpagina); null = niet gevonden, dan alleen Aanpassingen. */
+      content_page_id?: string | null
+    }
 
 export type WorkCardDetail = WorkCard & {
   note: string | null
   items: WorkCardItem[]
+  /** Gekozen itemsleutels uit een voorstel (paginakaart); null = alle punten. */
+  scope_keys?: string[] | null
   source_link: SourceLink | null
   done_by_name: string | null
   created_by_name: string | null
@@ -461,6 +485,69 @@ export function sourceHref(link: SourceLink | null): string | null {
   }
 }
 
+/** De contentpagina (fase 3) van een paginakaart, of null als die niet gevonden is. */
+export function contentPageHrefOf(link: SourceLink | null): string | null {
+  if (link?.source !== "site_changes" || !link.content_page_id) return null
+  // Gelijk aan `contentPageHref` in `content-page.ts` (niet geïmporteerd, zie bovenaan).
+  return `${SEO_GEO_BASE_URL}/${encodeURIComponent(link.customer_id)}/content/pagina/${encodeURIComponent(
+    link.content_page_id
+  )}`
+}
+
+// --- Paginakaart ----------------------------------------------------------------------------
+
+export const POINT_GROUPS: readonly PointGroup[] = ["scan", "suggestion", "section"]
+
+/** Kopjes van de groepen in het paneel en bij het kiezen van punten. */
+export const POINT_GROUP_LABELS: Record<PointGroup, string> = {
+  scan: "Verbeterpunten uit de scan",
+  suggestion: "Tekstvoorstellen (AI)",
+  section: "Herschreven secties",
+}
+
+const POINT_GROUP_UNITS: Record<PointGroup, [string, string]> = {
+  scan: ["verbeterpunt", "verbeterpunten"],
+  suggestion: ["tekstvoorstel", "tekstvoorstellen"],
+  section: ["herschreven sectie", "herschreven secties"],
+}
+
+/** Verdeelt items over de drie groepen (volgorde `POINT_GROUPS`); zonder groep komt achteraan. */
+export function groupPoints<T extends { group: PointGroup | null }>(
+  items: readonly T[]
+): { group: PointGroup | null; items: T[] }[] {
+  const groups: { group: PointGroup | null; items: T[] }[] = [...POINT_GROUPS, null].map((group) => ({
+    group,
+    items: items.filter((item) => (group === null ? !POINT_GROUPS.includes(item.group as PointGroup) : item.group === group)),
+  }))
+  return groups.filter((group) => group.items.length > 0)
+}
+
+/** Aantal punten binnen de scope, of null zonder (of met een volledige) scope. */
+export function pointsInScope(card: Pick<WorkCard, "item_count" | "points">): number | null {
+  const inScope = card.points?.in_scope
+  if (inScope === null || inScope === undefined || inScope >= card.item_count) return null
+  return inScope
+}
+
+/**
+ * Subregel van een paginakaart: "3 verbeterpunten · 4 tekstvoorstellen · 2 herschreven secties",
+ * of met een scope (uit een voorstel) "5 van 9 punten" (In voorstel: "… in het voorstel").
+ * Leeg bij een andere kaart.
+ */
+export function cardPointsLine(card: Pick<WorkCard, "status" | "item_count" | "points">): string {
+  const points = card.points
+  if (!points) return ""
+  const inScope = pointsInScope(card)
+  if (inScope !== null) {
+    return `${inScope} van ${card.item_count} punten${card.status === "voorstel" ? " in het voorstel" : ""}`
+  }
+  const parts = POINT_GROUPS.filter((group) => points[group] > 0).map((group) => {
+    const [one, many] = POINT_GROUP_UNITS[group]
+    return `${points[group]} ${points[group] === 1 ? one : many}`
+  })
+  return parts.join(" · ")
+}
+
 // --- Weergave -------------------------------------------------------------------------------
 
 /** Eerste letter van een naam (hoofdletter), of "?" zonder naam. */
@@ -511,7 +598,9 @@ export function formatDayMonth(iso: string | null | undefined): string {
  * Anders: "{bron} · {n} {eenheid}" bij automatische kaarten, alleen "Eigen taak" bij een eigen taak.
  */
 export function cardMeta(
-  card: Pick<WorkCard, "source" | "status" | "item_count" | "unit" | "resolved_by_source" | "done_at">
+  card: Pick<WorkCard, "source" | "status" | "item_count" | "unit" | "resolved_by_source" | "done_at"> & {
+    points?: WorkCard["points"]
+  }
 ): string {
   if (card.status === "done") {
     const verb = card.resolved_by_source ? "opgelost" : "afgerond"
@@ -519,6 +608,7 @@ export function cardMeta(
     return day ? `✓ ${verb} ${day}` : `✓ ${verb}`
   }
   const label = SOURCE_LABELS[card.source]
-  if (card.source === "manual" || !card.unit || card.item_count <= 0) return label
+  // Een paginakaart heeft de aantallen al in de subregel (`cardPointsLine`).
+  if (card.source === "manual" || card.points || !card.unit || card.item_count <= 0) return label
   return `${label} · ${card.item_count} ${card.unit}`
 }

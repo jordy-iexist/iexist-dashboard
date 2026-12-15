@@ -173,23 +173,59 @@ class SearchConsoleFactsTest(_Base):
 
 
 class SiteChangesFactsTest(_Base):
-    def test_current_and_proposed_text(self):
+    def page_card(self, suggestions=1, issues=0):
         scan = self.add_scan(phase=3)
         page = str(uuid.uuid4())
         self.add(LaunchContentPage(id=page, scan_id=scan, url="https://klant.nl/seo/", path="/seo/",
                                    title="SEO", created_at=_at(10)))
-        self.add(LaunchContentSuggestion(
-            id=str(uuid.uuid4()), scan_id=scan, customer_website_id=self.customer, content_page_id=page,
-            item_key="c3_meta_title", agent="content", title="Meta title herschrijven", current_value="Oud",
-            proposed_value="Nieuwe titel | Klant", rationale="Duidelijker.", status="open",
-            created_at=_at(10), updated_at=_at(10)))
+        for index in range(suggestions):
+            self.add(LaunchContentSuggestion(
+                id=str(uuid.uuid4()), scan_id=scan, customer_website_id=self.customer, content_page_id=page,
+                item_key="c3_meta_title", agent="content", title=f"Meta title herschrijven {index}",
+                current_value=f"Oud {index}", proposed_value=f"Nieuwe titel {index} | Klant", rationale="Duidelijker.",
+                status="open", created_at=_at(10), updated_at=_at(10)))
+        for index in range(issues):
+            self.add_issue(scan, "https://klant.nl/seo/", issue_type=f"c3_{['faq', 'local', 'eeat'][index]}",
+                           description="Er staat geen FAQ.", recommendation="Voeg een FAQ toe.",
+                           details={"evidence": ["Geen vragen gevonden"]})
         [group] = site_changes_adapter.collect(self.db, {self.customer})
-        facts = card_facts(self.db, self.card_from(group))
+        return self.card_from(group)
+
+    def test_all_points_with_texts_and_advice(self):
+        card = self.page_card(suggestions=1, issues=1)
+        facts = card_facts(self.db, card)
         self.assertEqual(dict(facts.facts), {"pagina": "/seo/"})
-        [example] = facts.examples
-        self.assertEqual(dict(example.facts)["huidige tekst"], "Oud")
-        self.assertEqual(dict(example.facts)["voorgestelde tekst"], "Nieuwe titel | Klant")
-        self.assertEqual(dict(example.facts)["waarom"], "Duidelijker.")
+        self.assertEqual(facts.examples, [])
+        self.assertEqual(facts.item_count, 2)
+        scan_point, suggestion = facts.points
+        self.assertEqual((scan_point.group, suggestion.group), ("scan", "suggestion"))
+        self.assertEqual(dict(scan_point.facts)["soort"], "verbeterpunt uit onze controle")
+        self.assertEqual(dict(scan_point.facts)["probleem"], "Er staat geen FAQ.")
+        self.assertEqual(dict(scan_point.facts)["advies"], "Voeg een FAQ toe.")
+        self.assertEqual(dict(scan_point.facts)["bevinding"], "Geen vragen gevonden")
+        self.assertEqual(suggestion.label, "Meta title herschrijven 0")
+        self.assertEqual(dict(suggestion.facts)["huidige tekst"], "Oud 0")
+        self.assertEqual(dict(suggestion.facts)["voorgestelde tekst"], "Nieuwe titel 0 | Klant")
+        self.assertEqual(dict(suggestion.facts)["waarom"], "Duidelijker.")
+
+    def test_only_chosen_points_and_no_example_limit(self):
+        card = self.page_card(suggestions=6, issues=2)
+        keys = [item["key"] for item in card.items]
+        self.assertEqual(len(card_facts(self.db, card).points), 8)  # MAX_EXAMPLES geldt hier niet
+        chosen = [keys[0], keys[3]]
+        facts = card_facts(self.db, card, chosen)
+        self.assertEqual([point.key for point in facts.points], chosen)
+        self.assertEqual(facts.item_count, 2)
+        # Via collect_facts met de gekozen punten als vijfde waarde.
+        result = collect_facts(self.db, [("x", card, card.title, card.kind, [keys[1]])])
+        self.assertEqual([point.key for point in result["x"].points], [keys[1]])
+
+    def test_point_gone_from_source_keeps_card_title(self):
+        card = self.page_card(suggestions=1)
+        self.db.query(LaunchContentSuggestion).delete()
+        self.db.commit()
+        [point] = card_facts(self.db, card).points
+        self.assertEqual((point.label, point.group), ("Meta title herschrijven 0", "suggestion"))
 
 
 class ManualAndFallbackTest(_Base):

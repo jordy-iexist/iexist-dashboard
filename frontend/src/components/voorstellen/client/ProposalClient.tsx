@@ -2,24 +2,31 @@
 
 // Openbare klantpagina van een voorstel in iExist-stijl (Figma 112:710 desktop, 113:1062/113:1481
 // mobiel, 114:1752 bevestiging, 115:1995 staten).
-// Elke keuze wordt meteen opgeslagen (optimistisch, terugzetten bij een fout), een opmerking bij
-// het verlaten van het veld. Versturen kan als alles beoordeeld is, elke Vraag een opmerking
-// heeft en de naam is ingevuld; de backend controleert hetzelfde.
+// De klant kiest per onderdeel, of bij een onderdeel met punten (pagina) per punt; "Alles akkoord"
+// zet alle punten van zo'n onderdeel in één keer op akkoord. Elke keuze wordt meteen opgeslagen
+// (optimistisch, terugzetten bij een fout), een opmerking bij het verlaten van het veld. Versturen
+// kan als alles beoordeeld is, elke Vraag een opmerking heeft en de naam is ingevuld; de backend
+// controleert hetzelfde.
 
 import { useCallback, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 
 import {
   ProposalShareError,
+  choiceUnits,
   countChoices,
   saveProposalChoice,
+  saveProposalPointChoice,
   submitProposal,
+  type ChoiceUnit,
   type ProposalChoice,
   type PublicProposal,
+  type SavedChoice,
 } from "@/lib/proposal-share"
 import { cn } from "@/lib/utils"
 
 import { BrandBand, ProposalHeader, ProposalTopBar, StepsCard } from "./ProposalHeader"
+import { choiceDomId } from "./ProposalItemCard"
 import { ProposalItemList } from "./ProposalItemList"
 import { ProposalPrintButton } from "./ProposalPrintButton"
 import { ContactCard, NextSteps, ProposalSummary, SubmitButtonContent } from "./ProposalSummary"
@@ -31,6 +38,7 @@ type Saved = { choice: ProposalChoice | null; comment: string | null }
 
 const MOBILE_PREFIX = "mobiel"
 const DESKTOP_PREFIX = "desktop"
+const SAVE_FAILED = "Opslaan is niet gelukt. Probeer het opnieuw."
 
 function takesComment(choice: ProposalChoice | null): boolean {
   return choice === "niet_akkoord" || choice === "vraag"
@@ -40,18 +48,28 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
+/** Wat de backend voor deze keuze bevestigde (bij een punt uit de lijst per punt). */
+function confirmedValue(unit: ChoiceUnit, saved: SavedChoice): Saved {
+  if (unit.pointKey === null) return { choice: saved.choice, comment: saved.comment }
+  const point = saved.points?.find((entry) => entry.key === unit.pointKey)
+  return { choice: point?.choice ?? null, comment: point?.comment ?? null }
+}
+
 export function ProposalClient({ token, proposal }: { token: string; proposal: PublicProposal }) {
   const router = useRouter()
   const texts = clientTexts(proposal.form_of_address)
+  // Eén keuze per onderdeel zonder punten en per punt van een onderdeel met punten.
+  const units = useMemo(() => choiceUnits(proposal.items), [proposal.items])
+  const unitsById = useMemo(() => new Map(units.map((unit) => [unit.id, unit])), [units])
 
   const [submitted, setSubmitted] = useState<PublicProposal | null>(
     proposal.state === "submitted" ? proposal : null
   )
   const [choices, setChoices] = useState<Record<string, ProposalChoice | null>>(() =>
-    Object.fromEntries(proposal.items.map((item) => [item.id, item.choice]))
+    Object.fromEntries(units.map((unit) => [unit.id, unit.choice]))
   )
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(proposal.items.map((item) => [item.id, item.comment ?? ""]))
+    Object.fromEntries(units.map((unit) => [unit.id, unit.comment ?? ""]))
   )
   const [errors, setErrors] = useState<Record<string, string | null>>({})
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set())
@@ -60,98 +78,152 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
-  // Laatst bevestigd door de backend, laatst verstuurd (of ingepland), en de wachtrij per onderdeel:
-  // verzoeken voor één onderdeel gaan op volgorde, zodat een oud antwoord een nieuwe keuze niet inhaalt.
-  const initial = () =>
-    Object.fromEntries(proposal.items.map((item) => [item.id, { choice: item.choice, comment: item.comment }]))
+  // Per keuze: laatst bevestigd door de backend en laatst verstuurd (of ingepland). De wachtrij is
+  // per onderdeel: verzoeken voor één onderdeel (ook "Alles akkoord" en de punten) gaan op volgorde,
+  // zodat een oud antwoord een nieuwe keuze niet inhaalt. `failedRef` bevat keuze-ids en, na een
+  // mislukt "Alles akkoord", het onderdeel-id.
+  const initial = () => Object.fromEntries(units.map((unit) => [unit.id, { choice: unit.choice, comment: unit.comment }]))
   const confirmedRef = useRef<Record<string, Saved>>(initial())
   const sentRef = useRef<Record<string, Saved>>(initial())
   const versionRef = useRef<Record<string, number>>({})
   const queueRef = useRef<Record<string, Promise<void>>>({})
   const failedRef = useRef<Set<string>>(new Set())
 
-  const counts = useMemo(() => countChoices(proposal.items.map((item) => choices[item.id] ?? null)), [proposal.items, choices])
-  const questionsWithoutComment = proposal.items.filter(
-    (item) => choices[item.id] === "vraag" && !(drafts[item.id] ?? "").trim()
+  const counts = useMemo(() => countChoices(units.map((unit) => choices[unit.id] ?? null)), [units, choices])
+  const pendingItems = units.filter((unit) => unit.pointKey === null && !choices[unit.id]).length
+  const pendingPoints = units.filter((unit) => unit.pointKey !== null && !choices[unit.id]).length
+  const questionsWithoutComment = units.filter(
+    (unit) => choices[unit.id] === "vraag" && !(drafts[unit.id] ?? "").trim()
   )
   const missing = [
-    missingRatingsText(counts.pending),
+    missingRatingsText(pendingItems, pendingPoints),
     questionsWithoutComment.length > 0 ? texts.missingQuestion(questionsWithoutComment.length) : "",
     name.trim() ? "" : texts.missingName,
   ].filter(Boolean)
   const ready = missing.length === 0
   const missingComments = new Set(
-    questionsWithoutComment.filter((item) => attempted || touched.has(item.id)).map((item) => item.id)
+    questionsWithoutComment.filter((unit) => attempted || touched.has(unit.id)).map((unit) => unit.id)
   )
 
-  const save = useCallback(
-    (itemId: string, value: Saved) => {
-      sentRef.current[itemId] = value
-      const version = (versionRef.current[itemId] ?? 0) + 1
-      versionRef.current[itemId] = version
-      failedRef.current.delete(itemId)
-      setErrors((current) => ({ ...current, [itemId]: null }))
+  const enqueue = useCallback((itemId: string, run: () => Promise<void>) => {
+    const next = (queueRef.current[itemId] ?? Promise.resolve()).then(run)
+    queueRef.current[itemId] = next
+    return next
+  }, [])
 
-      const run = async () => {
+  /** Nieuwe versie van een keuze: verstuurd, foutmelding weg; geeft het versienummer terug. */
+  const markSent = useCallback((unitId: string, value: Saved) => {
+    sentRef.current[unitId] = value
+    const version = (versionRef.current[unitId] ?? 0) + 1
+    versionRef.current[unitId] = version
+    failedRef.current.delete(unitId)
+    return version
+  }, [])
+
+  /** Terug naar wat de backend laatst bevestigde, als er intussen geen nieuwere keuze is. */
+  const revert = useCallback((unitId: string, version: number) => {
+    if (versionRef.current[unitId] !== version) return false
+    const back = confirmedRef.current[unitId] ?? { choice: null, comment: null }
+    sentRef.current[unitId] = back
+    setChoices((current) => ({ ...current, [unitId]: back.choice }))
+    return true
+  }, [])
+
+  const save = useCallback(
+    (unitId: string, value: Saved) => {
+      const unit = unitsById.get(unitId)
+      if (!unit) return Promise.resolve()
+      const version = markSent(unitId, value)
+      // Bij een punt ook een oude melding van "Alles akkoord" weg.
+      setErrors((current) => ({ ...current, [unitId]: null, [unit.itemId]: null }))
+
+      return enqueue(unit.itemId, async () => {
         try {
-          const saved = await saveProposalChoice(token, itemId, value)
-          confirmedRef.current[itemId] = { choice: saved.choice, comment: saved.comment }
+          const saved =
+            unit.pointKey === null
+              ? await saveProposalChoice(token, unit.itemId, value)
+              : await saveProposalPointChoice(token, unit.itemId, unit.pointKey, value)
+          confirmedRef.current[unitId] = confirmedValue(unit, saved)
+          failedRef.current.delete(unit.itemId)
         } catch (error) {
           if (error instanceof ProposalShareError && error.status === 409) {
             // Al verstuurd (bijvoorbeeld in een ander venster): de pagina toont dan de bevestiging.
             router.refresh()
             return
           }
-          if (versionRef.current[itemId] !== version) return
-          const back = confirmedRef.current[itemId] ?? { choice: null, comment: null }
-          sentRef.current[itemId] = back
-          failedRef.current.add(itemId)
-          setChoices((current) => ({ ...current, [itemId]: back.choice }))
-          setErrors((current) => ({
-            ...current,
-            [itemId]: messageOf(error, "Opslaan is niet gelukt. Probeer het opnieuw."),
-          }))
+          if (!revert(unitId, version)) return
+          failedRef.current.add(unitId)
+          setErrors((current) => ({ ...current, [unitId]: messageOf(error, SAVE_FAILED) }))
         }
-      }
-
-      const next = (queueRef.current[itemId] ?? Promise.resolve()).then(run)
-      queueRef.current[itemId] = next
-      return next
+      })
     },
-    [router, token]
+    [enqueue, markSent, revert, router, token, unitsById]
   )
 
-  const choose = (itemId: string, option: ProposalChoice) => {
-    const next = choices[itemId] === option ? null : option
-    const comment = takesComment(next) ? (drafts[itemId] ?? "").trim() || null : null
-    setChoices((current) => ({ ...current, [itemId]: next }))
-    void save(itemId, { choice: next, comment })
+  const choose = (unitId: string, option: ProposalChoice) => {
+    const next = choices[unitId] === option ? null : option
+    const comment = takesComment(next) ? (drafts[unitId] ?? "").trim() || null : null
+    setChoices((current) => ({ ...current, [unitId]: next }))
+    void save(unitId, { choice: next, comment })
+  }
+
+  /** "Alles akkoord": elk punt van het onderdeel op akkoord, in één verzoek. */
+  const chooseAll = (itemId: string) => {
+    const pointUnits = units.filter((unit) => unit.itemId === itemId && unit.pointKey !== null)
+    if (pointUnits.length === 0) return
+    const value: Saved = { choice: "akkoord", comment: null }
+    const versions = new Map(pointUnits.map((unit) => [unit.id, markSent(unit.id, value)]))
+    failedRef.current.delete(itemId)
+    setChoices((current) => ({ ...current, ...Object.fromEntries(pointUnits.map((unit) => [unit.id, "akkoord"])) }))
+    setErrors((current) => ({
+      ...current,
+      [itemId]: null,
+      ...Object.fromEntries(pointUnits.map((unit) => [unit.id, null])),
+    }))
+
+    void enqueue(itemId, async () => {
+      try {
+        const saved = await saveProposalChoice(token, itemId, value)
+        for (const unit of pointUnits) confirmedRef.current[unit.id] = confirmedValue(unit, saved)
+      } catch (error) {
+        if (error instanceof ProposalShareError && error.status === 409) {
+          router.refresh()
+          return
+        }
+        let reverted = false
+        for (const unit of pointUnits) reverted = revert(unit.id, versions.get(unit.id) ?? 0) || reverted
+        if (!reverted) return
+        failedRef.current.add(itemId)
+        setErrors((current) => ({ ...current, [itemId]: messageOf(error, SAVE_FAILED) }))
+      }
+    })
   }
 
   /** Opmerking opslaan als hij afwijkt van wat al verstuurd is; geeft de wachtrij terug. */
-  const flushComment = (itemId: string): Promise<void> | null => {
-    const choice = choices[itemId] ?? null
+  const flushComment = (unitId: string): Promise<void> | null => {
+    const choice = choices[unitId] ?? null
     if (!takesComment(choice)) return null
-    const comment = (drafts[itemId] ?? "").trim() || null
-    const sent = sentRef.current[itemId]
+    const comment = (drafts[unitId] ?? "").trim() || null
+    const sent = sentRef.current[unitId]
     if (sent && sent.choice === choice && sent.comment === comment) return null
-    return save(itemId, { choice, comment })
+    return save(unitId, { choice, comment })
   }
 
-  const blurComment = (itemId: string) => {
-    setTouched((current) => (current.has(itemId) ? current : new Set(current).add(itemId)))
-    void flushComment(itemId)
+  const blurComment = (unitId: string) => {
+    setTouched((current) => (current.has(unitId) ? current : new Set(current).add(unitId)))
+    void flushComment(unitId)
   }
 
-  /** Eerste onderdeel of veld dat nog ontbreekt in beeld brengen en focussen. */
+  /** Eerste keuze of veld dat nog ontbreekt in beeld brengen en focussen. */
   const focusFirstMissing = (prefix: string) => {
-    const pending = proposal.items.find((item) => !choices[item.id])
+    const pending = units.find((unit) => !choices[unit.id])
     const question = questionsWithoutComment[0]
     let target: HTMLElement | null = null
     if (pending) {
-      target = document.querySelector<HTMLElement>(`#onderdeel-${CSS.escape(pending.id)} [aria-pressed]`)
+      const blockId = choiceDomId(pending.itemId, pending.pointIndex)
+      target = document.querySelector<HTMLElement>(`#${CSS.escape(blockId)} [aria-pressed]`)
     } else if (question) {
-      target = document.getElementById(`onderdeel-${question.id}-opmerking`)
+      target = document.getElementById(`${choiceDomId(question.itemId, question.pointIndex)}-opmerking`)
     } else {
       target = document.getElementById(`${prefix}-naam`)
     }
@@ -168,7 +240,7 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
     }
     setSubmitting(true)
     try {
-      for (const item of proposal.items) flushComment(item.id)
+      for (const unit of units) flushComment(unit.id)
       await Promise.all(Object.values(queueRef.current))
       if (failedRef.current.size > 0) {
         setSubmitError("Niet alles is opgeslagen. Kijk bij de onderdelen met een foutmelding.")
@@ -236,7 +308,8 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
               errors={errors}
               missingComments={missingComments}
               onChoose={choose}
-              onCommentChange={(itemId, value) => setDrafts((current) => ({ ...current, [itemId]: value }))}
+              onChooseAll={chooseAll}
+              onCommentChange={(unitId, value) => setDrafts((current) => ({ ...current, [unitId]: value }))}
               onCommentBlur={blurComment}
             />
 

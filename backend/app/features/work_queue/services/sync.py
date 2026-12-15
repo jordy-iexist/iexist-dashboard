@@ -10,6 +10,13 @@
   klanten en bronnen die in deze ronde beoordeeld zijn.
 Verwijderde kaarten en de rust na handmatig afronden onderdrukken items (zie `types.py`).
 
+Scope (`WorkItem.scope_keys`, de punten die in een voorstel gekozen zijn): heeft een open kaart
+een scope en staat er binnen die scope niets meer open in de groep, dan geldt de groep voor die
+kaart als afwezig en gaat de kaart vanzelf naar Klaar. Blijven er punten buiten de scope over,
+dan komt er in dezelfde ronde een nieuwe kaart in 'kans' voor die punten. Zolang er binnen de
+scope nog iets open staat, krijgt de kaart de hele groep als momentopname (ook de punten buiten
+de scope, zodat het paneel ze kan tonen).
+
 Gelijktijdig aanmaken (twee medewerkers openen tegelijk het bord) wordt opgevangen door de
 unieke sleutel op (klant, bron, `active_key`): de nieuwe kaart gaat in een savepoint en bij een
 `IntegrityError` wint de kaart van de collega, naar het patroon van `site_changes.upsert_row`.
@@ -181,6 +188,15 @@ def _apply_group(card: WorkItem, group: Group, fingerprint: str, now: datetime) 
     card.updated_at = now
 
 
+def scope_of(card: WorkItem) -> set[str] | None:
+    """De gekozen itemsleutels van een kaart; None = geen scope (alle punten)."""
+    keys = card.scope_keys
+    if not isinstance(keys, list):
+        return None
+    scope = {str(key) for key in keys if key}
+    return scope or None
+
+
 def _load_active(db: Session, sources: set[str], customer_ids: set[str] | None) -> dict[GroupId, WorkItem]:
     """Open kaarten per groep (zonder de zware `items`-kolom: die is deferred)."""
     cards = (
@@ -257,6 +273,15 @@ def apply_groups(
         if kept is not None:
             wanted[(group.customer_id, group.source, group.group_key)] = kept
 
+    # 3b. Scope: binnen de gekozen punten niets meer open → de kaart rondt af (stap 6) en de
+    # overige punten worden na stap 6 een nieuwe kaart.
+    exhausted: dict[GroupId, Group] = {}
+    for group_id in sorted(wanted):
+        card = active.get(group_id)
+        scope = scope_of(card) if card is not None else None
+        if scope and not any(item.key in scope for item in wanted[group_id].items):
+            exhausted[group_id] = wanted.pop(group_id)
+
     # 4. en 5. Bijwerken of aanmaken, in vaste volgorde.
     for group_id in sorted(wanted):
         group = wanted[group_id]
@@ -285,5 +310,11 @@ def apply_groups(
         mark_done(card, None, now, by_source=True)
         db.flush()
         result.resolved += 1
+
+    # 7. Punten buiten een afgeronde scope: een nieuwe kaart in 'kans'.
+    for group_id in sorted(exhausted):
+        group = exhausted[group_id]
+        if _create_card(db, group, fingerprint_of(group.items, group.severity), now) is not None:
+            result.created += 1
 
     return result

@@ -337,6 +337,79 @@ class SyncTests(_Base):
         self.assertEqual(len(self.cards(group_key="h")), 1)
 
 
+class ScopeTests(_Base):
+    """Scope (`scope_keys`): de punten die in een voorstel gekozen zijn."""
+
+    def set_scope(self, card_id, keys):
+        with self.Session() as db:
+            db.get(WorkItem, card_id).scope_keys = keys
+            db.commit()
+
+    def test_scope_keeps_card_open_while_a_chosen_point_is_open(self):
+        self.sync([_group(self.customer, "pagina", ("a", "b", "c"), source="site_changes")],
+                  sources=("site_changes",))
+        [card] = self.cards()
+        self.set_scope(card.id, ["a", "b"])
+        with self.Session() as db:
+            db.get(WorkItem, card.id).status = "voorstel"
+            db.commit()
+
+        # "a" is afgerond; "b" (gekozen) staat nog open, "d" is nieuw (niet gekozen).
+        result = self.sync([_group(self.customer, "pagina", ("b", "c", "d"), source="site_changes")],
+                           sources=("site_changes",))
+
+        self.assertEqual((result.created, result.updated, result.resolved), (0, 1, 0))
+        [card] = self.cards()
+        self.assertEqual(card.status, "voorstel")
+        # De momentopname bevat de hele groep, ook de punten buiten de scope.
+        self.assertEqual([item["key"] for item in card.items], ["b", "c", "d"])
+        self.assertEqual(card.item_count, 3)
+        self.assertEqual(card.scope_keys, ["a", "b"])
+
+    def test_scope_done_completes_card_and_rest_becomes_new_kans(self):
+        self.sync([_group(self.customer, "pagina", ("a", "b", "c"), source="site_changes")],
+                  sources=("site_changes",))
+        [card] = self.cards()
+        self.set_scope(card.id, ["a", "b"])
+        with self.Session() as db:
+            db.get(WorkItem, card.id).status = "todo"
+            db.commit()
+
+        # Beide gekozen punten zijn afgerond; "c" staat nog open.
+        result = self.sync([_group(self.customer, "pagina", ("c",), source="site_changes")],
+                           sources=("site_changes",), now=NOW + timedelta(hours=1))
+
+        self.assertEqual((result.created, result.resolved), (1, 1))
+        done = self.cards(id=card.id)[0]
+        self.assertEqual((done.status, done.resolved_by_source, done.active_key), ("done", True, None))
+        [new] = self.cards(status="kans")
+        self.assertEqual((new.group_key, new.active_key, new.item_count), ("pagina", "pagina", 1))
+        self.assertEqual([item["key"] for item in new.items], ["c"])
+        self.assertIsNone(new.scope_keys)
+
+        # Een volgende ronde verandert niets meer.
+        result = self.sync([_group(self.customer, "pagina", ("c",), source="site_changes")],
+                           sources=("site_changes",), now=NOW + timedelta(hours=2))
+        self.assertEqual((result.created, result.updated, result.resolved), (0, 0, 0))
+
+    def test_scope_done_and_nothing_else_open_only_completes(self):
+        self.sync([_group(self.customer, "pagina", ("a", "b"), source="site_changes")], sources=("site_changes",))
+        [card] = self.cards()
+        self.set_scope(card.id, ["a"])
+        result = self.sync([], sources=("site_changes",))
+        self.assertEqual((result.created, result.resolved), (0, 1))
+        self.assertEqual([c.status for c in self.cards()], ["done"])
+
+    def test_empty_scope_means_all_points(self):
+        self.sync([_group(self.customer, "pagina", ("a", "b"), source="site_changes")], sources=("site_changes",))
+        [card] = self.cards()
+        self.set_scope(card.id, [])
+        result = self.sync([_group(self.customer, "pagina", ("b",), source="site_changes")],
+                           sources=("site_changes",))
+        self.assertEqual((result.created, result.updated, result.resolved), (0, 1, 0))
+        self.assertEqual([c.status for c in self.cards()], ["kans"])
+
+
 class TransitionTests(_Base):
     def test_mark_done_active_and_removed(self):
         card_id = self.add_card(status="doing", group_key="g")

@@ -17,6 +17,23 @@ export type PublicProposalItem = {
   current_text: string
   proposed_text: string
   impact: string
+  /** Bij een onderdeel met punten een samenvatting van de keuzes per punt. */
+  choice: ProposalChoice | null
+  comment: string | null
+  /**
+   * Wat we op deze pagina aanpassen (paginakaart); gevuld = Nu en Voorstel vallen weg en de klant
+   * kiest per punt.
+   */
+  points?: PublicProposalPoint[] | null
+}
+
+/** Eén punt van een onderdeel: Nu + Voorstel, of Aanpak, met de keuze van de klant. */
+export type PublicProposalPoint = {
+  key: string
+  label: string
+  current_text: string
+  proposed_text: string
+  approach: string
   choice: ProposalChoice | null
   comment: string | null
 }
@@ -42,6 +59,8 @@ export type SavedChoice = {
   choice: ProposalChoice | null
   comment: string | null
   chosen_at: string | null
+  /** Alleen bij een onderdeel met punten: de keuze per punt. */
+  points?: { key: string; choice: ProposalChoice | null; comment: string | null }[] | null
 }
 
 /** Grenzen uit het contract. */
@@ -93,7 +112,10 @@ async function send<T>(url: string, method: "PUT" | "POST", body: unknown, fallb
   return payload as T
 }
 
-/** Keuze en opmerking van één onderdeel opslaan (`choice: null` wist de keuze). */
+/**
+ * Keuze en opmerking van één onderdeel opslaan (`choice: null` wist de keuze). Bij een onderdeel
+ * met punten geldt de keuze voor elk punt ("Alles akkoord").
+ */
 export function saveProposalChoice(
   token: string,
   itemId: string,
@@ -101,6 +123,21 @@ export function saveProposalChoice(
 ): Promise<SavedChoice> {
   return send<SavedChoice>(
     shareUrl(token, `items/${encodeURIComponent(itemId)}`),
+    "PUT",
+    value,
+    "De keuze kon niet worden opgeslagen. Probeer het opnieuw."
+  )
+}
+
+/** Keuze en opmerking van één punt van een onderdeel opslaan (`choice: null` wist de keuze). */
+export function saveProposalPointChoice(
+  token: string,
+  itemId: string,
+  pointKey: string,
+  value: { choice: ProposalChoice | null; comment: string | null }
+): Promise<SavedChoice> {
+  return send<SavedChoice>(
+    shareUrl(token, `items/${encodeURIComponent(itemId)}/points/${encodeURIComponent(pointKey)}`),
     "PUT",
     value,
     "De keuze kon niet worden opgeslagen. Probeer het opnieuw."
@@ -134,6 +171,60 @@ export function countChoices(choices: readonly (ProposalChoice | null)[]): Choic
     else counts.pending += 1
   }
   return counts
+}
+
+// --- Keuzes per onderdeel of per punt -------------------------------------------------------
+
+/**
+ * Eén keuze die de klant maakt: een onderdeel zonder punten, of één punt van een onderdeel met
+ * punten. `id` is het onderdeel-id, of `pointUnitId(onderdeel, punt)`.
+ */
+export type ChoiceUnit = {
+  id: string
+  itemId: string
+  /** Sleutel en volgnummer (0-based) van het punt; null bij een onderdeel zonder punten. */
+  pointKey: string | null
+  pointIndex: number | null
+  choice: ProposalChoice | null
+  comment: string | null
+}
+
+/** Id van de keuze voor één punt (in de toestand van de klantpagina). */
+export function pointUnitId(itemId: string, pointKey: string): string {
+  return `${itemId}::${pointKey}`
+}
+
+/** Of de klant bij dit onderdeel per punt kiest. */
+export function hasPoints(item: Pick<PublicProposalItem, "points">): item is { points: PublicProposalPoint[] } {
+  return Array.isArray(item.points) && item.points.length > 0
+}
+
+/** Alle keuzes van het voorstel, in de volgorde van de onderdelen en hun punten. */
+export function choiceUnits(items: readonly PublicProposalItem[]): ChoiceUnit[] {
+  return [...items]
+    .sort((a, b) => a.position - b.position)
+    .flatMap((item): ChoiceUnit[] =>
+      hasPoints(item)
+        ? item.points.map((point, index) => ({
+            id: pointUnitId(item.id, point.key),
+            itemId: item.id,
+            pointKey: point.key,
+            pointIndex: index,
+            choice: point.choice,
+            comment: point.comment,
+          }))
+        : [{ id: item.id, itemId: item.id, pointKey: null, pointIndex: null, choice: item.choice, comment: item.comment }]
+    )
+}
+
+/**
+ * Samenvatting van de keuzes per punt (zelfde regel als de backend): een vraag → vraag; anders
+ * minstens één akkoord → akkoord; anders niet akkoord; zolang een punt geen keuze heeft → null.
+ */
+export function summaryChoice(choices: readonly (ProposalChoice | null)[]): ProposalChoice | null {
+  if (choices.length === 0 || choices.some((choice) => !choice)) return null
+  if (choices.includes("vraag")) return "vraag"
+  return choices.includes("akkoord") ? "akkoord" : "niet_akkoord"
 }
 
 export type CategoryGroup<T> = { label: string; items: T[] }

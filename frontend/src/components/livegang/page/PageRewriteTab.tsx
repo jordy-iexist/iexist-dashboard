@@ -37,7 +37,7 @@ import {
 import { changesHref } from "@/lib/site-changes"
 import { cn } from "@/lib/utils"
 
-const KIND_LABELS: Record<PageSection["kind"], string> = { intro: "Intro", h2: "H2", whole: "Tekst" }
+const KIND_LABELS: Record<PageSection["kind"], string> = { intro: "Intro", h2: "H2", whole: "Tekst", block: "Blok" }
 
 /** Grijze balkjes terwijl Claude schrijft. */
 function SkeletonLines() {
@@ -109,7 +109,9 @@ export function PageRewriteTab({
   const job = data.job
   const running = isJobRunning(job)
   const list = data.sections
-  const defaultOpen = list.find((s) => s.suggestion?.status === "open")?.key
+  // Herhaalde blokken (reviews, cases, sliders) staan in de lijst, maar tellen niet mee en worden niet herschreven.
+  const rewritable = list.filter((s) => s.kind !== "block")
+  const defaultOpen = rewritable.find((s) => s.suggestion?.status === "open")?.key
   const opened = openKeys ?? new Set(defaultOpen ? [defaultOpen] : [])
   const toggle = (key: string, open: boolean) => {
     const next = new Set(opened)
@@ -118,11 +120,11 @@ export function PageRewriteTab({
     setOpenKeys(next)
   }
 
-  const rewritten = list.filter((s) => isRewritten(s.suggestion)).length
-  const taken = list.filter((s) => s.suggestion?.status === "overgenomen").length
-  const wordsBefore = list.reduce((sum, s) => sum + s.words, 0)
+  const rewritten = rewritable.filter((s) => isRewritten(s.suggestion)).length
+  const taken = rewritable.filter((s) => s.suggestion?.status === "overgenomen").length
+  const wordsBefore = rewritable.reduce((sum, s) => sum + s.words, 0)
   const wordsAfterAll =
-    list.reduce((sum, s) => sum + wordsAfter(s), 0) +
+    rewritable.reduce((sum, s) => sum + wordsAfter(s), 0) +
     data.new_sections.reduce((sum, s) => {
       if (!isRewritten(s.suggestion)) return sum
       return sum + (rewriteDetails(s.suggestion)?.words_after ?? 0)
@@ -172,7 +174,10 @@ export function PageRewriteTab({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button disabled={busy || running || list.length === 0} onClick={() => void perform(() => onRewrite("all"))}>
+              <Button
+                disabled={busy || running || rewritable.length === 0}
+                onClick={() => void perform(() => onRewrite("all"))}
+              >
                 {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
                 Verbeter alle secties
               </Button>
@@ -217,7 +222,7 @@ export function PageRewriteTab({
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h2 className="text-[15px] font-semibold">Secties van de pagina ({list.length})</h2>
+          <h2 className="text-[15px] font-semibold">Secties van de pagina ({rewritable.length})</h2>
           <span className="text-[13px] text-muted-foreground">
             {summary}
             {wordsRow?.median != null ? ` (mediaan top 10: ${cmpMedian(wordsRow)})` : ""}
@@ -229,18 +234,27 @@ export function PageRewriteTab({
             <p className="text-[13px] text-muted-foreground">De scan heeft geen tekst van deze pagina gelezen.</p>
           </Card>
         ) : (
-          list.map((section) => (
-            <SectionCard
-              key={section.key}
-              section={section}
-              writing={running && job?.current_key === section.key}
-              queued={running}
-              open={opened.has(section.key)}
-              onOpenChange={(open) => toggle(section.key, open)}
-              onRewrite={(instruction) => perform(() => onRewrite([section.key], instruction))}
-              onSuggestionChanged={onSuggestionChanged}
-            />
-          ))
+          list.map((section) =>
+            section.kind === "block" ? (
+              <BlockCard
+                key={section.key}
+                section={section}
+                open={opened.has(section.key)}
+                onOpenChange={(open) => toggle(section.key, open)}
+              />
+            ) : (
+              <SectionCard
+                key={section.key}
+                section={section}
+                writing={running && job?.current_key === section.key}
+                queued={running}
+                open={opened.has(section.key)}
+                onOpenChange={(open) => toggle(section.key, open)}
+                onRewrite={(instruction) => perform(() => onRewrite([section.key], instruction))}
+                onSuggestionChanged={onSuggestionChanged}
+              />
+            )
+          )
         )}
       </div>
 
@@ -259,6 +273,49 @@ export function PageRewriteTab({
 }
 
 // --- Eén sectie ---------------------------------------------------------------------------------
+
+/**
+ * Herhaalde blokken onder een sectie (reviews, cases, sliders): ingeklapt, open te klappen om de tekst te lezen.
+ * Geen herschrijfknop: dit is geen eigen tekst van de pagina. Reviews tellen wel mee als vertrouwenssignaal.
+ */
+function BlockCard({
+  section,
+  open,
+  onOpenChange,
+}: {
+  section: PageSection
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const count = section.items ?? 0
+  return (
+    <Collapsible open={open} onOpenChange={onOpenChange} className="overflow-hidden rounded-xl border bg-card text-[13px]">
+      <CollapsibleTrigger className="flex w-full items-center gap-4 px-5 py-4 text-left hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none">
+        <span className="w-10 shrink-0 text-muted-foreground">{KIND_LABELS.block}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">
+            {section.heading || "Zonder kop"}
+            <span className="font-normal text-muted-foreground"> · herhaalde blokken ({formatCount(count)})</span>
+          </span>
+          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+            Reviews, cases of slider · wordt niet herschreven
+          </span>
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">Alleen lezen</span>
+        {open ? (
+          <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        )}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="border-t">
+        <p className="max-h-96 overflow-y-auto px-5 py-4 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+          {section.text || "Geen tekst in dit blok."}
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
 
 function SectionCard({
   section,

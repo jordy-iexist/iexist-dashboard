@@ -2,7 +2,9 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.db.models import CustomerWebsite, User, WorkItem
+from app.db.models import CustomerWebsite, LaunchContentPage, User, WorkItem
+from app.features.launch_checklist.services.checklist_view import latest_completed_scan
+from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.scan_recovery import as_utc
 from app.features.proposals.services.state import (
@@ -22,6 +24,7 @@ from app.features.work_queue.schemas import (
     Card,
     CardDetail,
     CardItem,
+    CardPoints,
     ScanLink,
     SearchConsoleLink,
     SiteChangesLink,
@@ -29,6 +32,8 @@ from app.features.work_queue.schemas import (
     WorkCardProposal,
 )
 from app.features.work_queue.services.board import BoardData
+from app.features.work_queue.services.sources_site_changes import POINT_GROUPS
+from app.features.work_queue.services.sync import scope_of
 from app.features.work_queue.services.types import (
     BOARD_STATUSES,
     EFFORT_MEDIUM,
@@ -86,14 +91,39 @@ def to_card_proposal(proposal: Any, item: Any) -> WorkCardProposal:
     )
 
 
+def item_group(item: dict[str, Any]) -> str | None:
+    """`ref.group` van een item op een paginakaart; anders None."""
+    ref = item.get("ref") if isinstance(item.get("ref"), dict) else {}
+    group = ref.get("group")
+    return group if group in POINT_GROUPS else None
+
+
+def to_card_points(card: WorkItem, items: list[Any] | None) -> CardPoints | None:
+    """Aantallen per groep op een paginakaart (bron site_changes); None bij andere bronnen of
+    zonder momentopname."""
+    if card.source != SOURCE_SITE_CHANGES or items is None:
+        return None
+    rows = [item for item in items if isinstance(item, dict)]
+    counts = {group: 0 for group in POINT_GROUPS}
+    for item in rows:
+        group = item_group(item)
+        if group is not None:
+            counts[group] += 1
+    scope = scope_of(card)
+    in_scope = sum(1 for item in rows if str(item.get("key") or "") in scope) if scope else None
+    return CardPoints(**counts, in_scope=in_scope)
+
+
 def to_card(
     card: WorkItem,
     customer_names: dict[str, str],
     user_names: dict[str, str],
     proposals: dict[str, tuple[Any, Any]] | None = None,
+    page_items: dict[str, list[Any]] | None = None,
 ) -> Card:
     """`proposals`: kaart-id → (voorstel, open onderdeel), uit `open_items_by_card`. Zonder, of
-    als de kaart er niet in staat, is `proposal` null."""
+    als de kaart er niet in staat, is `proposal` null. `page_items`: kaart-id → items van de
+    paginakaarten (voor `points`); zonder blijft `points` null."""
     open_item = (proposals or {}).get(card.id)
     count = int(card.item_count or 0)
     severity = card.severity if card.severity in SEVERITIES else SEVERITY_MEDIUM
@@ -119,6 +149,7 @@ def to_card(
         done_at=as_utc(card.done_at),
         created_at=as_utc(card.created_at),
         proposal=to_card_proposal(*open_item) if open_item is not None else None,
+        points=to_card_points(card, (page_items or {}).get(card.id)),
     )
 
 
@@ -129,7 +160,8 @@ def to_board(data: BoardData) -> BoardResponse:
             status=status,
             label=COLUMN_LABELS[status],
             count=len(data.columns[status]),
-            cards=[to_card(card, data.customer_names, user_names, data.proposals) for card in data.columns[status]],
+            cards=[to_card(card, data.customer_names, user_names, data.proposals, data.page_items)
+                   for card in data.columns[status]],
         )
         for status in BOARD_STATUSES
     ]
@@ -161,12 +193,32 @@ def to_card_item(item: dict[str, Any]) -> CardItem:
         url=url,
         path=path_of(url) if url else None,
         severity=severity if severity in SEVERITIES else None,
+        group=item_group(item),
     )
 
 
-def source_link(card: WorkItem) -> ScanLink | AnalysisLink | SearchConsoleLink | SiteChangesLink | None:
+def content_page_id(db: Session, customer_id: str, ukey: str | None) -> str | None:
+    """Id van de `LaunchContentPage` met deze `url_key` in de laatste voltooide fase 3-scan."""
+    if not ukey:
+        return None
+    scan = latest_completed_scan(db, customer_id, 3)
+    if scan is None:
+        return None
+    rows = (
+        db.query(LaunchContentPage.id, LaunchContentPage.url)
+        .filter(LaunchContentPage.scan_id == scan.id)
+        .order_by(LaunchContentPage.created_at, LaunchContentPage.id)
+        .all()
+    )
+    return next((page_id for page_id, url in rows if url and url_key(url) == ukey), None)
+
+
+def source_link(
+    card: WorkItem, db: Session | None = None,
+) -> ScanLink | AnalysisLink | SearchConsoleLink | SiteChangesLink | None:
     """Gestructureerde verwijzing naar de bron; de frontend bouwt er de route van. Null bij een
-    eigen taak, of als de momentopname de benodigde verwijzing mist."""
+    eigen taak, of als de momentopname de benodigde verwijzing mist. Met `db` krijgt een
+    paginakaart ook `content_page_id`."""
     items = _items(card)
     first = items[0] if items else {}
     ref = first.get("ref") if isinstance(first.get("ref"), dict) else {}
@@ -190,7 +242,8 @@ def source_link(card: WorkItem) -> ScanLink | AnalysisLink | SearchConsoleLink |
         return SearchConsoleLink(customer_id=customer_id)
     if card.source == SOURCE_SITE_CHANGES:
         url = ref.get("page_url") or first.get("url") or ""
-        return SiteChangesLink(customer_id=customer_id, url=str(url))
+        page_id = content_page_id(db, customer_id, card.group_key) if db is not None else None
+        return SiteChangesLink(customer_id=customer_id, url=str(url), content_page_id=page_id)
     return None
 
 
@@ -198,12 +251,15 @@ def to_card_detail(db: Session, card: WorkItem) -> CardDetail:
     customer = db.get(CustomerWebsite, card.customer_website_id)
     customer_names = {card.customer_website_id: customer.name if customer is not None else ""}
     names = user_name_map(db, {card.assignee_id, card.done_by, card.created_by})
-    base = to_card(card, customer_names, names, open_items_by_card(db, [card.id]))
+    items = _items(card)
+    base = to_card(card, customer_names, names, open_items_by_card(db, [card.id]), {card.id: items})
+    scope = scope_of(card)
     return CardDetail(
         **base.model_dump(),
         note=card.note,
-        items=[to_card_item(item) for item in _items(card)],
-        source_link=source_link(card),
+        items=[to_card_item(item) for item in items],
+        scope_keys=list(dict.fromkeys(str(key) for key in card.scope_keys if key)) if scope else None,
+        source_link=source_link(card, db),
         done_by_name=names.get(card.done_by) if card.done_by else None,
         created_by_name=names.get(card.created_by) if card.created_by else None,
     )

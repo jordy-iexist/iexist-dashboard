@@ -194,6 +194,27 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
     }
   }
 
+  // Vanuit het paneel: een voorstel van alleen deze kaart (voor meer kaarten in één voorstel:
+  // "Meer kaarten kiezen").
+  async function proposeCard(card: WorkCard): Promise<string | null> {
+    try {
+      const detail = await createProposal({ customer_id: card.customer_id, card_ids: [card.id] })
+      router.push(proposalHref(detail.id))
+      return null
+    } catch (error) {
+      if (error instanceof ProposalError && error.status === 409) void reload({ background: true })
+      return error instanceof Error && error.message ? error.message : "Voorstel maken mislukt."
+    }
+  }
+
+  // Vanuit het paneel: het paneel sluiten en het kiezen starten met deze kaart al aangevinkt.
+  function pickMoreFrom(card: WorkCard) {
+    closeCard()
+    setSelecting(true)
+    setPicked([card.id])
+    setSelectionError(null)
+  }
+
   const selectedCard = useMemo(() => {
     if (!filters.cardId || !columns) return null
     for (const column of columns) {
@@ -321,6 +342,8 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
         onPatch={board.patch}
         onMove={sheetMove}
         onDelete={sheetDelete}
+        onPropose={proposeCard}
+        onPickMore={pickMoreFrom}
       />
 
       <NewTaskDialog

@@ -27,7 +27,9 @@ from app.db.models import (
     WorkItem,
 )
 from app.features.launch_checklist.services.discovery import url_key
-from app.features.site_changes.services.sources import suggestion_entries
+from app.features.launch_checklist.services.issues import ISSUE_TYPES
+from app.features.site_changes.services.changes import issue_source_key
+from app.features.site_changes.services.sources import content_entries, suggestion_entries
 from app.features.work_queue.services.sources_analysis import analysis_adapter
 from app.features.work_queue.services.sources_scan import SITE_KEY, scan_adapter
 from app.features.work_queue.services.sources_site_changes import site_changes_adapter
@@ -225,15 +227,20 @@ class ScanCollectTests(_Base):
         [group] = self.collect(scan_adapter)
         self.assertEqual([item.key for item in group.items], ["klant.nl/d"])
 
-    def test_ai_mirrors_do_not_count(self):
+    def test_content_points_with_url_go_to_page_card(self):
         content = self.add_scan(3)
+        # AI-spiegel en c3-punten met een URL: op de paginakaart (bron site_changes), niet hier.
         self.add_issue(content, "c3_meta_title", "https://klant.nl/a", details={"source": "ai", "evidence": []},
                        category="content")
         self.add_issue(content, "c3_faq", "https://klant.nl/a", details={"evidence": []}, category="content")
         self.add_issue(content, "c3_faq", "https://klant.nl/b", details=["lijst"], category="content")
-        groups = self.collect(scan_adapter)
-        self.assertEqual([g.group_key for g in groups], ["c3_faq"])
-        self.assertEqual(len(groups[0].items), 2)
+        # Sitebreed c3-punt: blijft op de kaart per soort.
+        self.add_issue(content, "c3_faq", None, category="content")
+        # Een ander actiepunt met een URL in de fase 3-scan blijft ook hier.
+        self.add_issue(content, "h1_missing", "https://klant.nl/a")
+        groups = _by_key(self.collect(scan_adapter))
+        self.assertEqual(sorted(key for _customer, key in groups), ["c3_faq", "h1_missing"])
+        self.assertEqual([item.key for item in groups[(self.customer, "c3_faq")].items], [SITE_KEY])
 
     def test_only_completed_scans(self):
         done = self.add_scan(1, days=20)
@@ -311,7 +318,7 @@ class ScanCollectTests(_Base):
         self.add_issue(geo, "geo_llms_txt", None)
         self.add_issue(geo, "geo_faq_schema", None)
         self.add_issue(content, "c3_landing_pages", None, category="content")
-        self.add_issue(content, "c3_faq", "https://klant.nl/a", category="content")  # per pagina: blijft
+        self.add_issue(content, "c3_faq", "https://klant.nl/a", category="content")  # per pagina: paginakaart
         self.add_issue(quarterly, "c4_ai_scan", None, category="ai")
         self.add_issue(quarterly, "c4_search_console", None)
         self.add(
@@ -332,7 +339,7 @@ class ScanCollectTests(_Base):
                                  period="", external_item_id="m6", updated_at=NOW),
         )
         groups = sorted(g.group_key for g in self.collect(scan_adapter))
-        self.assertEqual(groups, ["c3_faq", "c4_search_console", "geo_faq_schema"])
+        self.assertEqual(groups, ["c4_search_console", "geo_faq_schema"])
 
     def test_two_customers_in_one_collect(self):
         mine = self.add_scan(1)
@@ -607,7 +614,7 @@ class SiteChangesTests(_Base):
         self.add_suggestion(self.page_a, "c3_meta_title", "Oud", "Nieuw", title="Meta title herschrijven")
         self.add_suggestion(self.page_a, "c3_faq", "", "FAQ-blok")
         self.add_suggestion(self.page_b, "c3_meta_description", "Oud", "Nieuw")
-        # Scan-actiepunt op dezelfde pagina: niet op deze kaart.
+        # Scan-actiepunt (geen c3_*) op dezelfde pagina: niet op deze kaart.
         phase1 = self.add_scan(1)
         self.add_issue(phase1, "title_too_long", PAGE_A)
         # Voorstel op siteniveau (geen pagina): telt niet.
@@ -620,11 +627,12 @@ class SiteChangesTests(_Base):
         self.assertEqual((group.source, group.kind, group.severity), ("site_changes", "content", "middel"))
         # Een klaarstaand tekstvoorstel doorvoeren is klein werk.
         self.assertEqual(group.effort, "klein")
-        self.assertEqual(group.title, "Teksten aanpassen /diensten/seo/")
+        self.assertEqual(group.title, "Content verbeteren /diensten/seo/")
         self.assertEqual(len(group.items), 2)
         self.assertIn("Meta title herschrijven", [item.title for item in group.items])
         for item in group.items:
-            self.assertEqual((item.url, item.severity, item.ref), (PAGE_A, None, {"page_url": PAGE_A}))
+            self.assertEqual((item.url, item.severity, item.ref),
+                             (PAGE_A, None, {"page_url": PAGE_A, "group": "suggestion"}))
         self.assertEqual({item.key for item in group.items},
                          {e.key for e in self.entries() if e.url_key == url_key(PAGE_A)})
 
@@ -649,7 +657,7 @@ class SiteChangesTests(_Base):
 
         self.assertEqual(sorted(groups), sorted([(self.customer, url_key(PAGE_A)), (self.customer, url_key(gone))]))
         self.assertEqual(len(groups[(self.customer, url_key(PAGE_A))].items), 1)
-        self.assertEqual(groups[(self.customer, url_key(gone))].title, "Teksten aanpassen /weg/")
+        self.assertEqual(groups[(self.customer, url_key(gone))].title, "Content verbeteren /weg/")
         self.assertEqual(groups[(self.customer, url_key(gone))].items[0].title, "Oud voorstel")
 
     def test_customer_without_phase_3_or_decisions_is_skipped(self):
@@ -671,7 +679,7 @@ class SiteChangesTests(_Base):
         with self.assertRaises(WorkQueueConflict) as caught:
             self.act(site_changes_adapter, "complete", card)
         self.assertEqual(str(caught.exception),
-                         "Op deze pagina staan nog 2 voorstellen open in Aanpassingen. Rond ze daar af; "
+                         "Op deze pagina staan nog 2 punten open in Aanpassingen. Rond ze daar af; "
                          "de kaart gaat dan vanzelf naar Klaar.")
         with self.assertRaises(WorkQueueConflict) as caught:
             self.act(site_changes_adapter, "reopen", card)
@@ -681,6 +689,106 @@ class SiteChangesTests(_Base):
             self.decide(entry, "doorgevoerd")
         self.act(site_changes_adapter, "complete", card)  # niets open: geen fout
         self.act(site_changes_adapter, "dismiss", card)  # schrijft niets terug
+
+
+    # --- paginakaart: actiepunten, voorstellen en secties ---
+
+    def content_issue(self, issue_type, url, **kwargs):
+        return self.add_issue(self.content_scan, issue_type, url, category="content", **kwargs)
+
+    def test_page_card_bundles_scan_points_suggestions_and_sections(self):
+        self.add_suggestion(self.page_a, "c3_meta_title", "Oud", "Nieuw", title="Meta title herschrijven")
+        self.add_suggestion(self.page_a, "c3_section_rewrite", "## Oud", "## Nieuw", title="Sectie: Diensten")
+        faq = self.content_issue("c3_faq", PAGE_A, severity="hoog")
+        # AI-spiegel van het voorstel: staat al als voorstel op de kaart.
+        self.content_issue("c3_meta_title", PAGE_A, details={"source": "ai", "evidence": []})
+        # Naar Monday doorgezet, op 'doorgezet', genegeerd of opgelost: niet op de kaart.
+        self.content_issue("c3_headings", PAGE_A, item_id="m1")
+        self.content_issue("c3_local", PAGE_A, status="doorgezet")
+        self.content_issue("c3_eeat", PAGE_A, status="genegeerd")
+        self.content_issue("c3_images", PAGE_A, status="opgelost")
+        # Sitebreed c3-punt: blijft op de kaart per soort.
+        self.content_issue("c3_landing_pages", None)
+        # Ander actiepunt in de fase 3-scan: niet op de paginakaart.
+        self.content_issue("h1_missing", PAGE_A)
+
+        groups = _by_key(self.collect(site_changes_adapter))
+
+        self.assertEqual(sorted(groups), [(self.customer, url_key(PAGE_A))])
+        group = groups[(self.customer, url_key(PAGE_A))]
+        self.assertEqual(group.title, "Content verbeteren /diensten/seo/")
+        # Ernst: de hoogste van de actiepunten; moeite middel omdat er een actiepunt bij zit.
+        self.assertEqual((group.severity, group.effort, group.kind), ("hoog", "middel", "content"))
+        self.assertEqual([(item.ref["group"], item.title) for item in group.items],
+                         [("scan", ISSUE_TYPES["c3_faq"]["label"]), ("suggestion", "Meta title herschrijven"),
+                          ("section", "Sectie: Diensten")])
+        scan_item = group.items[0]
+        self.assertEqual(scan_item.key, issue_source_key("c3_faq", url_key(PAGE_A)))
+        self.assertEqual((scan_item.url, scan_item.severity), (PAGE_A, "hoog"))
+        self.assertEqual(scan_item.ref, {"page_url": PAGE_A, "group": "scan"})
+        # Dezelfde sleutels als in Aanpassingen.
+        with self.Session() as db:
+            keys = {e.key for e in content_entries(db, self.customer)[1]}
+        self.assertTrue({item.key for item in group.items} <= keys)
+        self.assertIsNotNone(faq)
+
+    def test_page_card_with_only_scan_points_and_customer_without_suggestions(self):
+        other_scan = self.add_scan(3, customer=self.other)
+        self.add_issue(other_scan, "c3_faq", "https://klant.nl/contact/", category="content", severity="laag")
+        groups = _by_key(self.collect(site_changes_adapter, {self.other}))
+        group = groups[(self.other, url_key("https://klant.nl/contact/"))]
+        self.assertEqual((group.title, group.severity, group.effort),
+                         ("Content verbeteren /contact/", "laag", "middel"))
+        # Alleen een AI-spiegel: geen kaart.
+        self.add_issue(other_scan, "c3_meta_title", "https://klant.nl/x/", category="content",
+                       details={"source": "ai"})
+        self.assertNotIn((self.other, url_key("https://klant.nl/x/")),
+                         _by_key(self.collect(site_changes_adapter, {self.other})))
+
+    def test_scan_point_with_decision_leaves_the_card(self):
+        self.content_issue("c3_faq", PAGE_A)
+        self.content_issue("c3_local", PAGE_A)
+        with self.Session() as db:
+            entries = {e.source.type_key: e for e in content_entries(db, self.customer)[1]}
+        self.decide(entries["c3_faq"], "doorgevoerd")
+        [group] = self.collect(site_changes_adapter)
+        self.assertEqual([item.title for item in group.items], [ISSUE_TYPES["c3_local"]["label"]])
+
+    def test_only_latest_phase_3_scan_counts(self):
+        older = self.add_scan(3, days=30)
+        self.add_issue(older, "c3_faq", PAGE_B, category="content", days=30)
+        self.assertEqual(self.collect(site_changes_adapter), [])
+
+    def test_complete_counts_only_points_within_scope(self):
+        self.content_issue("c3_faq", PAGE_A)
+        self.add_suggestion(self.page_a, "c3_meta_title", "Oud", "Nieuw")
+        self.sync(site_changes_adapter)
+        card = self.card_id(source="site_changes")
+        faq_key = issue_source_key("c3_faq", url_key(PAGE_A))
+        with self.Session() as db:
+            db.get(WorkItem, card).scope_keys = [faq_key]
+            db.commit()
+        with self.assertRaises(WorkQueueConflict) as caught:
+            self.act(site_changes_adapter, "complete", card)
+        self.assertIn("nog 1 punt open", str(caught.exception))
+
+    def test_removed_page_card_suppresses_its_points(self):
+        self.content_issue("c3_faq", PAGE_A)
+        self.add_suggestion(self.page_a, "c3_meta_title", "Oud", "Nieuw")
+        self.sync(site_changes_adapter)
+        card = self.card_id(source="site_changes")
+        with self.Session() as db:
+            row = db.get(WorkItem, card)
+            site_changes_adapter.dismiss(db, row, USER, NOW)
+            mark_removed(row, NOW)
+            db.commit()
+        self.assertEqual(self.sync(site_changes_adapter).created, 0)
+        # Een nieuw punt op dezelfde pagina komt wel terug, alleen dat punt.
+        self.content_issue("c3_local", PAGE_A)
+        self.assertEqual(self.sync(site_changes_adapter).created, 1)
+        with self.Session() as db:
+            [new] = db.query(WorkItem).filter(WorkItem.status == "kans").all()
+            self.assertEqual([item["title"] for item in new.items], [ISSUE_TYPES["c3_local"]["label"]])
 
 
 # --- samenspel met de kern ---------------------------------------------------------------

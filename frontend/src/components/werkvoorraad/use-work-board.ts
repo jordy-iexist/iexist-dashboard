@@ -95,6 +95,7 @@ function toCard(detail: WorkCardDetail): WorkCard {
     done_at: detail.done_at,
     created_at: detail.created_at,
     proposal: detail.proposal ?? null,
+    points: detail.points ?? null,
   }
 }
 

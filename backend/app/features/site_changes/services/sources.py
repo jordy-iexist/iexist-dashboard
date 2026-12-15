@@ -5,7 +5,9 @@
    bij dezelfde (issue_type, url_key) in meer scans wint de nieuwste.
 3. Schema: een samenvatting van `LaunchScanPage.schema_suggestion` per pagina.
 
-Pagina's worden samengevoegd op `url_key()`.
+Pagina's worden samengevoegd op `url_key()`. Voor de werkvoorraad en de voorstellen zijn er twee
+lichtere ingangen: `suggestion_entries` (alleen de AI-voorstellen) en `content_entries` (de
+AI-voorstellen plus de actiepunten `c3_*` met een URL uit de laatste voltooide fase 3-scan).
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, load_only
 
 from app.db.models import (
@@ -337,6 +340,48 @@ def suggestion_entries(db: Session, customer_id: str) -> tuple[dict[str, PageInf
         .filter(SiteChange.customer_website_id == customer_id, SiteChange.source_kind == KIND_SUGGESTION)
         .all()
     )
+    for row in rows:
+        pages.setdefault(row.url_key, PageInfo(url=row.page_url, path=path_of(row.page_url)))
+    return pages, merge_entries(items, rows)
+
+
+# Actiepunten van fase 3 (checklistpunten) beginnen met dit voorvoegsel.
+CONTENT_ISSUE_PREFIX = "c3_"
+
+
+def is_content_issue_type(issue_type: str | None) -> bool:
+    """Of een issue_type een fase 3-checklistpunt is (`c3_*`)."""
+    return bool(issue_type) and str(issue_type).startswith(CONTENT_ISSUE_PREFIX)
+
+
+def is_ai_issue(row: LaunchScanIssue) -> bool:
+    """Spiegel van een AI-voorstel (`content_rebuild.sync_suggestion_issues`)."""
+    return isinstance(row.details, dict) and row.details.get("source") == "ai"
+
+
+def content_entries(db: Session, customer_id: str) -> tuple[dict[str, PageInfo], list[Entry]]:
+    """De fase 3-punten per pagina (voor de paginakaart in de werkvoorraad en het voorstel).
+
+    Zoals `suggestion_entries`, plus de actiepunten `c3_*` met een URL uit dezelfde laatste
+    voltooide fase 3-scan (via `_issue_items`) en de rijen met een beslissing over die
+    actiepunten. AI-spiegels zitten in de bron (`SourceItem.issues`); de aanroeper beslist of
+    een actiepunt meetelt.
+    """
+    pages: dict[str, PageInfo] = {}
+    items: dict[str, SourceItem] = {}
+    content_scan = latest_completed_scan(db, customer_id, 3)
+    if content_scan is not None:
+        items = _suggestion_items(db, content_scan, None, pages)
+        issue_pages: dict[str, PageInfo] = {}
+        for key, item in _issue_items(db, [content_scan], None, issue_pages).items():
+            if is_content_issue_type(item.type_key):
+                items[key] = item
+                pages.setdefault(item.url_key, issue_pages[item.url_key])
+    issue_keys = sorted(key for key, item in items.items() if item.source_kind == KIND_ISSUE)
+    condition = SiteChange.source_kind == KIND_SUGGESTION
+    if issue_keys:
+        condition = or_(condition, and_(SiteChange.source_kind == KIND_ISSUE, SiteChange.source_key.in_(issue_keys)))
+    rows = db.query(SiteChange).filter(SiteChange.customer_website_id == customer_id, condition).all()
     for row in rows:
         pages.setdefault(row.url_key, PageInfo(url=row.page_url, path=path_of(row.page_url)))
     return pages, merge_entries(items, rows)

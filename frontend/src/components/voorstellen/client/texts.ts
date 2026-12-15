@@ -23,6 +23,12 @@ export type ClientTexts = {
   yourComment: string
   /** Kop boven de onderdelen op de bevestiging. */
   choicesPerItem: string
+  /** Knop boven de punten van een pagina: elk punt akkoord. */
+  allAgree: string
+  /** Uitleg onder "Wat we op deze pagina aanpassen". */
+  pointsHint: string
+  /** Vraag bij de keuzeknoppen van één punt. */
+  pointQuestion: string
 }
 
 export function clientTexts(address: Address): ClientTexts {
@@ -57,8 +63,8 @@ export function clientTexts(address: Address): ClientTexts {
       {
         title: "Kies per onderdeel",
         text: u
-          ? "Akkoord, niet akkoord of een vraag. Uw keuze wordt meteen bewaard."
-          : "Akkoord, niet akkoord of een vraag. Je keuze wordt meteen bewaard.",
+          ? "Akkoord, niet akkoord of een vraag; bij een pagina per punt. Uw keuze wordt meteen bewaard."
+          : "Akkoord, niet akkoord of een vraag; bij een pagina per punt. Je keuze wordt meteen bewaard.",
       },
       {
         title: u ? "Verstuur uw keuzes" : "Verstuur je keuzes",
@@ -77,6 +83,11 @@ export function clientTexts(address: Address): ClientTexts {
     },
     yourComment: u ? "Uw opmerking:" : "Je opmerking:",
     choicesPerItem: u ? "Uw keuzes per onderdeel" : "Je keuzes per onderdeel",
+    allAgree: "Alles akkoord",
+    pointsHint: u
+      ? "Kies per punt. Met “Alles akkoord” zet u alle punten in één keer op akkoord."
+      : "Kies per punt. Met “Alles akkoord” zet je alle punten in één keer op akkoord.",
+    pointQuestion: "Mogen we dit punt doorvoeren?",
   }
 }
 
@@ -103,10 +114,21 @@ export const STATUS_LABELS: Record<ProposalChoice, string> = {
 
 export const PENDING_LABEL = "Nog niet beoordeeld"
 
-/** "Nog 3 onderdelen beoordelen." of "" als alles beoordeeld is. */
-export function missingRatingsText(pending: number): string {
-  if (pending <= 0) return ""
-  return pending === 1 ? "Nog 1 onderdeel beoordelen." : `Nog ${pending} onderdelen beoordelen.`
+/**
+ * "Nog 3 onderdelen beoordelen.", "Nog 2 punten beoordelen." of "Nog 1 onderdeel en 2 punten
+ * beoordelen."; "" als alles beoordeeld is. Punten zijn die van onderdelen met punten (pagina's).
+ */
+export function missingRatingsText(pendingItems: number, pendingPoints = 0): string {
+  const parts = [
+    pendingItems > 0 ? onderdelenText(pendingItems) : "",
+    pendingPoints > 0 ? (pendingPoints === 1 ? "1 punt" : `${pendingPoints} punten`) : "",
+  ].filter(Boolean)
+  return parts.length > 0 ? `Nog ${parts.join(" en ")} beoordelen.` : ""
+}
+
+/** "2 van 3 punten beoordeeld" (voortgang binnen een onderdeel met punten). */
+export function pointsProgressText(chosen: number, total: number): string {
+  return `${chosen} van ${total} ${total === 1 ? "punt" : "punten"} beoordeeld`
 }
 
 /** "4 van 8 beoordeeld" */

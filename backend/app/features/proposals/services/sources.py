@@ -14,7 +14,10 @@ Per bron (zie hoe `work_queue/services/sources_*.py` de `ref` per item vult):
 - search_console: per voorbeeld de getallen uit `ref` (zoekopdracht, positie, vertoningen,
   klikken, gemiste klikken, advies) en title en meta description uit `LaunchScanPage` als een
   scan van de klant die pagina heeft;
-- site_changes: per voorbeeld de huidige en voorgestelde tekst uit `suggestion_entries`;
+- site_changes (paginakaart): geen voorbeelden maar de gekozen punten (`points`, hooguit
+  `MAX_POINTS`; `MAX_EXAMPLES` geldt hier niet), elk met soort (actiepunt, tekstvoorstel of
+  sectie), huidige en voorgestelde tekst en bij een actiepunt het probleem en het advies, uit
+  `content_entries`. Zonder keuze tellen alle punten op de kaart;
 - manual: titel, notitie en soort.
 
 Ontbreekt de bronrij, dan blijven titel en soort van de kaart over. `collect_facts` vangt een
@@ -42,7 +45,9 @@ from app.db.models import (
 from app.features.customers.search_console_insights import ADVICE as SEARCH_CONSOLE_ADVICE
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.scan_recovery import as_utc
-from app.features.site_changes.services.sources import path_of, suggestion_entries
+from app.features.proposals.services.state import MAX_POINTS
+from app.features.site_changes.services.changes import KIND_ISSUE
+from app.features.site_changes.services.sources import content_entries, path_of
 from app.features.work_queue.services.types import (
     SOURCE_ANALYSIS,
     SOURCE_MANUAL,
@@ -93,9 +98,21 @@ class Example:
 
 
 @dataclass
+class PointFacts:
+    """Eén gekozen punt van een paginakaart: de itemsleutel, de groep (scan, suggestion,
+    section), een label en de feiten erbij."""
+
+    key: str
+    group: str
+    label: str
+    facts: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
 class CardFacts:
     """De feiten van één kaart voor de opdracht. `source` en `kind` zoals op de kaart;
-    `item_count` is het totaal, `examples` hooguit `MAX_EXAMPLES` daarvan."""
+    `item_count` is het totaal, `examples` hooguit `MAX_EXAMPLES` daarvan. `points` alleen bij
+    een paginakaart (dan is `item_count` het aantal gekozen punten)."""
 
     source: str
     kind: str
@@ -103,6 +120,7 @@ class CardFacts:
     item_count: int = 0
     facts: list[tuple[str, str]] = field(default_factory=list)
     examples: list[Example] = field(default_factory=list)
+    points: list[PointFacts] = field(default_factory=list)
 
 
 # --- hulpjes ------------------------------------------------------------------------
@@ -281,28 +299,58 @@ def _search_console(db: Session, card: WorkItem, facts: CardFacts) -> None:
         facts.examples.append(example)
 
 
-def _site_changes(db: Session, card: WorkItem, facts: CardFacts) -> None:
+# Groep van een punt → soort in woorden voor het model.
+POINT_KINDS: dict[str, str] = {
+    "scan": "verbeterpunt uit onze controle",
+    "suggestion": "tekstvoorstel",
+    "section": "herschreven sectie",
+}
+
+
+def _site_changes(db: Session, card: WorkItem, facts: CardFacts, point_keys: list[str] | None = None) -> None:
+    """De gekozen punten van een paginakaart (`point_keys`; zonder: alle items op de kaart)."""
     items = _items(card)
-    keys = [str(item.get("key")) for item in items if item.get("key")]
     if items and items[0].get("url"):
         _add(facts.facts, "pagina", path_of(str(items[0]["url"])))
+    by_item = {str(item.get("key")): item for item in items if item.get("key")}
+    keys = list(dict.fromkeys(point_keys)) if point_keys else list(by_item)
+    keys = keys[:MAX_POINTS]
+    facts.item_count = len(keys)
     if not keys:
         return
-    _pages, entries = suggestion_entries(db, card.customer_website_id)
+    _pages, entries = content_entries(db, card.customer_website_id)
     by_key = {entry.key: entry for entry in entries}
     for key in keys:
+        item = by_item.get(key) or {}
         entry = by_key.get(key)
+        group = str(_ref(item).get("group") or ("scan" if entry is not None and entry.kind == KIND_ISSUE
+                                                 else "suggestion"))
         if entry is None:
+            # Bron weg (bijv. intussen afgerond): alleen wat op de kaart staat.
+            point = PointFacts(key=key, group=group, label=_text(item.get("title"), 200) or "Punt")
+            _add(point.facts, "soort", POINT_KINDS.get(group, ""))
+            facts.points.append(point)
             continue
-        label = entry.field("item_label") or entry.field("title") or "Tekstvoorstel"
-        example = Example(label=_text(label, 200))
-        _add(example.facts, "onderdeel", entry.field("title"))
-        _add(example.facts, "huidige tekst", entry.field("current_value"))
-        _add(example.facts, "voorgestelde tekst", entry.field("approved_value") or entry.field("proposed_value"))
-        _add(example.facts, "waarom", entry.field("rationale"))
-        facts.examples.append(example)
-        if len(facts.examples) >= MAX_EXAMPLES:
-            break
+        if entry.kind == KIND_ISSUE:
+            label = entry.field("item_label") or entry.field("title") or "Verbeterpunt"
+            point = PointFacts(key=key, group=group, label=_text(label, 200))
+            _add(point.facts, "soort", POINT_KINDS.get(group, ""))
+            _add(point.facts, "probleem", entry.field("description") or entry.field("title"))
+            _add(point.facts, "advies", entry.field("rationale"))
+            issues = entry.source.issues if entry.source is not None else []
+            row = _newest_row([issue for issue in issues
+                               if not (isinstance(issue.details, dict) and issue.details.get("source") == "ai")])
+            if row is not None:
+                point.facts.extend(detail_facts(row.details))
+        else:
+            label = entry.field("title") or entry.field("item_label") or "Tekstvoorstel"
+            point = PointFacts(key=key, group=group, label=_text(label, 200))
+            _add(point.facts, "soort", POINT_KINDS.get(group, ""))
+            _add(point.facts, "onderdeel", entry.field("item_label"))
+            _add(point.facts, "huidige tekst", entry.field("current_value"))
+            _add(point.facts, "voorgestelde tekst", entry.field("approved_value") or entry.field("proposed_value"))
+            _add(point.facts, "waarom", entry.field("rationale"))
+        facts.points.append(point)
 
 
 def _manual(card: WorkItem, facts: CardFacts) -> None:
@@ -317,8 +365,9 @@ def fallback_facts(title: str | None, kind: str | None, source: str = "") -> Car
     return CardFacts(source=source, kind=kind or "", title=title or "")
 
 
-def card_facts(db: Session, card: WorkItem) -> CardFacts:
-    """De feiten van één kaart uit zijn bron (zie de module-uitleg). Kan een fout gooien."""
+def card_facts(db: Session, card: WorkItem, point_keys: list[str] | None = None) -> CardFacts:
+    """De feiten van één kaart uit zijn bron (zie de module-uitleg). `point_keys`: de gekozen
+    punten van een paginakaart (zonder: alle). Kan een fout gooien."""
     facts = CardFacts(source=card.source, kind=card.kind or "", title=card.title or "",
                       item_count=int(card.item_count or 0))
     if card.source == SOURCE_SCAN:
@@ -328,22 +377,24 @@ def card_facts(db: Session, card: WorkItem) -> CardFacts:
     elif card.source == SOURCE_SEARCH_CONSOLE:
         _search_console(db, card, facts)
     elif card.source == SOURCE_SITE_CHANGES:
-        _site_changes(db, card, facts)
+        _site_changes(db, card, facts, point_keys)
     elif card.source == SOURCE_MANUAL:
         _manual(card, facts)
     return facts
 
 
-def collect_facts(db: Session, cards: Iterable[tuple[str, WorkItem | None, str, str]]) -> dict[str, CardFacts]:
-    """Sleutel → feiten, voor (sleutel, kaart of None, titel, soort). Zonder kaart, of bij een
-    fout in de bron, de terugval op titel en soort. Een fout wordt gelogd en teruggedraaid."""
+def collect_facts(db: Session, cards: Iterable[tuple]) -> dict[str, CardFacts]:
+    """Sleutel → feiten, voor (sleutel, kaart of None, titel, soort[, gekozen punten]). Zonder
+    kaart, of bij een fout in de bron, de terugval op titel en soort. Een fout wordt gelogd en
+    teruggedraaid."""
     result: dict[str, CardFacts] = {}
-    for key, card, title, kind in cards:
+    for key, card, title, kind, *rest in cards:
+        point_keys = rest[0] if rest else None
         if card is None:
             result[key] = fallback_facts(title, kind)
             continue
         try:
-            result[key] = card_facts(db, card)
+            result[key] = card_facts(db, card, point_keys)
         except Exception:  # noqa: BLE001 - één kaart mag het voorstel niet laten mislukken
             logger.exception("Voorstel: feiten van kaart %s niet gelezen; terugval op titel en soort", card.id)
             db.rollback()
@@ -351,4 +402,4 @@ def collect_facts(db: Session, cards: Iterable[tuple[str, WorkItem | None, str, 
     return result
 
 
-__all__ = ["MAX_EXAMPLES", "CardFacts", "Example", "card_facts", "collect_facts", "fallback_facts"]
+__all__ = ["MAX_EXAMPLES", "CardFacts", "Example", "PointFacts", "card_facts", "collect_facts", "fallback_facts"]

@@ -14,10 +14,21 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Base, CustomerWebsite, Proposal, ProposalItem, WorkItem
+from app.db.models import (
+    Base,
+    CustomerWebsite,
+    LaunchContentPage,
+    LaunchContentSuggestion,
+    LaunchScan,
+    LaunchScanIssue,
+    Proposal,
+    ProposalItem,
+    WorkItem,
+)
 from app.features.proposals.services import agent
-from app.features.proposals.services.agent import PointOut, ProposalOut
+from app.features.proposals.services.agent import PagePointOut, PointOut, ProposalItemsOut, ProposalOut
 from app.features.proposals.worker import write as worker
+from app.features.work_queue.services.sources_site_changes import site_changes_adapter
 from app.services.anthropic.client import AnthropicResult, AnthropicServiceError
 
 USER = "user-1"
@@ -227,6 +238,135 @@ class WriteTaskTest(_Base):
             worker.write_proposal_task.run(proposal_id)
         updated = seen[0] if seen[0].tzinfo else seen[0].replace(tzinfo=timezone.utc)
         self.assertGreater(updated, old)
+
+
+class PageCardTest(_Base):
+    """Paginakaart: alleen de gekozen punten in de opdracht, `points` opgeslagen, één onderdeel
+    opnieuw schrijven."""
+
+    def setUp(self):
+        super().setUp()
+        self.parse.side_effect = self.page_reply
+        with self.Session() as db:
+            scan = str(uuid.uuid4())
+            db.add(LaunchScan(id=scan, customer_website_id=self.customer_id, phase=3, status="completed",
+                              base_url="https://www.klant.nl/", created_by=USER, created_at=_now(),
+                              updated_at=_now(), completed_at=_now()))
+            page = str(uuid.uuid4())
+            db.add(LaunchContentPage(id=page, scan_id=scan, url="https://www.klant.nl/seo/", path="/seo/",
+                                     title="SEO", created_at=_now()))
+            db.add(LaunchContentSuggestion(
+                id=str(uuid.uuid4()), scan_id=scan, customer_website_id=self.customer_id, content_page_id=page,
+                item_key="c3_meta_title", agent="content", title="Meta title herschrijven", current_value="SEO | Klant",
+                proposed_value="SEO-bureau | Klant", status="open", created_at=_now(), updated_at=_now()))
+            db.add(LaunchScanIssue(
+                id=str(uuid.uuid4()), scan_id=scan, issue_type="c3_faq", category="content", severity="middel",
+                title="Geen FAQ – /seo/", description="Geen FAQ gevonden.", recommendation="Voeg een FAQ toe.",
+                url="https://www.klant.nl/seo/", status="open", created_at=_now(), updated_at=_now()))
+            db.commit()
+            [group] = site_changes_adapter.collect(db, {self.customer_id})
+            self.page_card = str(uuid.uuid4())
+            db.add(WorkItem(id=self.page_card, customer_website_id=self.customer_id, source="site_changes",
+                            group_key=group.group_key, active_key=group.group_key, status="voorstel",
+                            kind="content", title=group.title, severity=group.severity, item_count=len(group.items),
+                            items=[item.as_dict() for item in group.items], position=1.0,
+                            created_at=_now(), updated_at=_now()))
+            db.commit()
+            self.keys = [item.key for item in group.items]  # [scan (FAQ), suggestion (titel)]
+
+    def page_reply(self, **kwargs):
+        prompt = kwargs["prompt"]
+        count = prompt.count("\ncategorie: ")
+        items = []
+        for i in range(1, count + 1):
+            points = [PagePointOut(id=f"P{n}", label=f"Punt P{n}", current_text="", proposed_text="",
+                                   approach="We passen dit aan.")
+                      for n in range(1, 10) if f"- P{n} " in prompt] if "punten (" in prompt else []
+            items.append(PointOut(id=f"K{i}", title="Nieuwe titel", description="We doen dit.", current_text="Nu",
+                                  proposed_text="Straks", impact="Meer klikken.", points=points))
+        parsed = (ProposalItemsOut(items=items) if kwargs["output_model"] is ProposalItemsOut
+                  else ProposalOut(intro="Dit voorstel gaat over je website.", items=items))
+        return AnthropicResult(parsed=parsed, usage=USAGE, model="claude-sonnet-5-5")
+
+    def add_page_proposal(self, status="writing", point_keys=None):
+        proposal_id, item_ids = self.add_proposal(status=status, cards=1)
+        with self.Session() as db:
+            item = ProposalItem(id=str(uuid.uuid4()), proposal_id=proposal_id, work_item_id=self.page_card,
+                                position=2, category="content", title="Content verbeteren /seo/",
+                                point_keys=point_keys, created_at=_now(), updated_at=_now())
+            db.add(item)
+            db.commit()
+            return proposal_id, [*item_ids, item.id]
+
+    def test_only_chosen_points_in_prompt_and_points_saved(self):
+        proposal_id, (manual_item, page_item) = self.add_page_proposal(point_keys=[self.keys[1]])
+        worker.write_proposal_task.run(proposal_id)
+
+        prompt = self.parse.call_args.kwargs["prompt"]
+        self.assertIn("- P1 Meta title herschrijven", prompt)
+        self.assertIn("voorgestelde tekst: SEO-bureau | Klant", prompt)
+        self.assertNotIn("FAQ", prompt)
+        self.assertEqual(self.proposal(proposal_id).status, "concept")
+        manual, page = self.items(proposal_id)
+        self.assertIsNone(manual.points)
+        self.assertEqual(manual.current_text, "Nu")
+        self.assertEqual((page.current_text, page.proposed_text), ("", ""))
+        self.assertEqual(page.points, [{"key": self.keys[1], "label": "Punt P1", "current_text": "",
+                                        "proposed_text": "", "approach": "We passen dit aan."}])
+
+    def test_without_choice_uses_scope_of_card(self):
+        with self.Session() as db:
+            db.get(WorkItem, self.page_card).scope_keys = [self.keys[0]]
+            db.commit()
+        proposal_id, _ = self.add_page_proposal()
+        worker.write_proposal_task.run(proposal_id)
+        prompt = self.parse.call_args.kwargs["prompt"]
+        self.assertIn("advies: Voeg een FAQ toe.", prompt)
+        self.assertNotIn("Meta title herschrijven", prompt)
+
+    def test_rewrite_one_item_keeps_intro_and_other_items(self):
+        proposal_id, (manual_item, page_item) = self.add_page_proposal(status="concept", point_keys=self.keys)
+        with self.Session() as db:
+            proposal = db.get(Proposal, proposal_id)
+            proposal.status, proposal.intro = "writing", "Eigen inleiding."
+            proposal.warning = 'Claude schreef niets bij "Content verbeteren /seo/". Vul dit zelf in.\nAndere regel.'
+            proposal.ai_usage = {"calls": 1, "input_tokens": 5, "output_tokens": 5, "cost_usd": 0.5}
+            manual = db.get(ProposalItem, manual_item)
+            manual.description, manual.choice = "Handmatig bewerkt.", "akkoord"
+            db.get(ProposalItem, page_item).choice = "vraag"
+            db.commit()
+
+        worker.write_proposal_task.run(proposal_id, [page_item])
+
+        kwargs = self.parse.call_args.kwargs
+        self.assertIs(kwargs["output_model"], ProposalItemsOut)
+        self.assertNotIn("Kaart 1", kwargs["prompt"])
+        row = self.proposal(proposal_id)
+        self.assertEqual((row.status, row.intro, row.warning), ("concept", "Eigen inleiding.", "Andere regel."))
+        self.assertEqual(row.ai_usage["calls"], 2)
+        manual, page = self.items(proposal_id)
+        self.assertEqual((manual.description, manual.choice), ("Handmatig bewerkt.", "akkoord"))
+        self.assertEqual((page.title, page.choice), ("Nieuwe titel", None))
+        self.assertEqual([p["key"] for p in page.points], self.keys)
+
+    def test_failed_item_rewrite_goes_back_to_concept(self):
+        proposal_id, (_manual, page_item) = self.add_page_proposal(status="writing", point_keys=self.keys)
+        with self.Session() as db:
+            db.get(Proposal, proposal_id).warning = "Oude regel."
+            db.commit()
+        self.parse.side_effect = AnthropicServiceError("Anthropic-limiet bereikt.", "rate_limited")
+        worker.write_proposal_task.run(proposal_id, [page_item])
+        row = self.proposal(proposal_id)
+        self.assertEqual(row.status, "concept")
+        self.assertIsNone(row.error_message)
+        self.assertEqual(row.warning, f"{worker.PARTIAL_PREFIX}Claude gaf een fout: Anthropic-limiet bereikt.\n"
+                                      "Oude regel.")
+
+    def test_item_rewrite_of_removed_item_just_returns_to_concept(self):
+        proposal_id, _ = self.add_page_proposal(status="writing")
+        worker.write_proposal_task.run(proposal_id, [str(uuid.uuid4())])
+        self.assertEqual(self.proposal(proposal_id).status, "concept")
+        self.parse.assert_not_called()
 
 
 class RegistrationTest(unittest.TestCase):

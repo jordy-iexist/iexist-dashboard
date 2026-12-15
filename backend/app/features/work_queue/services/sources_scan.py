@@ -1,6 +1,10 @@
 """Bron 'scan' van de werkvoorraad: actiepunten uit de SEO/GEO-scan, één groep per klant per
 `issue_type`.
 
+Fase 3-punten (`c3_*`) met een URL staan hier niet: die staan op de paginakaart "Content
+verbeteren /pad" van de bron 'site_changes' (`sources_site_changes.py`). De sitebrede `c3_*`-punten
+(zonder URL) blijven hier, op de kaart per soort.
+
 Bronscans per klant: de laatste voltooide scan van fase 1, 2, 3 en 4 plus de monitor-scan. De
 monitor-scan is één doorlopende rij die bij elke run even op 'inventory' en daarna weer op
 'completed' gaat, terwijl zijn actiepunten blijven staan; hij telt mee zodra hij één keer voltooid
@@ -12,7 +16,8 @@ sitebreed en heeft itemsleutel `SITE_KEY`. Ze is open als de nieuwste rij (op `c
 'open' is en geen enkele rij in de bronscans 'doorgezet' is of een Monday-koppeling heeft. Niet
 mee tellen:
 - rijen met `details.source == "ai"`: spiegels van AI-voorstellen (`content_rebuild.
-  sync_suggestion_issues`), die al op de Aanpassingen-kaart staan;
+  sync_suggestion_issues`), die al op de paginakaart staan;
+- rijen `c3_*` met een URL (zie boven);
 - een sitebrede bevinding uit een checklistpunt (geo_*, c3_*, c4_*) als het checklistpunt van
   die klant (fase 4: van die ronde) in Monday staat (`LaunchChecklistState.external_item_id`):
   een checklist-push in fase 3 en 4 koppelt het actiepunt zelf niet.
@@ -36,7 +41,7 @@ from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.scan_recovery import as_utc
-from app.features.site_changes.services.sources import absolute_url, path_of
+from app.features.site_changes.services.sources import absolute_url, is_content_issue_type, path_of
 from app.features.work_queue.services.cards import fingerprint_of
 from app.features.work_queue.services.types import (
     EFFORT_LARGE,
@@ -169,7 +174,8 @@ def _source_scans(db: Session, customer_ids: set[str] | None) -> dict[str, _Scan
 def _findings(
     db: Session, customer_ids: set[str] | None, issue_type: str | None = None,
 ) -> dict[tuple[str, str, str], _Finding]:
-    """Alle bevindingen in de bronscans (zonder AI-spiegels), op (klant, issue_type, sleutel)."""
+    """Alle bevindingen in de bronscans (zonder AI-spiegels en zonder `c3_*` met een URL), op
+    (klant, issue_type, sleutel)."""
     scans = _source_scans(db, customer_ids)
     if not scans:
         return {}
@@ -186,6 +192,8 @@ def _findings(
     for row in query.all():
         if row.detail_source == "ai":
             continue
+        if row.url and is_content_issue_type(row.issue_type):
+            continue  # staat op de paginakaart (bron 'site_changes')
         scan = scans[row.scan_id]
         key = url_key(absolute_url(row.url, scan.base_url)) if row.url else SITE_KEY
         finding_id = (scan.customer_id, row.issue_type, key)

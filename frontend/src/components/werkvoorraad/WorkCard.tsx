@@ -11,15 +11,19 @@ import { AssigneeAvatar, KindBadge } from "@/components/werkvoorraad/parts"
 import { MAX_PROPOSAL_CARDS, PROPOSAL_STATUS_LABELS, proposalHref } from "@/lib/proposals"
 import {
   cardMeta,
+  cardPointsLine,
   isOpportunityStatus,
   type WorkCard as WorkCardData,
   type WorkCardProposal,
 } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
-/** Titel met het aantal erachter: "Meta description ontbreekt – 14 pagina's". */
-export function cardTitle(card: Pick<WorkCardData, "title" | "item_count" | "unit">): string {
-  if (card.item_count <= 0) return card.title
+/**
+ * Titel met het aantal erachter: "Meta description ontbreekt – 14 pagina's". Een paginakaart
+ * ("Content verbeteren /pad") houdt de aantallen in de subregel (`cardPointsLine`).
+ */
+export function cardTitle(card: Pick<WorkCardData, "title" | "item_count" | "unit"> & { points?: WorkCardData["points"] }): string {
+  if (card.item_count <= 0 || card.points) return card.title
   return card.unit ? `${card.title} – ${card.item_count} ${card.unit}` : `${card.title} – ${card.item_count}`
 }
 
@@ -113,6 +117,7 @@ export const WorkCard = memo(function WorkCard({
   onToggle?: (cardId: string) => void
 }) {
   const title = cardTitle(card)
+  const pointsLine = cardPointsLine(card)
   const done = card.status === "done"
   const opportunity = isOpportunityStatus(card.status)
   const proposal = card.proposal ?? null
@@ -184,6 +189,11 @@ export const WorkCard = memo(function WorkCard({
           <p className="mt-2 line-clamp-2 text-sm leading-snug font-semibold break-words" title={title}>
             {title}
           </p>
+          {pointsLine && (
+            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground" title={pointsLine}>
+              {pointsLine}
+            </p>
+          )}
           <p className="mt-0.5 truncate text-xs text-muted-foreground" title={card.customer_name}>
             {card.customer_name}
           </p>

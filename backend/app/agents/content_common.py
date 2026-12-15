@@ -117,7 +117,8 @@ def page_brief(page: LaunchContentPage, *, customer_name: str, body: bool = True
         text = page.body_text or ""
         if len(text) > MAX_BODY_CHARS:
             text = text[:MAX_BODY_CHARS] + "\n…(ingekort)"
-        lines.append("Inhoud van de pagina (markdown; # = koppen, - = opsommingen):")
+        lines.append("Inhoud van de pagina (markdown; # = koppen, - = opsommingen, "
+                     "» = herhaalde blokken zoals reviews, cases en sliders):")
         lines.append("<<<")
         lines.append(text or "(geen tekst gevonden)")
         lines.append(">>>")

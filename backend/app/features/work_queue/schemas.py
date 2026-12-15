@@ -23,6 +23,19 @@ class WorkCardProposal(BaseModel):
     open_question: bool = False
 
 
+class CardPoints(BaseModel):
+    """Aantallen op een paginakaart per groep, en binnen de scope (de gekozen punten)."""
+
+    # Actiepunten uit de fase 3-scan.
+    scan: int = 0
+    # AI-tekstvoorstellen.
+    suggestion: int = 0
+    # Overgenomen secties (Verbeteren).
+    section: int = 0
+    # Open punten binnen de scope; null zonder scope (dan telt alles, `item_count`).
+    in_scope: int | None = None
+
+
 class Card(BaseModel):
     id: str
     customer_id: str
@@ -49,6 +62,8 @@ class Card(BaseModel):
     created_at: datetime
     # Alleen voor een kaart in een open onderdeel van een voorstel; anders null.
     proposal: WorkCardProposal | None = None
+    # Alleen bij een paginakaart (bron site_changes); anders null.
+    points: CardPoints | None = None
 
 
 class CardItem(BaseModel):
@@ -57,6 +72,8 @@ class CardItem(BaseModel):
     url: str | None = None
     path: str | None = None
     severity: str | None = None
+    # Alleen bij een paginakaart: scan, suggestion of section (`ref.group`); anders null.
+    group: Literal["scan", "suggestion", "section"] | None = None
 
 
 class ScanLink(BaseModel):
@@ -82,6 +99,10 @@ class SiteChangesLink(BaseModel):
     source: Literal["site_changes"] = "site_changes"
     customer_id: str
     url: str
+    # `LaunchContentPage.id` in de laatste voltooide fase 3-scan met dezelfde `url_key`, voor de
+    # contentpagina (`livegang/seo-geo/{customer_id}/content/pagina/{content_page_id}`); null =
+    # niet gevonden, dan linkt de kaart naar Aanpassingen.
+    content_page_id: str | None = None
 
 
 SourceLink = Annotated[
@@ -93,6 +114,9 @@ SourceLink = Annotated[
 class CardDetail(Card):
     note: str | None = None
     items: list[CardItem] = Field(default_factory=list)
+    # Gekozen itemsleutels uit een voorstel (paginakaart); null = alle punten. Items buiten de
+    # scope blijven open als kans en komen na Klaar terug op een nieuwe kaart.
+    scope_keys: list[str] | None = None
     # Waar de bron staat; null bij een eigen taak.
     source_link: SourceLink | None = None
     done_by_name: str | None = None

@@ -239,12 +239,19 @@ export function countWords(text: string): number {
 
 /**
  * De hele tekst van de pagina met de voorstellen erin (afgewezen voorstellen niet), als markdown:
- * intro met `#`, secties met `##`, nieuwe secties onderaan.
+ * intro met `#`, secties met `##`, nieuwe secties onderaan. Herhaalde blokken (`block`) ongewijzigd,
+ * met de kop van hun sectie als die sectie zelf geen eigen tekst had (dan staat hij niet in de lijst).
  */
 export function fullText(sections: PageSection[], newSections: { suggestion: ContentSuggestion | null; topic: string }[]): string {
   const block = (prefix: string, heading: string | null, text: string) =>
     [heading ? `${prefix}${heading}` : null, text.trim()].filter(Boolean).join("\n\n")
-  const parts = sections.map((section) => {
+  const parts = sections.map((section, index) => {
+    if (section.kind === "block") {
+      const owner = section.key.replace(/-blok$/, "")
+      const ownerListed = sections[index - 1]?.key === owner
+      const prefix = owner === "intro" ? "# " : "## "
+      return block(prefix, ownerListed || owner === "whole" ? null : section.heading, section.text)
+    }
     const prefix = section.kind === "intro" ? "# " : section.kind === "h2" ? "## " : ""
     if (isRewritten(section.suggestion)) {
       const details = rewriteDetails(section.suggestion)

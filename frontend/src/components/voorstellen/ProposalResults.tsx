@@ -2,14 +2,16 @@
 
 // Reacties van de klant op een voorstel (Figma 137:6140): regel met verzonden/beantwoord, vier
 // tegels en per onderdeel de keuze, de opmerking, het vervolg (waar de kaart nu staat, of de
-// afhandeling van een Vraag) en de specialist. Het interne scherm toont dit bij status `answered`
-// en voert `onResolve` uit.
+// afhandeling van een Vraag) en de specialist. Een onderdeel met punten (pagina) heeft onder zijn
+// regel een regel per punt met de keuze, de opmerking en de afhandeling van een vraag per punt.
+// Het interne scherm toont dit bij status `answered` en voert `onResolve`/`onResolvePoint` uit.
 
+import { Fragment } from "react"
 import { Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ChoicePill } from "@/components/voorstellen/client/ProposalItemCard"
-import type { ProposalDetail } from "@/lib/proposals"
+import { pointOutcome, pointsAgreedText, type ProposalDetail, type ProposalPointText } from "@/lib/proposals"
 import { STATUS_LABELS } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
@@ -18,8 +20,15 @@ type Item = ProposalDetail["items"][number]
 
 type Props = {
   proposal: ProposalDetail
-  busyItemId: string | null
+  /** Onderdeel-id, of `pointBusyId(onderdeel, punt)` bij een punt, waarvan de afhandeling loopt. */
+  busyId: string | null
   onResolve: (itemId: string, resolution: Resolution) => void
+  onResolvePoint: (itemId: string, pointKey: string, resolution: Resolution) => void
+}
+
+/** Id voor `busyId` bij de afhandeling van één punt. */
+export function pointBusyId(itemId: string, pointKey: string): string {
+  return `${itemId}::${pointKey}`
 }
 
 const RESOLUTION_LABELS: Record<Resolution, string> = {
@@ -94,6 +103,39 @@ function cardLocation(item: Item): string {
   return STATUS_LABELS[card.status] ?? card.status
 }
 
+function ResolveButtons({
+  label,
+  busy,
+  onResolve,
+}: {
+  label: string
+  busy: boolean
+  onResolve: (resolution: Resolution) => void
+}) {
+  return (
+    <div className="flex flex-col items-start gap-1.5">
+      {(["akkoord", "niet_akkoord"] as const).map((resolution) => (
+        <Button
+          key={resolution}
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => onResolve(resolution)}
+          aria-label={`${RESOLUTION_LABELS[resolution]}: ${label}`}
+        >
+          {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
+          {RESOLUTION_LABELS[resolution]}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
+function hasPoints(item: Item): item is Item & { points: ProposalPointText[] } {
+  return Array.isArray(item.points) && item.points.length > 0
+}
+
 function FollowUp({
   item,
   busy,
@@ -103,25 +145,16 @@ function FollowUp({
   busy: boolean
   onResolve: (itemId: string, resolution: Resolution) => void
 }) {
+  const page = hasPoints(item)
   if (item.choice === "vraag" && !item.resolved_at) {
-    return (
-      <div className="flex flex-col items-start gap-1.5">
-        {(["akkoord", "niet_akkoord"] as const).map((resolution) => (
-          <Button
-            key={resolution}
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => onResolve(item.id, resolution)}
-            aria-label={`${RESOLUTION_LABELS[resolution]}: ${item.title}`}
-          >
-            {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
-            {RESOLUTION_LABELS[resolution]}
-          </Button>
-        ))}
-      </div>
-    )
+    if (page) {
+      return (
+        <p className="text-muted-foreground">
+          Handel de vragen per punt af. Daarna gaat de kaart met de akkoordpunten naar Te doen.
+        </p>
+      )
+    }
+    return <ResolveButtons label={item.title} busy={busy} onResolve={(resolution) => onResolve(item.id, resolution)} />
   }
 
   if (item.choice === "vraag" && item.resolution) {
@@ -129,7 +162,7 @@ function FollowUp({
     const at = dayMonthTime(item.resolved_at)
     return (
       <div className="space-y-0.5">
-        <p className="font-medium">{RESOLUTION_LABELS[item.resolution]}</p>
+        <p className="font-medium">{page ? "Vragen afgehandeld" : RESOLUTION_LABELS[item.resolution]}</p>
         {(by || at) && (
           <p className="text-xs text-muted-foreground">
             Vastgelegd{by ? ` door ${by}` : ""}
@@ -144,7 +177,44 @@ function FollowUp({
   return <span className={cn(!item.card && "text-muted-foreground")}>{cardLocation(item)}</span>
 }
 
-export function ProposalResults({ proposal, busyItemId, onResolve }: Props) {
+/** Vervolg van één punt: knoppen bij een open vraag, anders de afhandeling of de uitkomst. */
+function PointFollowUp({
+  item,
+  point,
+  busy,
+  onResolvePoint,
+}: {
+  item: Item
+  point: ProposalPointText
+  busy: boolean
+  onResolvePoint: (itemId: string, pointKey: string, resolution: Resolution) => void
+}) {
+  if (point.choice === "vraag" && !point.resolution) {
+    return (
+      <ResolveButtons
+        label={`${item.title}, ${point.label}`}
+        busy={busy}
+        onResolve={(resolution) => onResolvePoint(item.id, point.key, resolution)}
+      />
+    )
+  }
+  const outcome = pointOutcome(point)
+  if (!outcome) return dash
+  const text = outcome === "akkoord" ? "Gaat mee in de opdracht" : "Komt terug als kans"
+  if (point.choice !== "vraag") return <span className="text-muted-foreground">{text}</span>
+  const at = dayMonthTime(point.resolved_at)
+  return (
+    <div className="space-y-0.5">
+      <p className="font-medium">{RESOLUTION_LABELS[outcome]}</p>
+      <p className="text-xs text-muted-foreground">
+        {text}
+        {at ? ` · ${at}` : ""}
+      </p>
+    </div>
+  )
+}
+
+export function ProposalResults({ proposal, busyId, onResolve, onResolvePoint }: Props) {
   const items = [...proposal.items].sort((a, b) => a.position - b.position)
   const counts = { akkoord: 0, niet_akkoord: 0, vraag: 0 }
   for (const item of items) if (item.choice) counts[item.choice] += 1
@@ -199,22 +269,69 @@ export function ProposalResults({ proposal, busyItemId, onResolve }: Props) {
               </tr>
             </thead>
             <tbody>
-              {items.map((item, index) => (
-                <tr key={item.id} className="border-b last:border-b-0">
-                  <td className={cn(td, "text-muted-foreground tabular-nums")}>{index + 1}</td>
-                  <td className={cn(td, "font-semibold break-words")}>{item.title}</td>
-                  <td className={td}>
-                    <ChoicePill choice={item.choice} />
-                  </td>
-                  <td className={cn(td, "break-words whitespace-pre-line")}>
-                    {item.comment?.trim() ? <>&ldquo;{item.comment.trim()}&rdquo;</> : dash}
-                  </td>
-                  <td className={td}>
-                    <FollowUp item={item} busy={busyItemId === item.id} onResolve={onResolve} />
-                  </td>
-                  <td className={cn(td, "font-medium break-words")}>{item.card?.assignee_name?.trim() || dash}</td>
-                </tr>
-              ))}
+              {items.map((item, index) => {
+                const page = hasPoints(item)
+                const agreed = page ? pointsAgreedText(item) : null
+                return (
+                  <Fragment key={item.id}>
+                    <tr className={cn(!page && "border-b last:border-b-0")}>
+                      <td className={cn(td, "text-muted-foreground tabular-nums")}>{index + 1}</td>
+                      <td className={cn(td, "break-words")}>
+                        <p className="font-semibold">{item.title}</p>
+                        {agreed && <p className="mt-0.5 text-xs text-muted-foreground">{agreed}</p>}
+                      </td>
+                      <td className={td}>
+                        <ChoicePill choice={item.choice} />
+                      </td>
+                      <td className={cn(td, "break-words whitespace-pre-line")}>
+                        {page ? (
+                          <span className="text-muted-foreground">Per punt hieronder</span>
+                        ) : item.comment?.trim() ? (
+                          <>&ldquo;{item.comment.trim()}&rdquo;</>
+                        ) : (
+                          dash
+                        )}
+                      </td>
+                      <td className={td}>
+                        <FollowUp item={item} busy={busyId === item.id} onResolve={onResolve} />
+                      </td>
+                      <td className={cn(td, "font-medium break-words")}>
+                        {item.card?.assignee_name?.trim() || dash}
+                      </td>
+                    </tr>
+                    {page &&
+                      item.points.map((point, pointIndex) => (
+                        <tr
+                          key={point.key}
+                          className={cn(
+                            "bg-muted/40",
+                            pointIndex === item.points.length - 1 && "border-b last:border-b-0"
+                          )}
+                        >
+                          <td className={cn(td, "py-2 text-right text-xs text-muted-foreground tabular-nums")}>
+                            {index + 1}.{pointIndex + 1}
+                          </td>
+                          <td className={cn(td, "py-2 break-words")}>{point.label}</td>
+                          <td className={cn(td, "py-2")}>
+                            <ChoicePill choice={point.choice ?? null} />
+                          </td>
+                          <td className={cn(td, "py-2 break-words whitespace-pre-line")}>
+                            {point.comment?.trim() ? <>&ldquo;{point.comment.trim()}&rdquo;</> : dash}
+                          </td>
+                          <td className={cn(td, "py-2")}>
+                            <PointFollowUp
+                              item={item}
+                              point={point}
+                              busy={busyId === pointBusyId(item.id, point.key)}
+                              onResolvePoint={onResolvePoint}
+                            />
+                          </td>
+                          <td className={cn(td, "py-2")} />
+                        </tr>
+                      ))}
+                  </Fragment>
+                )
+              })}
             </tbody>
           </table>
         </div>

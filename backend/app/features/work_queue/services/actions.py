@@ -15,7 +15,8 @@ Statusovergangen van een automatische kaart:
   opnieuw uit de bron halen: heeft de bron niets meer open, dan 409.
 
 De kolom Kans staat op score (zie `board.py`): bij een kaart naar of binnen Kans tellen de buren
-(`after_id`, `before_id`) niet. De moeite mag op elke kaart wijzigen; de ernst (impact) alleen op
+(`after_id`, `before_id`) niet. Naar Kans wist ook de scope (`scope_keys`, de gekozen punten uit
+een voorstel); naar een andere open kolom blijft hij staan. De moeite mag op elke kaart wijzigen; de ernst (impact) alleen op
 een eigen taak, want bij een automatische kaart komt die uit de bron.
 """
 from __future__ import annotations
@@ -332,6 +333,9 @@ def update_card(db: Session, card: WorkItem, changes: CardChanges, *, user_id: s
             _reopen(db, card, target, user_id, now)
         else:
             mark_active(card, target, now=now)
+        if target == STATUS_KANS:
+            # Een kans omvat weer alle punten: de keuze uit een voorstel vervalt.
+            card.scope_keys = None
     if position is not None:
         card.position = position
     card.updated_at = now

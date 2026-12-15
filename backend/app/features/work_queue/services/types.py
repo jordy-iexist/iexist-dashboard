@@ -48,7 +48,8 @@ UNIT_BY_SOURCE: dict[str, tuple[str, str] | None] = {
     SOURCE_SCAN: ("bevinding", "bevindingen"),
     SOURCE_ANALYSIS: ("punt", "punten"),
     SOURCE_SEARCH_CONSOLE: ("CTR-kans", "CTR-kansen"),
-    SOURCE_SITE_CHANGES: ("voorstel", "voorstellen"),
+    # Paginakaart: actiepunten, voorstellen en secties samen.
+    SOURCE_SITE_CHANGES: ("punt", "punten"),
     SOURCE_MANUAL: None,
 }
 

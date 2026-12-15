@@ -554,11 +554,15 @@ class ContentPageWorkspaceDetail(ContentPageDetail):
 
     `is_latest`: de rij hoort bij de nieuwste voltooide fase 3-scan van de klant.
     `latest_page_id`: dezelfde URL in die scan (gelijk aan `id` als `is_latest`), of None.
+    `work_item_id`/`work_item_status`: de open paginakaart "Content verbeteren /pad" in de
+    werkvoorraad, of None als er voor deze pagina niets open staat.
     """
     scan_id: str
     customer_id: str
     is_latest: bool
     latest_page_id: str | None = None
+    work_item_id: str | None = None
+    work_item_status: str | None = None
 
 
 class PerformancePrev(BaseModel):
@@ -710,10 +714,12 @@ class PageRewriteJob(BaseModel):
 
 class PageSection(BaseModel):
     key: str
-    kind: Literal["intro", "h2", "whole"]
+    kind: Literal["intro", "h2", "whole", "block"]
     heading: str
     text: str
     words: int
+    # Alleen bij `block` (herhaalde blokken: reviews, cases, sliders): het aantal items.
+    items: int | None = None
     suggestion: ContentSuggestionItem | None = None
 
 

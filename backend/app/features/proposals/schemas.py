@@ -11,6 +11,7 @@ ProposalChoice = Literal["akkoord", "niet_akkoord", "vraag"]
 ProposalResolution = Literal["akkoord", "niet_akkoord"]
 WorkKind = Literal["ctr", "techniek", "content", "links", "update", "rapport"]
 CardStatus = Literal["kans", "voorstel", "todo", "doing", "review", "done", "removed"]
+PointGroup = Literal["scan", "suggestion", "section"]
 
 
 class ProposalCounts(BaseModel):
@@ -50,6 +51,33 @@ class ProposalItemCard(BaseModel):
     changed: bool
 
 
+class ProposalPointOption(BaseModel):
+    """Eén punt op de paginakaart, om te kiezen (vinkje)."""
+
+    key: str
+    label: str
+    # scan (actiepunt), suggestion (AI-voorstel) of section (overgenomen sectie).
+    group: PointGroup | None = None
+
+
+class ProposalPointText(BaseModel):
+    """De tekst bij één gekozen punt: Nu + Voorstel, of Aanpak."""
+
+    key: str
+    label: str
+    current_text: str = ""
+    proposed_text: str = ""
+    approach: str = ""
+    # Uit de kaart; null als het punt niet meer op de kaart staat.
+    group: PointGroup | None = None
+    # Keuze van de klant voor dit punt, en de afhandeling van een vraag (zoals bij een onderdeel).
+    choice: ProposalChoice | None = None
+    comment: str | None = None
+    chosen_at: datetime | None = None
+    resolution: ProposalResolution | None = None
+    resolved_at: datetime | None = None
+
+
 class ProposalItem(BaseModel):
     id: str
     position: int
@@ -69,6 +97,19 @@ class ProposalItem(BaseModel):
     resolved_at: datetime | None = None
     # Null als de kaart niet meer bestaat.
     card: ProposalItemCard | None = None
+    # Alleen bij een paginakaart (bron site_changes); anders null:
+    # - `available_points`: alle punten die nu op de kaart staan (de vinkjes);
+    # - `point_keys`: de gekozen punten (zonder eigen keuze de scope van de kaart, anders alle);
+    # - `points`: de tekst per punt (null zolang Claude niet geschreven heeft); vervangt dan
+    #   `current_text` en `proposed_text`;
+    # - `points_changed`: de keuze wijkt af van de punten in `points` ("Je keuze is gewijzigd").
+    # Met `points` kiest de klant per punt; `choice`, `comment`, `resolution` en `resolved_at` van
+    # het onderdeel zijn dan een samenvatting (een vraag als er een punt met een vraag is, anders
+    # akkoord als er een punt akkoord is, anders niet akkoord).
+    available_points: list[ProposalPointOption] | None = None
+    point_keys: list[str] | None = None
+    points: list[ProposalPointText] | None = None
+    points_changed: bool = False
 
 
 class ProposalDetail(ProposalSummary):
@@ -90,6 +131,17 @@ class OkResponse(BaseModel):
 # --- openbaar -----------------------------------------------------------------------
 
 
+class PublicProposalPoint(BaseModel):
+    # Sleutel van het punt, voor het opslaan van de keuze per punt.
+    key: str
+    label: str
+    current_text: str = ""
+    proposed_text: str = ""
+    approach: str = ""
+    choice: ProposalChoice | None = None
+    comment: str | None = None
+
+
 class PublicProposalItem(BaseModel):
     id: str
     position: int
@@ -102,6 +154,9 @@ class PublicProposalItem(BaseModel):
     impact: str
     choice: ProposalChoice | None = None
     comment: str | None = None
+    # Wat we op deze pagina aanpassen; gevuld = de klantpagina laat Nu en Voorstel weg en de klant
+    # kiest per punt (`choice` en `comment` van het onderdeel zijn dan een samenvatting).
+    points: list[PublicProposalPoint] | None = None
 
 
 class PublicProposal(BaseModel):
@@ -118,11 +173,19 @@ class PublicProposal(BaseModel):
     items: list[PublicProposalItem] = Field(default_factory=list)
 
 
+class PublicPointChoice(BaseModel):
+    key: str
+    choice: ProposalChoice | None = None
+    comment: str | None = None
+
+
 class PublicChoiceOut(BaseModel):
     id: str
     choice: ProposalChoice | None = None
     comment: str | None = None
     chosen_at: datetime | None = None
+    # Alleen bij een onderdeel met punten: de keuze per punt (in de volgorde van de punten).
+    points: list[PublicPointChoice] | None = None
 
 
 # --- verzoeken ----------------------------------------------------------------------
@@ -150,13 +213,22 @@ class ShareBody(BaseModel):
 
 class ItemUpdate(BaseModel):
     """Alleen meegestuurde velden tellen; null bij `title` = niet wijzigen, bij de andere
-    velden = leegmaken."""
+    velden = leegmaken. `points`: lijst `{key, label?, current_text?, proposed_text?,
+    approach?}` voor punten die al in `points` staan; per punt tellen alleen de meegestuurde
+    velden (null bij `label` = niet wijzigen, bij de andere = leegmaken)."""
 
     title: Any = None
     description: Any = None
     current_text: Any = None
     proposed_text: Any = None
     impact: Any = None
+    points: Any = None
+
+
+class PointsBody(BaseModel):
+    """De gekozen punten van een onderdeel (paginakaart): minstens één itemsleutel van de kaart."""
+
+    point_keys: Any = None
 
 
 class ResolveBody(BaseModel):

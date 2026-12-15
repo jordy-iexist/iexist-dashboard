@@ -7,11 +7,13 @@ een onderdeel van een ander voorstel geven alle drie "Niet gevonden.". De antwoo
 geen kaart-ids, e-mailadressen, verbruik of andere interne gegevens.
 
 - `GET  /{token}`: `PublicProposal`, zonder bijwerkingen.
-- `PUT  /{token}/items/{item_id}`: `{choice, comment}` → `{id, choice, comment, chosen_at}`;
-  409 als het voorstel al verstuurd is.
+- `PUT  /{token}/items/{item_id}`: `{choice, comment}` → `PublicChoiceOut`; 409 als het voorstel
+  al verstuurd is. Bij een onderdeel met punten geldt de keuze voor alle punten ("Alles akkoord").
+- `PUT  /{token}/items/{item_id}/points/{point_key}`: `{choice, comment}` → `PublicChoiceOut`; de
+  keuze voor één punt van een onderdeel met punten. Het onderdeel krijgt de samenvatting.
 - `POST /{token}/submit`: `{name}` → `PublicProposal` (`state: "submitted"`). Eerst atomair
-  `shared → answered`, dan de controle op volledigheid (anders terugdraaien en 422), dan de
-  kaarten verplaatsen. Al verstuurd → 200 met dezelfde weergave, zonder tweede verplaatsing.
+  `shared → answered`, dan de controle op volledigheid (elk onderdeel, en bij een onderdeel
+  met punten elk punt; anders terugdraaien en 422), dan de kaarten verplaatsen. Al verstuurd → 200 met dezelfde weergave, zonder tweede verplaatsing.
 
 De schrijvende verzoeken hebben een rate limit per token (`enforce_rate_limit`).
 """
@@ -26,7 +28,7 @@ from sqlalchemy.orm import Session
 from app.core.rate_limit import enforce_rate_limit
 from app.db.models import Proposal, ProposalItem as ProposalItemRow
 from app.db.session import get_db
-from app.features.proposals.mappers import load_items, to_public
+from app.features.proposals.mappers import load_items, to_public, to_public_choice
 from app.features.proposals.schemas import (
     PublicChoiceBody,
     PublicChoiceOut,
@@ -61,7 +63,9 @@ MESSAGES: dict[str, str] = {
     "name_empty": "Vul een naam in.",
     "name_long": f"De naam is te lang (hooguit {NAME_MAX} tekens).",
     "incomplete": "Kies bij elk onderdeel akkoord, niet akkoord of vraag voordat je verstuurt.",
+    "incomplete_points": "Kies bij elk punt akkoord, niet akkoord of vraag voordat je verstuurt.",
     "question_comment": "Bij een vraag hoort een opmerking. Vul die in bij elk onderdeel met een vraag.",
+    "question_comment_points": "Bij een vraag hoort een opmerking. Vul die in bij elk punt met een vraag.",
 }
 
 
@@ -115,6 +119,25 @@ def _name(value: Any) -> str:
     return name
 
 
+def _incomplete(items: list[ProposalItemRow]) -> str | None:
+    """Sleutel van de melding als er nog iets ontbreekt voor versturen; anders None."""
+    for item in items:
+        if state.is_page_item(item):
+            choices = state.point_choices_of(item)
+            if any(key not in choices for key in state.item_point_keys(item) or []):
+                return "incomplete_points"
+        elif item.choice not in CHOICES:
+            return "incomplete"
+    for item in items:
+        if state.is_page_item(item):
+            if any(entry["choice"] == CHOICE_VRAAG and not entry["comment"]
+                   for entry in state.point_choices_of(item).values()):
+                return "question_comment_points"
+        elif item.choice == CHOICE_VRAAG and not (item.comment or "").strip():
+            return "question_comment"
+    return None
+
+
 @router.get("/{token}", response_model=PublicProposal)
 def get_shared_proposal(token: str, db: Session = Depends(get_db)):
     """De klantpagina; geen bijwerkingen."""
@@ -122,6 +145,43 @@ def get_shared_proposal(token: str, db: Session = Depends(get_db)):
     if proposal is None:
         raise _not_found()
     return to_public(db, proposal)
+
+
+def _open_item(db: Session, token: str, item_id: str) -> tuple[Proposal, ProposalItemRow]:
+    """Gedeeld voorstel (vastgezet tot de commit) en een onderdeel ervan; anders 404 of 409."""
+    proposal = _find(db, token, lock=True)
+    if proposal is None:
+        raise _not_found()
+    if proposal.status == STATUS_ANSWERED:
+        raise HTTPException(status_code=409, detail=MESSAGES["submitted"])
+    item = db.get(ProposalItemRow, item_id)
+    if item is None or item.proposal_id != proposal.id:
+        raise _not_found()
+    return proposal, item
+
+
+def _choice(payload: PublicChoiceBody) -> tuple[str | None, str | None]:
+    if payload.choice is not None and payload.choice not in CHOICES:
+        raise HTTPException(status_code=422, detail=MESSAGES["choice"])
+    return payload.choice, _comment(payload.comment)
+
+
+def _store(db: Session, token: str, item: ProposalItemRow, values: dict[str, Any], now: datetime) -> PublicChoiceOut:
+    """Eén voorwaardelijke update (alleen zolang het voorstel gedeeld is), dan het antwoord."""
+    count = (
+        db.query(ProposalItemRow)
+        .filter(ProposalItemRow.id == item.id, ProposalItemRow.proposal_id.in_(state.proposal_ids_for_token(token)))
+        .update({**values, "updated_at": now}, synchronize_session=False)
+    )
+    if count != 1:
+        db.rollback()
+        current = _find(db, token)
+        if current is not None and current.status == STATUS_ANSWERED:
+            raise HTTPException(status_code=409, detail=MESSAGES["submitted"])
+        raise _not_found()
+    db.commit()
+    db.refresh(item)
+    return to_public_choice(item)
 
 
 @router.put("/{token}/items/{item_id}", response_model=PublicChoiceOut)
@@ -132,43 +192,40 @@ def save_choice(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    """Keuze en opmerking bij één onderdeel; `choice: null` wist de keuze."""
+    """Keuze en opmerking bij één onderdeel; `choice: null` wist de keuze. Bij een onderdeel met
+    punten geldt de keuze (en opmerking) voor elk punt."""
     _limit(request, token)
-    proposal = _find(db, token, lock=True)
-    if proposal is None:
-        raise _not_found()
-    if proposal.status == STATUS_ANSWERED:
-        raise HTTPException(status_code=409, detail=MESSAGES["submitted"])
-    item = db.get(ProposalItemRow, item_id)
-    if item is None or item.proposal_id != proposal.id:
-        raise _not_found()
-    if payload.choice is not None and payload.choice not in CHOICES:
-        raise HTTPException(status_code=422, detail=MESSAGES["choice"])
-    comment = _comment(payload.comment)
+    _proposal, item = _open_item(db, token, item_id)
+    choice, comment = _choice(payload)
 
     now = _now()
-    count = (
-        db.query(ProposalItemRow)
-        .filter(ProposalItemRow.id == item.id, ProposalItemRow.proposal_id.in_(state.proposal_ids_for_token(token)))
-        .update(
-            {
-                "choice": payload.choice,
-                "comment": comment,
-                "chosen_at": now if payload.choice is not None else None,
-                "updated_at": now,
-            },
-            synchronize_session=False,
-        )
-    )
-    if count != 1:
-        db.rollback()
-        current = _find(db, token)
-        if current is not None and current.status == STATUS_ANSWERED:
-            raise HTTPException(status_code=409, detail=MESSAGES["submitted"])
+    keys = state.item_point_keys(item)
+    if keys is not None:
+        values = state.point_choice_values(item, keys, choice, comment, now=now)
+    else:
+        values = {"choice": choice, "comment": comment, "chosen_at": now if choice is not None else None}
+    return _store(db, token, item, values, now)
+
+
+@router.put("/{token}/items/{item_id}/points/{point_key}", response_model=PublicChoiceOut)
+def save_point_choice(
+    token: str,
+    item_id: str,
+    point_key: str,
+    payload: PublicChoiceBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Keuze en opmerking bij één punt van een onderdeel met punten; `choice: null` wist de keuze."""
+    _limit(request, token)
+    _proposal, item = _open_item(db, token, item_id)
+    if point_key not in (state.item_point_keys(item) or []):
         raise _not_found()
-    db.commit()
-    db.refresh(item)
-    return PublicChoiceOut(id=item.id, choice=item.choice, comment=item.comment, chosen_at=item.chosen_at)
+    choice, comment = _choice(payload)
+
+    now = _now()
+    values = state.point_choice_values(item, [point_key], choice, comment, now=now)
+    return _store(db, token, item, values, now)
 
 
 @router.post("/{token}/submit", response_model=PublicProposal)
@@ -206,18 +263,24 @@ def submit_proposal(
             raise _not_found()
 
         items = load_items(db, proposal.id)
-        if any(item.choice not in CHOICES for item in items):
+        problem = _incomplete(items)
+        if problem is not None:
             db.rollback()
-            raise HTTPException(status_code=422, detail=MESSAGES["incomplete"])
-        if any(item.choice == CHOICE_VRAAG and not (item.comment or "").strip() for item in items):
-            db.rollback()
-            raise HTTPException(status_code=422, detail=MESSAGES["question_comment"])
+            raise HTTPException(status_code=422, detail=MESSAGES[problem])
 
         # De klant heeft geen gebruiker; de maker van het voorstel staat erbij (alleen nodig
         # voor afronden en terugzetten, wat hier nooit gebeurt).
         actor = proposal.created_by
         for item in items:
-            if item.choice == CHOICE_AKKOORD:
+            if state.is_page_item(item):
+                # Per punt: akkoordpunten → Te doen met die scope; geen akkoordpunt → Kans; een
+                # vraag → blijft In voorstel tot elke vraag is afgehandeld.
+                state.settle_page_item(
+                    db, item,
+                    state.note_line_rejected(proposal, name, state.points_comment(item, separator="; ")),
+                    user_id=actor, now=now,
+                )
+            elif item.choice == CHOICE_AKKOORD:
                 state.move_from_proposal(db, item.work_item_id, STATUS_TODO, None, user_id=actor, now=now)
             elif item.choice == CHOICE_NIET_AKKOORD:
                 state.move_from_proposal(

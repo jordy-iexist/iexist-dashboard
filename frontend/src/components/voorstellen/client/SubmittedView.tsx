@@ -1,11 +1,13 @@
 // Na het versturen (Figma 114:1752 desktop, 115:1995 mobiel): navy kop met vinkje, een kaart met
-// de tellingen die over de kop valt, en daaronder de onderdelen alleen-lezen. Zonder hooks; de
+// de tellingen die over de kop valt (per keuze: een onderdeel, of een punt van een pagina), en
+// daaronder de onderdelen alleen-lezen, bij een pagina met de uitkomst per punt. Zonder hooks; de
 // afdrukknop komt van buiten (alleen op de openbare pagina). Rendert de hele pagina-inhoud,
 // inclusief de kop; de wrapper (achtergrond, lettertypen, kleuren) komt van de aanroeper.
 
 import { Check } from "lucide-react"
 
 import {
+  choiceUnits,
   countChoices,
   formatLongDate,
   formatTime,
@@ -30,7 +32,7 @@ function submittedLine(proposal: PublicProposal): string {
 
 export function SubmittedView({ proposal, actions }: { proposal: PublicProposal; actions?: React.ReactNode }) {
   const texts = clientTexts(proposal.form_of_address)
-  const counts = countChoices(proposal.items.map((item) => item.choice))
+  const counts = countChoices(choiceUnits(proposal.items).map((unit) => unit.choice))
   const line = submittedLine(proposal)
   const rows = (["akkoord", "vraag", "niet_akkoord"] as ProposalChoice[]).filter((choice) => counts[choice] > 0)
   const link = cn("rounded-sm font-bold text-(--klant-navy) underline-offset-2 hover:underline", focusRing)

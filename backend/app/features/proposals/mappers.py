@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from app.db.models import CustomerWebsite, Proposal, ProposalItem as ProposalItemRow, User, WorkItem
 from app.features.launch_checklist.services.scan_recovery import as_utc
@@ -14,16 +14,26 @@ from app.features.proposals.schemas import (
     ProposalDetail,
     ProposalItem,
     ProposalItemCard,
+    ProposalPointOption,
+    ProposalPointText,
     ProposalSummary,
+    PublicChoiceOut,
+    PublicPointChoice,
     PublicProposal,
     PublicProposalItem,
+    PublicProposalPoint,
 )
 from app.features.proposals.services.state import (
     CHOICES,
     RESOLUTIONS,
     STATUS_ANSWERED,
+    clean_points,
     counts_of,
+    effective_point_keys,
     is_overdue,
+    is_page_card,
+    point_choices_of,
+    points_changed,
 )
 from app.features.work_queue.mappers import display_name, user_name_map
 
@@ -131,7 +141,59 @@ def _card(card: WorkItem | None, item: ProposalItemRow, user_names: dict[str, st
     )
 
 
+POINT_GROUPS = frozenset({"scan", "suggestion", "section"})
+
+
+def available_points(card: WorkItem | None) -> list[ProposalPointOption] | None:
+    """Alle punten op een paginakaart (in de volgorde van de kaart); None bij een andere kaart."""
+    if not is_page_card(card):
+        return None
+    options: list[ProposalPointOption] = []
+    seen: set[str] = set()
+    for row in card.items or []:
+        if not isinstance(row, dict) or not row.get("key") or str(row["key"]) in seen:
+            continue
+        seen.add(str(row["key"]))
+        ref = row.get("ref") if isinstance(row.get("ref"), dict) else {}
+        group = ref.get("group")
+        options.append(ProposalPointOption(key=str(row["key"]), label=str(row.get("title") or ""),
+                                           group=group if group in POINT_GROUPS else None))
+    return options
+
+
+def _stamp(value: Any) -> datetime | None:
+    """ISO-tijdstip uit `point_choices` (tekst) als datetime in UTC; None bij iets anders."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(value))
+    except ValueError:
+        return None
+
+
+def _point_texts(item: ProposalItemRow, options: list[ProposalPointOption] | None) -> list[ProposalPointText] | None:
+    points = clean_points(item.points)
+    if points is None:
+        return None
+    groups = {option.key: option.group for option in options or []}
+    choices = point_choices_of(item)
+    result: list[ProposalPointText] = []
+    for point in points:
+        entry = choices.get(point["key"]) or {}
+        result.append(ProposalPointText(
+            **point,
+            group=groups.get(point["key"]),
+            choice=entry.get("choice"),
+            comment=entry.get("comment"),
+            chosen_at=_stamp(entry.get("chosen_at")),
+            resolution=entry.get("resolution"),
+            resolved_at=_stamp(entry.get("resolved_at")),
+        ))
+    return result
+
+
 def to_item(item: ProposalItemRow, card: WorkItem | None, user_names: dict[str, str]) -> ProposalItem:
+    options = available_points(card)
     return ProposalItem(
         id=item.id,
         position=int(item.position or 0),
@@ -150,6 +212,10 @@ def to_item(item: ProposalItemRow, card: WorkItem | None, user_names: dict[str, 
         resolved_by_name=user_names.get(item.resolved_by) if item.resolved_by else None,
         resolved_at=as_utc(item.resolved_at),
         card=_card(card, item, user_names),
+        available_points=options,
+        point_keys=effective_point_keys(item, card),
+        points=_point_texts(item, options),
+        points_changed=points_changed(item, card),
     )
 
 
@@ -157,7 +223,8 @@ def to_detail(db: Session, proposal: Proposal, *, now: datetime | None = None) -
     items = load_items(db, proposal.id)
     card_ids = sorted({item.work_item_id for item in items if item.work_item_id})
     cards = (
-        {card.id: card for card in db.query(WorkItem).filter(WorkItem.id.in_(card_ids)).all()}
+        {card.id: card
+         for card in db.query(WorkItem).options(undefer(WorkItem.items)).filter(WorkItem.id.in_(card_ids)).all()}
         if card_ids
         else {}
     )
@@ -206,6 +273,34 @@ def to_public_item(item: ProposalItemRow) -> PublicProposalItem:
         impact=item.impact or "",
         choice=_choice(item.choice),
         comment=item.comment,
+        points=_public_points(item),
+    )
+
+
+def _public_points(item: ProposalItemRow) -> list[PublicProposalPoint] | None:
+    points = clean_points(item.points)
+    if not points:
+        return None
+    choices = point_choices_of(item)
+    return [PublicProposalPoint(key=point["key"], label=point["label"], current_text=point["current_text"],
+                                proposed_text=point["proposed_text"], approach=point["approach"],
+                                choice=(choices.get(point["key"]) or {}).get("choice"),
+                                comment=(choices.get(point["key"]) or {}).get("comment"))
+            for point in points]
+
+
+def to_public_choice(item: ProposalItemRow) -> PublicChoiceOut:
+    """Antwoord na het opslaan van een keuze (onderdeel of punt)."""
+    points = clean_points(item.points)
+    choices = point_choices_of(item) if points else {}
+    return PublicChoiceOut(
+        id=item.id,
+        choice=_choice(item.choice),
+        comment=item.comment,
+        chosen_at=as_utc(item.chosen_at),
+        points=[PublicPointChoice(key=point["key"], choice=(choices.get(point["key"]) or {}).get("choice"),
+                                  comment=(choices.get(point["key"]) or {}).get("comment"))
+                for point in points] if points else None,
     )
 
 

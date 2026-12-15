@@ -32,7 +32,7 @@ PUBLIC_KEYS = {
 }
 PUBLIC_ITEM_KEYS = {
     "id", "position", "category", "category_label", "title", "description", "current_text", "proposed_text",
-    "impact", "choice", "comment",
+    "impact", "choice", "comment", "points",
 }
 
 
@@ -71,8 +71,8 @@ class _Base(unittest.TestCase):
         self.add(WorkItem(
             id=card_id, customer_website_id=self.customer, source=source, group_key=group_key,
             active_key=group_key if status in ACTIVE_STATUSES else None, status=status, kind="content",
-            title=fields.pop("title", "Kaart"), severity="middel", item_count=0, items=[], position=1000.0,
-            created_at=NOW, updated_at=NOW, **fields,
+            title=fields.pop("title", "Kaart"), severity="middel", item_count=0, items=fields.pop("items", []),
+            position=1000.0, created_at=NOW, updated_at=NOW, **fields,
         ))
         return card_id
 
@@ -161,6 +161,24 @@ class ReadTests(_Base):
         self.assertNotIn("iexist.nl", str(body))
         self.assertNotIn(proposal_id, str(body))
 
+    def test_points_per_page_with_keys_and_choices(self):
+        points = [{"key": "geheim-1", "label": "Titel in Google", "current_text": "Oud", "proposed_text": "Nieuw",
+                   "approach": ""},
+                  {"key": "geheim-2", "label": "FAQ", "current_text": "", "proposed_text": "",
+                   "approach": "We voegen vragen toe."}]
+        token, _, _ = self.add_proposal(cards=[{"card": self.add_card(), "points": points,
+                                                "point_choices": {"geheim-2": {"choice": "vraag", "comment": "Hoe?"},
+                                                                  "weg": {"choice": "akkoord"}}},
+                                               {"card": self.add_card()}])
+        body = self.client.get(f"{API}/{token}").json()
+        self.assertEqual(body["items"][0]["points"], [
+            {"key": "geheim-1", "label": "Titel in Google", "current_text": "Oud", "proposed_text": "Nieuw",
+             "approach": "", "choice": None, "comment": None},
+            {"key": "geheim-2", "label": "FAQ", "current_text": "", "proposed_text": "",
+             "approach": "We voegen vragen toe.", "choice": "vraag", "comment": "Hoe?"},
+        ])
+        self.assertIsNone(body["items"][1]["points"])
+
     def test_form_of_address_from_customer(self):
         with self.Session() as db:
             db.get(CustomerWebsite, self.customer).form_of_address = "u"
@@ -186,7 +204,8 @@ class ChoiceTests(_Base):
         response = self.choose(token, item, "vraag", "  Wat kost dit?  ")
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.assertEqual(set(body), {"id", "choice", "comment", "chosen_at"})
+        self.assertEqual(set(body), {"id", "choice", "comment", "chosen_at", "points"})
+        self.assertIsNone(body["points"])
         self.assertEqual((body["id"], body["choice"], body["comment"]), (item, "vraag", "Wat kost dit?"))
         self.assertIsNotNone(body["chosen_at"])
         self.rate_limit.assert_called_once()
@@ -293,6 +312,18 @@ class SubmitTests(_Base):
         self.assertEqual(row.status, "done")
         self.assertIsNone(row.note)
 
+    def test_page_card_keeps_scope_on_akkoord_and_loses_it_on_niet_akkoord(self):
+        items = [{"key": "a", "title": "A", "ref": {"group": "scan"}},
+                 {"key": "b", "title": "B", "ref": {"group": "suggestion"}}]
+        yes = self.add_card(source="site_changes", items=items, scope_keys=["a"])
+        no = self.add_card(source="site_changes", items=items, scope_keys=["b"])
+        token, _, [a, b] = self.add_proposal(cards=[yes, no])
+        self.choose(token, a, "akkoord")
+        self.choose(token, b, "niet_akkoord")
+        self.assertEqual(self.submit(token).status_code, 200)
+        self.assertEqual((self.card(yes).status, self.card(yes).scope_keys), ("todo", ["a"]))
+        self.assertEqual((self.card(no).status, self.card(no).scope_keys), ("kans", None))
+
     def test_submitting_twice_moves_once(self):
         card = self.add_card()
         rejected = self.add_card()
@@ -312,6 +343,124 @@ class SubmitTests(_Base):
         row = self.card(rejected)
         self.assertEqual(row.status, "voorstel")
         self.assertEqual(row.note.count("Klant niet akkoord"), 1)
+
+
+# --- keuze per punt (paginaonderdeel) ----------------------------------------------------
+
+
+POINTS = [
+    {"key": "p-title", "label": "Titel in Google", "current_text": "Oud", "proposed_text": "Nieuw", "approach": ""},
+    {"key": "p-faq", "label": "FAQ", "current_text": "", "proposed_text": "", "approach": "We voegen vragen toe."},
+    {"key": "p-sectie", "label": "Sectie Diensten", "current_text": "Oud", "proposed_text": "Nieuw", "approach": ""},
+]
+CARD_ITEMS = [{"key": point["key"], "title": point["label"], "ref": {"group": "scan"}} for point in POINTS]
+
+
+class PointChoiceTests(_Base):
+    def page_proposal(self, **card_fields):
+        card = self.add_card(source="site_changes", items=list(CARD_ITEMS),
+                             scope_keys=[point["key"] for point in POINTS], **card_fields)
+        token, proposal_id, [item] = self.add_proposal(cards=[{"card": card, "points": POINTS}])
+        return card, token, proposal_id, item
+
+    def choose_point(self, token, item_id, key, choice, comment=None):
+        return self.client.put(f"{API}/{token}/items/{item_id}/points/{key}",
+                               json={"choice": choice, "comment": comment})
+
+    def item_row(self, item_id):
+        with self.Session() as db:
+            row = db.get(ProposalItem, item_id)
+            db.expunge(row)
+            return row
+
+    def test_save_and_clear_point_choice(self):
+        _card, token, _, item = self.page_proposal()
+        response = self.choose_point(token, item, "p-faq", "vraag", "  Hoeveel vragen?  ")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual((body["id"], body["choice"], body["chosen_at"]), (item, None, None))
+        self.assertEqual(body["points"], [
+            {"key": "p-title", "choice": None, "comment": None},
+            {"key": "p-faq", "choice": "vraag", "comment": "Hoeveel vragen?"},
+            {"key": "p-sectie", "choice": None, "comment": None},
+        ])
+        self.rate_limit.assert_called_once()
+
+        self.choose_point(token, item, "p-title", "akkoord")
+        body = self.choose_point(token, item, "p-sectie", "niet_akkoord", "Liever niet").json()
+        # Alle punten gekozen: de samenvatting op het onderdeel is een vraag.
+        self.assertEqual(body["choice"], "vraag")
+        self.assertEqual(body["comment"], "FAQ: Hoeveel vragen?\nSectie Diensten: Liever niet")
+        self.assertIsNotNone(body["chosen_at"])
+
+        body = self.choose_point(token, item, "p-faq", None).json()
+        self.assertEqual((body["choice"], body["points"][1]["choice"]), (None, None))
+        row = self.item_row(item)
+        self.assertEqual(sorted(row.point_choices), ["p-sectie", "p-title"])
+        self.assertIsNone(row.choice)
+
+        public = self.client.get(f"{API}/{token}").json()["items"][0]
+        self.assertEqual([p["choice"] for p in public["points"]], ["akkoord", None, "niet_akkoord"])
+
+    def test_point_choice_refusals(self):
+        _card, token, _, item = self.page_proposal()
+        self.assert_error(self.choose_point(token, item, "onbekend", "akkoord"), 404, MESSAGES["not_found"])
+        self.assert_error(self.choose_point(token, item, "p-faq", "misschien"), 422, MESSAGES["choice"])
+        self.assert_error(self.choose_point(token, item, "p-faq", "vraag", "x" * 2001), 422, MESSAGES["comment_long"])
+        plain_token, _, [plain] = self.add_proposal(cards=[self.add_card()])
+        self.assert_error(self.choose_point(plain_token, plain, "p-faq", "akkoord"), 404, MESSAGES["not_found"])
+        _, other_token, _, _ = self.page_proposal()
+        self.assert_error(self.choose_point(other_token, item, "p-faq", "akkoord"), 404, MESSAGES["not_found"])
+
+    def test_item_choice_sets_every_point(self):
+        """"Alles akkoord": de keuze op het onderdeel geldt voor elk punt; daarna één punt wijzigen."""
+        _card, token, _, item = self.page_proposal()
+        body = self.choose(token, item, "akkoord").json()
+        self.assertEqual(body["choice"], "akkoord")
+        self.assertEqual([p["choice"] for p in body["points"]], ["akkoord"] * 3)
+        body = self.choose_point(token, item, "p-faq", "niet_akkoord").json()
+        self.assertEqual(body["choice"], "akkoord")
+        self.assertEqual([p["choice"] for p in body["points"]], ["akkoord", "niet_akkoord", "akkoord"])
+        body = self.choose(token, item, None).json()
+        self.assertEqual((body["choice"], [p["choice"] for p in body["points"]]), (None, [None] * 3))
+
+    def test_submit_needs_every_point(self):
+        card, token, proposal_id, item = self.page_proposal()
+        self.choose_point(token, item, "p-title", "akkoord")
+        self.choose_point(token, item, "p-faq", "akkoord")
+        self.assert_error(self.submit(token), 422, MESSAGES["incomplete_points"])
+        self.choose_point(token, item, "p-sectie", "vraag", "  ")
+        self.assert_error(self.submit(token), 422, MESSAGES["question_comment_points"])
+        self.assertEqual(self.proposal(proposal_id).status, "shared")
+        self.assertEqual(self.card(card).status, "voorstel")
+
+    def test_mixed_outcome_moves_card_with_accepted_points_as_scope(self):
+        card, token, _, item = self.page_proposal()
+        self.choose(token, item, "akkoord")
+        self.choose_point(token, item, "p-faq", "niet_akkoord", "Geen FAQ")
+        with patch.object(actions_module, "ADAPTERS", {}):
+            self.assertEqual(self.submit(token).status_code, 200)
+        row = self.card(card)
+        self.assertEqual((row.status, row.scope_keys), ("todo", ["p-title", "p-sectie"]))
+        self.assertIsNone(row.note)
+
+    def test_all_points_rejected_moves_card_to_kans_with_note(self):
+        card, token, _, item = self.page_proposal(note="Notitie.")
+        self.choose(token, item, "niet_akkoord")
+        self.choose_point(token, item, "p-faq", "niet_akkoord", "Te veel werk")
+        self.assertEqual(self.submit(token, "Piet").status_code, 200)
+        row = self.card(card)
+        self.assertEqual((row.status, row.scope_keys), ("kans", None))
+        self.assertEqual(row.note, "Notitie.\n\nKlant niet akkoord (voorstel 9 dec, Piet): FAQ: Te veel werk")
+
+    def test_question_point_keeps_card_in_proposal(self):
+        card, token, _, item = self.page_proposal()
+        self.choose(token, item, "akkoord")
+        self.choose_point(token, item, "p-faq", "vraag", "Hoeveel?")
+        self.assertEqual(self.submit(token).status_code, 200)
+        self.assertEqual(self.card(card).status, "voorstel")
+        row = self.item_row(item)
+        self.assertEqual((row.choice, row.resolved_at), ("vraag", None))
 
 
 if __name__ == "__main__":

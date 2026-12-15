@@ -3,7 +3,7 @@
 // balk. De indeling volgt de breedte van de container (niet van het venster), zodat hij in het
 // dashboard past. Lettertypen en kleuren staan op de wrapper; het dashboard blijft Inter.
 
-import { countChoices, type PublicProposal } from "@/lib/proposal-share"
+import { choiceUnits, countChoices, type PublicProposal } from "@/lib/proposal-share"
 import { cn } from "@/lib/utils"
 
 import { BrandBand, ProposalHeader, ProposalTopBar, StepsCard } from "./ProposalHeader"
@@ -15,7 +15,7 @@ import { klantThemeClass, klantThemeStyle } from "./theme"
 
 export function ProposalPreview({ proposal }: { proposal: PublicProposal }) {
   const texts = clientTexts(proposal.form_of_address)
-  const counts = countChoices(proposal.items.map((item) => item.choice))
+  const counts = countChoices(choiceUnits(proposal.items).map((unit) => unit.choice))
 
   return (
     <div

@@ -3,11 +3,13 @@
 Alle routes gaan uit van de pagina-id (`LaunchContentPage.id`); de scan wordt uit de rij gelezen.
 
 - `GET  /content-pages/{id}`: de pagina (zoals `GET /scans/{scan}/content-pages/{id}`) plus
-  `scan_id`, `customer_id`, `is_latest` en `latest_page_id`.
+  `scan_id`, `customer_id`, `is_latest`, `latest_page_id` en de open paginakaart in de
+  werkvoorraad (`work_item_id`, `work_item_status`), voor de knop "Naar werkvoorraad".
 - `GET  /content-pages/{id}/performance`: Search Console + ProRankTracker live (1 uur cache).
 - `GET  /content-pages/{id}/competitors`: de vergelijking met de top 10 van het focuszoekwoord.
 - `POST /content-pages/{id}/competitors`: start de vergelijking (`run_page_insights_task`).
-- `GET  /content-pages/{id}/sections`: de secties met hun voorstel en de stand van het herschrijven.
+- `GET  /content-pages/{id}/sections`: de secties met hun voorstel en de stand van het herschrijven
+  (herhaalde blokken als `kind` "block" met `items`, zonder voorstel; die worden niet herschreven).
 - `POST /content-pages/{id}/rewrite` en `/new-section`: start `run_page_rewrite_task`.
 
 Herschrijven gebeurt altijd op dezelfde URL in de nieuwste voltooide fase 3-scan, want daar horen
@@ -16,12 +18,13 @@ de voorstellen bij (en zo komen ze in Aanpassingen).
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
-from app.db.models import CustomerWebsite, LaunchContentPage, LaunchScan
+from app.db.models import CustomerWebsite, LaunchContentPage, LaunchScan, WorkItem
 from app.db.session import get_db
 from app.features.customers.rankings import keyword_key
 from app.features.launch_checklist.mappers import to_suggestion_item
@@ -40,7 +43,11 @@ from app.features.launch_checklist.schemas import (
     PageSectionsResponse,
 )
 from app.features.launch_checklist.services import page_insights, page_performance, page_rewrite
-from app.features.launch_checklist.services.page_sections import new_section_key, split_sections
+from app.features.launch_checklist.services.page_sections import BLOCK_KIND, new_section_key, split_sections
+from app.features.launch_checklist.services.discovery import url_key
+from app.features.work_queue.services.sources_site_changes import site_changes_adapter
+from app.features.work_queue.services.sync import apply_groups
+from app.features.work_queue.services.types import ACTIVE_STATUSES, SOURCE_SITE_CHANGES
 
 logger = logging.getLogger(__name__)
 
@@ -70,13 +77,55 @@ def get_content_page_by_id(
     latest_scan, latest = page_insights.latest_page(db, customer.id, page.url)
     is_latest = latest_scan is not None and latest_scan.id == scan.id
     detail = _content_page_detail(db, page)
+    card = _page_card(db, customer.id, page.url)
     return ContentPageWorkspaceDetail(
         **detail.model_dump(),
         scan_id=scan.id,
         customer_id=customer.id,
         is_latest=is_latest,
         latest_page_id=page.id if is_latest else (latest.id if latest is not None else None),
+        work_item_id=card[0] if card else None,
+        work_item_status=card[1] if card else None,
     )
+
+
+def _page_card(db: Session, customer_id: str, url: str) -> tuple[str, str] | None:
+    """(id, status) van de open paginakaart "Content verbeteren /pad" in de werkvoorraad.
+
+    Staat er nog geen kaart (het bord is sinds de scan niet geopend), dan wordt alleen de bron
+    Aanpassingen van deze klant gesynchroniseerd, zoals `GET /work-queue/board` dat doet. Een fout
+    daarbij laat de pagina gewoon laden, zonder kaart.
+    """
+    ukey = url_key(url)
+
+    def find() -> tuple[str, str] | None:
+        row = (
+            db.query(WorkItem.id, WorkItem.status)
+            .filter(
+                WorkItem.customer_website_id == customer_id,
+                WorkItem.source == SOURCE_SITE_CHANGES,
+                WorkItem.group_key == ukey,
+                WorkItem.status.in_(ACTIVE_STATUSES),
+            )
+            .first()
+        )
+        return (row[0], row[1]) if row else None
+
+    found = find()
+    if found is not None:
+        return found
+    try:
+        groups = site_changes_adapter.collect(db, {customer_id})
+        if not any(group.group_key == ukey for group in groups):
+            return None
+        apply_groups(db, groups, sources={SOURCE_SITE_CHANGES}, customer_ids={customer_id},
+                     now=datetime.now(timezone.utc))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Contentpagina: paginakaart in de werkvoorraad bijwerken mislukt")
+        return None
+    return find()
 
 
 @router.get("/content-pages/{page_id}/performance", response_model=PagePerformanceResponse)
@@ -170,7 +219,8 @@ def get_content_page_sections(
 
     sections = [
         PageSection(key=s.key, kind=s.kind, heading=s.heading, text=s.text, words=s.words,
-                    suggestion=item(latest.get(s.key)))
+                    items=s.items if s.kind == BLOCK_KIND else None,
+                    suggestion=None if s.kind == BLOCK_KIND else item(latest.get(s.key)))
         for s in split_sections(source.body_text)
     ]
     new_sections: list[PageNewSection] = []
@@ -237,6 +287,11 @@ def rewrite_content_page_sections(
         raise HTTPException(status_code=400, detail=page_rewrite.MESSAGES["no_text"])
     if isinstance(payload.section_keys, list) and len(payload.section_keys) > 100:
         raise HTTPException(status_code=400, detail="Kies hooguit 100 secties.")
+    # Herhaalde blokken (reviews, cases, sliders) worden nooit herschreven; `plan_rewrite` slaat ze
+    # ook over bij "all".
+    blocks = {s.key for s in sections if s.kind == BLOCK_KIND}
+    if isinstance(payload.section_keys, list) and blocks.intersection(payload.section_keys):
+        raise HTTPException(status_code=400, detail=page_rewrite.MESSAGES["block_section"])
     latest = page_rewrite.latest_by_key(page_rewrite.section_suggestions(db, target.scan_id, target.id))
     try:
         items = page_rewrite.plan_rewrite(sections, latest, payload.section_keys)
