@@ -65,7 +65,7 @@ cp .env.production.example .env
 eigen IP('s). Caddy geeft al het overige verkeer een `403 Forbidden`. `api.iexist.nl`
 blijft publiek — dat is nodig voor blog-afbeeldingen die via signed URLs door
 bezoekers/WordPress geladen worden. Achterhaal je publieke IP met `curl ifconfig.me`.
-Meerdere IP's/ranges **spatiegescheiden** (geen komma's), bv. `"91.215.151.210 84.22.33.44"`
+Meerdere IP's/ranges **spatiegescheiden** (geen komma's), bv. `"203.0.113.10 203.0.113.20"`
 — bij meerdere zijn de quotes verplicht.
 
 IP's later wijzigen kan zonder rebuild — alleen Caddy herladen:
