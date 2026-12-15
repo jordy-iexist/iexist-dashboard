@@ -7,6 +7,8 @@ er gescand moet worden en schrijft daarna de snapshot bij.
 Snapshot (`LaunchSitemapSnapshot.entries`): `{url_key: {"url": ..., "lastmod": ... | None}}`.
 Recente wijzigingen: lijst `{"kind": "new" | "changed" | "removed", "url", "lastmod",
 "detected_at"}`, nieuwste eerst, begrensd op MAX_RECENT_CHANGES.
+Logboek per controle (`run_log`): lijst van `run_log_item`, nieuwste eerst, begrensd
+op MAX_RUN_LOG.
 
 Vangrails:
 - Eerste run (nog geen stand): alleen de uitgangssituatie vastleggen, niets scannen.
@@ -35,6 +37,17 @@ from app.features.launch_checklist.services.golive_checklist import MONITOR_PHAS
 
 MAX_RECENT_CHANGES = 300
 CHANGE_KINDS = ("new", "changed", "removed")
+# Ongeveer twee maanden dagelijkse controles (plus wat handmatige "Nu controleren").
+MAX_RUN_LOG = 60
+# Uitkomst van een controle in het logboek:
+# - baseline: eerste run, uitgangssituatie vastgelegd;
+# - unchanged: geen nieuwe, gewijzigde of verwijderde pagina's;
+# - changes: wijzigingen verwerkt (gescand en/of verwijderingen afgesloten);
+# - skipped: overgeslagen omdat er een andere scan voor de klant liep;
+# - error: sitemap leeg, onbereikbaar of niet opgehaald (stand bewaard);
+# - stopped: monitor-scan halverwege geannuleerd;
+# - failed: monitor-scan mislukt of te lang bezig.
+RUN_LOG_KINDS = ("baseline", "unchanged", "changes", "skipped", "error", "stopped", "failed")
 
 # Fase-3-punten die hetzelfde dekken als fase-1-punten (zelfde koppeling als
 # `c3_meta_fixed` gebruikt): staat het c3-punt er, dan vervalt het fase-1-punt.
@@ -254,6 +267,48 @@ def merge_recent_changes(
 ) -> list[dict[str, Any]]:
     """Nieuwe wijzigingen vooraan, begrensd op `limit`."""
     return [*new_items, *[i for i in (previous or []) if isinstance(i, dict)]][:limit]
+
+
+def run_log_item(
+    at: datetime,
+    kind: str,
+    *,
+    new: int = 0,
+    changed: int = 0,
+    removed: int = 0,
+    scanned: int = 0,
+    issues_found: int = 0,
+    resolved: int = 0,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Eén regel voor het logboek van controles (`LaunchSitemapSnapshot.run_log`).
+
+    - new / changed / removed: nieuwe, gewijzigde en verwijderde pagina's die deze run
+      verwerkte (binnen het plafond; uitgestelde pagina's tellen pas bij hun eigen run);
+    - scanned: pagina's die echt gescand zijn (zonder time-outs en blokkades);
+    - issues_found: nieuwe open punten op de gescande pagina's (punten die er vóór de
+      scan niet als 'open' stonden; genegeerde of doorgezette punten tellen niet mee);
+    - resolved: open punten die op 'opgelost' gingen omdat hun pagina uit de sitemap verdween;
+    - error: melding bij error / skipped / stopped / failed (of een sitemapprobleem).
+    """
+    return {
+        "at": at.isoformat(),
+        "kind": kind,
+        "new": int(new),
+        "changed": int(changed),
+        "removed": int(removed),
+        "scanned": int(scanned),
+        "issues_found": int(issues_found),
+        "resolved": int(resolved),
+        "error": error,
+    }
+
+
+def append_run_log(
+    previous: list[dict[str, Any]] | None, item: dict[str, Any], limit: int = MAX_RUN_LOG
+) -> list[dict[str, Any]]:
+    """Nieuwe controle vooraan, begrensd op `limit`; beschadigde regels (geen dict) vallen weg."""
+    return [item, *[i for i in (previous or []) if isinstance(i, dict)]][:limit]
 
 
 def snapshot_summary(entries: Entries | None) -> dict[str, Any]:

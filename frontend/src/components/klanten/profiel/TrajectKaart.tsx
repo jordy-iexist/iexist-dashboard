@@ -7,11 +7,90 @@ import { Loader2 } from "lucide-react"
 import { useId } from "react"
 
 import { CategorySelect } from "@/components/klanten/CategorySelect"
+import { KindBadge } from "@/components/klanten/KindBadge"
 import { formatShortDate, ResultCard, shortUrl } from "@/components/klanten/analyses/result-parts"
 import { Button } from "@/components/ui/button"
+import { CUSTOMER_KIND_LABELS, CUSTOMER_KINDS, type CustomerKind } from "@/lib/customer-kinds"
+import { cn } from "@/lib/utils"
 
 import { type CardProps } from "./profiel-form"
 import { Fields, ProfielCard, Row, Rows, TextAreaField, TextField } from "./profiel-parts"
+
+const KIND_HELP = "Bepaalt onder welk kopje de klant in de klantkiezer staat."
+
+/** Gesegmenteerde keuze van de soort (Klant · Affiliate/Intern · Lead). */
+function KindField({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: CustomerKind
+  onChange: (value: CustomerKind) => void
+  disabled: boolean
+}) {
+  const labelId = useId()
+  const helpId = useId()
+
+  // Pijltjestoetsen wisselen tussen de opties, zoals bij een radiogroep.
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) return
+    event.preventDefault()
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1
+    const index = CUSTOMER_KINDS.indexOf(value)
+    const next = CUSTOMER_KINDS[(index + step + CUSTOMER_KINDS.length) % CUSTOMER_KINDS.length]
+    onChange(next)
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(`[data-kind="${next}"]`)
+      ?.focus()
+  }
+
+  return (
+    <div className="flex flex-col gap-1 sm:flex-row sm:gap-4">
+      <span
+        id={labelId}
+        className="pt-2 text-[13px] text-muted-foreground sm:w-[170px] sm:shrink-0"
+      >
+        Soort
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div
+          role="radiogroup"
+          aria-labelledby={labelId}
+          aria-describedby={helpId}
+          className="inline-flex w-fit flex-wrap rounded-lg border p-0.5"
+        >
+          {CUSTOMER_KINDS.map((kind) => {
+            const checked = kind === value
+            return (
+              <button
+                key={kind}
+                type="button"
+                role="radio"
+                data-kind={kind}
+                aria-checked={checked}
+                tabIndex={checked ? 0 : -1}
+                disabled={disabled}
+                onClick={() => onChange(kind)}
+                onKeyDown={handleKeyDown}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-[13px] whitespace-nowrap outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50",
+                  checked
+                    ? "bg-primary font-medium text-primary-foreground"
+                    : "text-foreground hover:bg-accent"
+                )}
+              >
+                {CUSTOMER_KIND_LABELS[kind]}
+              </button>
+            )
+          })}
+        </div>
+        <p id={helpId} className="text-xs text-muted-foreground">
+          {KIND_HELP}
+        </p>
+      </div>
+    </div>
+  )
+}
 
 const SPREADSHEET_HELP =
   "De interne spreadsheet is altijd bereikbaar via de Spreadsheet-knop in de klantenlijst."
@@ -29,6 +108,7 @@ export function TrajectCard({
 }) {
   const categoryLabelId = useId()
   const spreadsheetUrl = form.spreadsheetUrl.trim()
+  // De soort telt niet mee: die is altijd gezet.
   const empty =
     !form.seoCustomerSince &&
     !form.categoryId &&
@@ -50,6 +130,7 @@ export function TrajectCard({
       {editing ? (
         <div className="grid gap-x-8 gap-y-3 lg:grid-cols-2">
           <Fields>
+            <KindField value={form.kind} onChange={(v) => update("kind", v)} disabled={disabled} />
             <TextField
               label="Traject gestart"
               type="date"
@@ -110,6 +191,9 @@ export function TrajectCard({
       ) : (
         <div className="grid gap-x-8 lg:grid-cols-2">
           <Rows>
+            <Row label="Soort">
+              <KindBadge kind={form.kind} />
+            </Row>
             <Row label="Traject gestart">{formatShortDate(form.seoCustomerSince)}</Row>
             <Row label="Branche / categorie">{categoryName}</Row>
             <Row label="Blogs per maand (doel)">{form.targetBlogsPerMonth.trim() || null}</Row>

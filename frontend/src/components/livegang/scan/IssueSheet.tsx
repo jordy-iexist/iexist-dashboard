@@ -101,6 +101,21 @@ function sharedText(values: (string | null | undefined)[]): string | null {
   return values.every((v) => (v?.trim() || null) === first) ? first : null
 }
 
+/**
+ * Extra's voor het paneel buiten fase 1 (de Monitor): een andere kop boven de uitleg, een zin over de pagina
+ * vóór de uitleg en een grijze regel per pagina. Zonder deze prop ziet het paneel eruit als in fase 1.
+ */
+export type IssueSheetContext = {
+  /** Kop boven de uitleg in plaats van "Wat is er aan de hand", bijv. "Wat de monitor zag". */
+  descriptionTitle?: string
+  /** Zin vóór de uitleg als de soort over één pagina gaat; null = geen. */
+  pageEvent?: (url: string) => string | null
+  /** Grijze regel onder de pagina in de lijst; null = geen. */
+  pageContext?: (url: string) => React.ReactNode
+  /** Tekst vóór de datum in de kop, in plaats van "Gevonden op". */
+  foundLabel?: string
+}
+
 type IssueSheetProps = {
   /** Soort die open staat (met de actuele punten); null = dicht. */
   bucket: IssueBucket | null
@@ -114,10 +129,21 @@ type IssueSheetProps = {
   /** `label`: hoofditem waaronder de punten als subitems komen (voor de bevestiging). */
   onPush: (ids: string[], label?: string) => void
   onPrompt: (issue: LaunchScanIssue) => void
+  context?: IssueSheetContext
 }
 
 /** Paneel rechts met één soort actiepunt: uitleg, aanpak en de pagina's, met acties per pagina en voor de hele soort. */
-export function IssueSheet({ bucket, mondayUrl, busy, pushing, onClose, onStatus, onPush, onPrompt }: IssueSheetProps) {
+export function IssueSheet({
+  bucket,
+  mondayUrl,
+  busy,
+  pushing,
+  onClose,
+  onStatus,
+  onPush,
+  onPrompt,
+  context,
+}: IssueSheetProps) {
   return (
     <Sheet open={bucket !== null} onOpenChange={(open) => !open && onClose()}>
       <SheetContent className="w-full gap-0 p-0 sm:max-w-2xl">
@@ -130,6 +156,7 @@ export function IssueSheet({ bucket, mondayUrl, busy, pushing, onClose, onStatus
             onStatus={onStatus}
             onPush={onPush}
             onPrompt={onPrompt}
+            context={context}
           />
         )}
       </SheetContent>
@@ -145,11 +172,16 @@ function SheetBody({
   onStatus,
   onPush,
   onPrompt,
+  context,
 }: Omit<IssueSheetProps, "bucket" | "onClose"> & { bucket: IssueBucket }) {
   const issues = bucket.issues
   const code = shownCode(bucket.code)
   const ruleCode = shownCode(bucket.rule)
   const description = sharedText(issues.map((i) => i.description))
+  // Eén pagina: de zin over die pagina (Monitor) staat vóór de uitleg.
+  const singleUrl = issues.length === 1 ? issues[0].url : null
+  const event = singleUrl && context?.pageEvent ? context.pageEvent(singleUrl) : null
+  const shownDescription = [event, description].filter(Boolean).join(" ") || null
   const recommendation = sharedText(issues.map((i) => i.recommendation))
   // Verschilt de tekst per actiepunt, dan staat hij bij elke pagina (alleen het deel dat verschilt).
   const perIssueText: TextParts = { description: description === null, recommendation: recommendation === null }
@@ -170,18 +202,22 @@ function SheetBody({
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
             <SeverityDot severity={bucket.severity} className="text-foreground" />
             <span className="tabular-nums">{bucketExtent(bucket)}</span>
-            {found && <span>Gevonden op {found}</span>}
+            {found && (
+              <span>
+                {context?.foundLabel ?? "Gevonden op"} {found}
+              </span>
+            )}
           </div>
         </SheetDescription>
       </SheetHeader>
 
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
-        {(description || recommendation) && (
+        {(shownDescription || recommendation) && (
           <div className="space-y-4">
-            {description && (
+            {shownDescription && (
               <div className="space-y-1">
-                <h3 className="text-[13px] font-semibold">Wat is er aan de hand</h3>
-                <p className="text-[13px] leading-relaxed text-foreground/90">{description}</p>
+                <h3 className="text-[13px] font-semibold">{context?.descriptionTitle ?? "Wat is er aan de hand"}</h3>
+                <p className="text-[13px] leading-relaxed text-foreground/90">{shownDescription}</p>
               </div>
             )}
             {recommendation && (
@@ -214,6 +250,7 @@ function SheetBody({
                   issue={issue}
                   bucketLabel={bucket.label}
                   showText={perIssueText}
+                  pageContext={issue.url && context?.pageContext ? context.pageContext(issue.url) : null}
                   busy={busy}
                   onStatus={(next) => onStatus([issue.id], next)}
                   onPush={() => onPush([issue.id])}
@@ -362,8 +399,9 @@ function PageRow({
   issue,
   bucketLabel,
   showText,
+  pageContext = null,
   ...actions
-}: RowProps & { bucketLabel: string; showText: TextParts }) {
+}: RowProps & { bucketLabel: string; showText: TextParts; pageContext?: React.ReactNode }) {
   const ownText = (showText.description && !!issue.description) || (showText.recommendation && !!issue.recommendation)
   const expandable = ownText || hasIssueDetails(issue)
   // De titel kan extra informatie bevatten, bijv. "(72 tekens)"; alleen tonen als hij iets toevoegt.
@@ -387,6 +425,7 @@ function PageRow({
               <p className="text-[13px] font-medium">{issue.title}</p>
             )}
             {issue.url && extraTitle && <p className="mt-0.5 text-xs break-words text-muted-foreground">{extraTitle}</p>}
+            {pageContext && <p className="mt-0.5 text-xs text-muted-foreground">{pageContext}</p>}
             <ValueBoostLine issue={issue} />
           </div>
           {issue.url && (

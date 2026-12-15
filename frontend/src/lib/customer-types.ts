@@ -1,6 +1,10 @@
+import type { CustomerKind } from "@/lib/customer-kinds"
+
 export type CustomerWebsiteItem = {
   id: string
   name: string
+  /** Soort; ontbreekt bij een oudere backend (dan geldt "klant", zie normalizeKind). */
+  kind?: CustomerKind
   base_url: string
   domain: string
   seo_customer_since: string | null

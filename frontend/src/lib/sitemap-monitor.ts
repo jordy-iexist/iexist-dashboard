@@ -11,6 +11,35 @@ export type SitemapChange = {
   detected_at: string
 }
 
+/**
+ * Uitkomst van één controle in het logboek:
+ * - baseline: eerste controle, uitgangssituatie vastgelegd (niets gescand);
+ * - unchanged: geen nieuwe, gewijzigde of verwijderde pagina's;
+ * - changes: wijzigingen verwerkt (gescand en/of punten van verwijderde pagina's afgesloten);
+ * - skipped: overgeslagen omdat er een andere scan voor de klant liep;
+ * - error: sitemap leeg, onbereikbaar of niet opgehaald (vorige stand bewaard);
+ * - stopped / failed: monitor-scan gestopt of mislukt.
+ */
+export type SitemapRunKind = "baseline" | "unchanged" | "changes" | "skipped" | "error" | "stopped" | "failed"
+
+/** Eén regel in het logboek van controles. */
+export type SitemapRunLogItem = {
+  at: string
+  kind: SitemapRunKind
+  /** Nieuwe, gewijzigde en verwijderde pagina's die deze controle verwerkte. */
+  new: number
+  changed: number
+  removed: number
+  /** Pagina's die echt gescand zijn. */
+  scanned: number
+  /** Nieuwe open punten op de gescande pagina's. */
+  issues_found: number
+  /** Open punten afgesloten omdat hun pagina uit de sitemap verdween. */
+  resolved: number
+  /** Melding bij skipped / error / stopped / failed, of een sitemapprobleem bij een geslaagde controle. */
+  error: string | null
+}
+
 export type SitemapMonitorStatus = {
   customer_id: string
   /** Schakelaar per klant voor de dagelijkse controle. */
@@ -33,6 +62,18 @@ export type SitemapMonitorStatus = {
   /** Nieuwste eerst, hooguit 300. */
   recent_changes: SitemapChange[]
   open_issues: number
+  // Onderstaande velden ontbreken bij een oudere backend; de schermen vallen dan terug op wat er wel is.
+  /** Logboek van controles, nieuwste eerst, hooguit 60. */
+  runs?: SitemapRunLogItem[]
+  /** Uur (Europe/Amsterdam) van de dagelijkse controle. */
+  check_hour?: number
+  /** Plafond aan pagina's per controle; de rest komt de dag erna. */
+  max_pages_per_run?: number
+  /** Moment van de nulmeting die als uitgangspunt dient. */
+  nulmeting_at?: string | null
+  /** Voortgang van een lopende controle: verwerkte pagina's van `target_urls`. */
+  processed_urls?: number
+  target_urls?: number
 }
 
 export const SITEMAP_CHANGE_LABELS: Record<SitemapChangeKind, string> = {

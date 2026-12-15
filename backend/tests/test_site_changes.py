@@ -369,6 +369,26 @@ class VerifyIssuesTest(unittest.TestCase):
         self.assertIn("redirect_temporary", verify.determinable_types(live))
 
 
+class EntryOriginFieldsTest(unittest.TestCase):
+    def test_origin_fields_come_from_source_also_with_row(self):
+        from app.features.site_changes.services.changes import Entry
+
+        source = SourceItem(
+            key="k", source_kind=KIND_ISSUE, type_key="h1_multiple", topic="headings", page_url=PAGE,
+            url_key=url_key(PAGE), title="Meer H1's", description=None, current_value=None,
+            proposed_value=None, rationale=None, ref=None, severity="hoog", item_label=None, status="open",
+            source_ref={"issue_id": "i1"}, source_phase=4, source_date=NOW, code="T5.2",
+        )
+        row = SiteChange(source_kind=KIND_ISSUE, status="afgewezen", title="Meer H1's", note="Reden.")
+        for entry in (Entry(key="k", source=source, row=None), Entry(key="k", source=source, row=row)):
+            self.assertEqual(entry.field("source_phase"), 4)
+            self.assertEqual(entry.field("source_date"), NOW)
+            self.assertEqual(entry.field("code"), "T5.2")
+        gone = Entry(key="k", source=None, row=row)
+        self.assertIsNone(gone.field("source_phase"))
+        self.assertIsNone(gone.field("code"))
+
+
 class OpenHighCountTest(unittest.TestCase):
     def test_counts_only_open_items_with_high_severity(self):
         items = [
@@ -570,6 +590,65 @@ class SiteChangesApiTest(unittest.TestCase):
         self.assertEqual(self.client.get(f"{self.base}/page", params={"url": "https://geen-punten.example/"})
                          .status_code, 404)
         self.assertEqual(self.client.get("/api/site-changes/customers/bestaat-niet/pages").status_code, 404)
+
+    def test_sources_and_item_origin(self):
+        from app.db.models import LaunchSitemapSnapshot
+        from app.features.launch_checklist.services.checklist_view import latest_completed_scan
+        from app.features.launch_checklist.services.scan_catalog import code_for
+        from app.features.launch_checklist.services.sitemap_monitor import monitor_scan
+
+        def when(value):
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+        # Bronnen in /pages: alleen wat er is, in vaste volgorde, met de juiste datum.
+        r = self.client.get(f"{self.base}/pages")
+        self.assertEqual(r.status_code, 200, r.text)
+        sources = r.json()["sources"]
+        expected = []
+        for kind, phase, label in (("nulmeting", 1, "nulmeting"), ("content", 3, "content-scan"),
+                                   ("kwartaal", 4, "kwartaal")):
+            scan = latest_completed_scan(self.db, self.customer_id, phase)
+            if scan is not None:
+                expected.append((kind, label, scan.completed_at or scan.created_at))
+        monitor = monitor_scan(self.db, self.customer_id)
+        if monitor is not None:
+            checked_at = (self.db.query(LaunchSitemapSnapshot.checked_at)
+                          .filter(LaunchSitemapSnapshot.customer_website_id == self.customer_id).scalar())
+            expected.append(("monitor", "monitor", checked_at or monitor.created_at))
+        self.assertEqual([(s["kind"], s["label"]) for s in sources], [(k, l) for k, l, _ in expected])
+        for source, (_, _, date) in zip(sources, expected):
+            self.assertEqual(when(source["date"]), date)
+        self.assertIn("content", [s["kind"] for s in sources])
+
+        # Herkomst per punt in /page.
+        suggestion = self._suggestion("c3_meta_title", "Herkomst | Test", current="Oud | Test")
+        issue_type = self._free_issue_type(["h1_multiple", "meta_too_short", "title_too_short", "lang_missing"])
+        issue_scan = self._issue_scan()
+        issue = self._issue(issue_type, scan=issue_scan)
+        page = self._page()
+        item = self._key_for(page, "suggestion_id", suggestion.id)
+        self.assertEqual(item["source_phase"], 3)
+        self.assertEqual(when(item["source_date"]), self.scan.completed_at or self.scan.created_at)
+        self.assertIsNone(item["code"])
+
+        issue_item = self._key_for(page, "issue_id", issue.id)
+        self.assertEqual(issue_item["source_phase"], issue_scan.phase)
+        expected_date = (issue.created_at if issue_scan.phase == 6
+                         else issue_scan.completed_at or issue_scan.created_at)
+        self.assertEqual(when(issue_item["source_date"]), expected_date)
+        self.assertIsNotNone(code_for(issue_type))
+        self.assertEqual(issue_item["code"], code_for(issue_type))
+
+        # Afwijzen met een reden: de reden komt terug, ook in de lijst met afgewezen punten.
+        r = self._put(issue_item, "reject", note="Niet relevant voor deze klant.")
+        self.assertEqual(r.status_code, 200, r.text)
+        rejected = r.json()
+        self.assertEqual(rejected["note"], "Niet relevant voor deze klant.")
+        self.assertEqual(rejected["code"], issue_item["code"])
+        self.assertEqual(rejected["source_phase"], issue_item["source_phase"])
+        listed = next(i for i in self._page()["rejected"] if i["key"] == issue_item["key"])
+        self.assertEqual(listed["note"], "Niet relevant voor deze klant.")
+        self.assertEqual(listed["source_date"], issue_item["source_date"])
 
     def test_suggestion_flow_approve_edit_reject_reopen_done(self):
         from app.db.models import LaunchScan

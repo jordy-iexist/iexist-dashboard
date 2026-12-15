@@ -70,6 +70,7 @@ from app.features.launch_checklist.services.scan_recovery import heartbeat, reco
 from app.features.launch_checklist.services.sitemap_monitor import (
     MonitorPlan,
     acquire_lock,
+    append_run_log,
     change_items,
     drop_covered_f1_issues,
     merge_recent_changes,
@@ -77,6 +78,7 @@ from app.features.launch_checklist.services.sitemap_monitor import (
     plan_run,
     release_lock,
     retry_later,
+    run_log_item,
 )
 from app.features.launch_checklist.worker.content_scan import _check_links, _fetch_content
 from app.features.launch_checklist.worker.launch_scan import _record_to_row, _serp_title_step
@@ -114,18 +116,24 @@ def _update(scan_id: str, **fields: Any) -> None:
         db.commit()
 
 
-def _save_snapshot(customer_id: str, **fields: Any) -> None:
-    """Snapshot van de klant bijwerken (of aanmaken)."""
+def _save_snapshot(customer_id: str, *, run: dict[str, Any] | None = None, **fields: Any) -> None:
+    """Snapshot van de klant bijwerken (of aanmaken).
+
+    `run`: regel voor het logboek van controles (`run_log_item`), vooraan toegevoegd.
+    """
     now = _now()
     with SessionLocal() as db:
         snapshot = db.get(LaunchSitemapSnapshot, customer_id)
         if snapshot is None:
             snapshot = LaunchSitemapSnapshot(
-                customer_website_id=customer_id, entries={}, recent_changes=[], created_at=now,
+                customer_website_id=customer_id, entries={}, recent_changes=[], run_log=[], created_at=now,
             )
             db.add(snapshot)
         for key, value in fields.items():
             setattr(snapshot, key, value)
+        if run is not None:
+            # Nieuwe lijst toewijzen: een in-place wijziging van een JSON-kolom ziet SQLAlchemy niet.
+            snapshot.run_log = append_run_log(snapshot.run_log, run)
         snapshot.updated_at = now
         db.commit()
 
@@ -259,8 +267,13 @@ def _content_context(
 
 
 def _scan_stats(db: Any, scan_id: str, plan: MonitorPlan, *, scanned: int, issues_found: int,
-                now: datetime) -> dict[str, Any]:
-    """`summary_stats` van de monitor-scan: de laatste run plus de totale stand."""
+                now: datetime, new_open_issues: int = 0, resolved: int = 0) -> dict[str, Any]:
+    """`summary_stats` van de monitor-scan: de laatste run plus de totale stand.
+
+    `issues_found`: alle punten op de gescande pagina's (ook al bekende);
+    `new_open_issues`: daarvan de punten die vóór de scan niet als 'open' stonden;
+    `resolved`: open punten van verwijderde pagina's die op 'opgelost' gingen.
+    """
     statuses = [row[0] for row in db.query(LaunchScanIssue.status).filter(LaunchScanIssue.scan_id == scan_id)]
     return {
         "run_at": now.isoformat(),
@@ -270,6 +283,8 @@ def _scan_stats(db: Any, scan_id: str, plan: MonitorPlan, *, scanned: int, issue
         "deferred": len(plan.deferred),
         "scanned": scanned,
         "issues_found": issues_found,
+        "new_open_issues": new_open_issues,
+        "resolved": resolved,
         "pages": db.query(LaunchScanPage).filter(LaunchScanPage.scan_id == scan_id).count(),
         "issues": len(statuses),
         "open_issues": sum(1 for s in statuses if s == "open"),
@@ -312,6 +327,7 @@ def _store_results(
             if i.page_id in old_page_ids or (i.url and url_key(i.url) in target_keys)
         ]
         carried = carried_state_from_rows(old_issues)
+        previously_open = {issue_key(i.issue_type, i.url) for i in old_issues if i.status == "open"}
 
         db.add_all(rows)
         db.flush()
@@ -339,15 +355,23 @@ def _store_results(
         db.flush()
 
         db.add_all(content_rows)
-        db.add_all([
+        new_rows = [
             LaunchScanIssue(id=str(uuid.uuid4()), scan_id=scan_id, created_at=now, updated_at=now,
                             **with_carried_state(issue, carried))
             for issue in issues
-        ])
+        ]
+        db.add_all(new_rows)
         db.flush()
-        _resolve_removed(db, scan_id, {r["key"] for r in plan.removed}, now)
+        # Nieuwe open punten: nu 'open' en vóór de scan niet open op deze pagina's
+        # (een eerder opgelost punt dat terugkomt telt dus wel mee).
+        new_open = sum(
+            1 for row in new_rows
+            if row.status == "open" and issue_key(row.issue_type, row.url) not in previously_open
+        )
+        resolved = _resolve_removed(db, scan_id, {r["key"] for r in plan.removed}, now)
         db.flush()
-        stats = _scan_stats(db, scan_id, plan, scanned=len(rows), issues_found=len(issues), now=now)
+        stats = _scan_stats(db, scan_id, plan, scanned=len(rows), issues_found=len(issues), now=now,
+                            new_open_issues=new_open, resolved=resolved)
         db.commit()
     return stats
 
@@ -577,7 +601,9 @@ def _run_monitor(customer_id: str) -> str:
         # De stand blijft staan: de volgende run pakt de wijzigingen alsnog op. Wel melden,
         # zodat "Nu controleren" niet op een antwoord blijft wachten.
         logger.info("Sitemap-monitor: klant %s overgeslagen, er loopt al een scan.", customer_id)
-        _save_snapshot(customer_id, checked_at=_now(), last_error=SKIPPED_MESSAGE)
+        checked = _now()
+        _save_snapshot(customer_id, checked_at=checked, last_error=SKIPPED_MESSAGE,
+                       run=run_log_item(checked, "skipped", error=SKIPPED_MESSAGE))
         return "skipped"
 
     # Ruim eigen maximum, niet dat van de nulmeting: een afgekapte lijst geeft valse "nieuwe" pagina's.
@@ -591,41 +617,53 @@ def _run_monitor(customer_id: str) -> str:
         raise
     except Exception as exc:
         logger.warning("Sitemap-monitor: sitemap van %s niet opgehaald: %s", customer_id, exc)
-        _save_snapshot(customer_id, checked_at=_now(), last_error=f"Sitemap niet opgehaald: {exc}"[:1000])
+        checked, message = _now(), f"Sitemap niet opgehaald: {exc}"[:1000]
+        _save_snapshot(customer_id, checked_at=checked, last_error=message,
+                       run=run_log_item(checked, "error", error=message))
         return "error"
 
     plan = plan_run(entries, discovery, max_pages=settings.sitemap_monitor_max_pages_per_run)
     now = _now()
     if plan.kind == "error":
-        _save_snapshot(customer_id, checked_at=now, last_error=plan.error)
+        _save_snapshot(customer_id, checked_at=now, last_error=plan.error,
+                       run=run_log_item(now, "error", error=plan.error))
         return "error"
     if plan.kind in ("baseline", "unchanged"):
-        _save_snapshot(customer_id, entries=plan.entries, checked_at=now, last_error=plan.sitemap_problem)
+        _save_snapshot(customer_id, entries=plan.entries, checked_at=now, last_error=plan.sitemap_problem,
+                       run=run_log_item(now, plan.kind, error=plan.sitemap_problem))
         return plan.kind
 
-    def finish_snapshot(done: MonitorPlan, extra_error: str | None = None) -> None:
+    def finish_snapshot(done: MonitorPlan, extra_error: str | None = None, *,
+                        scanned: int = 0, issues_found: int = 0, resolved: int = 0) -> None:
         items = change_items(done, now)
+        last_error = " ".join(p for p in (done.sitemap_problem, extra_error) if p) or None
         fields: dict[str, Any] = {
             "entries": done.entries,
             "recent_changes": merge_recent_changes(previous_changes, items),
             "checked_at": now,
-            "last_error": " ".join(p for p in (done.sitemap_problem, extra_error) if p) or None,
+            "last_error": last_error,
         }
         if items:
             fields["changed_at"] = now
-        _save_snapshot(customer_id, **fields)
+        run = run_log_item(
+            now, "changes", new=done.new_count, changed=done.changed_count, removed=len(done.removed),
+            scanned=scanned, issues_found=issues_found, resolved=resolved, error=last_error,
+        )
+        _save_snapshot(customer_id, run=run, **fields)
 
     if not plan.targets:
         # Alleen verwijderde pagina's: open punten daarvan afsluiten, niets scannen.
+        resolved = 0
         with SessionLocal() as db:
             scan = monitor_scan(db, customer_id)
             if scan is not None:
-                _resolve_removed(db, scan.id, {r["key"] for r in plan.removed}, now)
+                resolved = _resolve_removed(db, scan.id, {r["key"] for r in plan.removed}, now)
                 db.flush()
-                scan.summary_stats = _scan_stats(db, scan.id, plan, scanned=0, issues_found=0, now=now)
+                scan.summary_stats = _scan_stats(db, scan.id, plan, scanned=0, issues_found=0, now=now,
+                                                 resolved=resolved)
                 scan.updated_at = now
             db.commit()
-        finish_snapshot(plan)
+        finish_snapshot(plan, resolved=resolved)
         return "completed"
 
     scan_id = _prepare_monitor_scan(customer_id, base_url, user_id, len(plan.targets))
@@ -634,10 +672,10 @@ def _run_monitor(customer_id: str) -> str:
     try:
         result = _scan_targets(scan_id, customer_id, nulmeting_id, base_url, user_id, plan, warnings)
         if result is None:
-            _save_snapshot(
-                customer_id, checked_at=_now(),
-                last_error="De monitor-run is gestopt; de wijzigingen komen bij de volgende run opnieuw aan bod.",
-            )
+            checked = _now()
+            message = "De monitor-run is gestopt; de wijzigingen komen bij de volgende run opnieuw aan bod."
+            _save_snapshot(customer_id, checked_at=checked, last_error=message,
+                           run=run_log_item(checked, "stopped", error=message))
             return "stopped"
         rows, content_rows, issues, failed = result
         not_scanned = None
@@ -648,7 +686,8 @@ def _run_monitor(customer_id: str) -> str:
             warnings.append(not_scanned)
         stats = _store_results(scan_id, plan, rows, content_rows, issues, now)
         stats["not_scanned"] = len(failed)
-        finish_snapshot(plan, not_scanned)
+        finish_snapshot(plan, not_scanned, scanned=stats["scanned"],
+                        issues_found=stats["new_open_issues"], resolved=stats["resolved"])
         _update(
             scan_id,
             status="completed",
@@ -662,10 +701,14 @@ def _run_monitor(customer_id: str) -> str:
     except SoftTimeLimitExceeded:
         message = "Monitor-run duurde te lang en is afgebroken."
         _update(scan_id, status="failed", error_message=message, warnings=warnings)
-        _save_snapshot(customer_id, checked_at=_now(), last_error=message)
+        checked = _now()
+        _save_snapshot(customer_id, checked_at=checked, last_error=message,
+                       run=run_log_item(checked, "failed", error=message))
         return "failed"
     except Exception as exc:
         logger.exception("Sitemap-monitor voor klant %s mislukt", customer_id)
         _update(scan_id, status="failed", error_message=str(exc)[:1000], warnings=warnings)
-        _save_snapshot(customer_id, checked_at=_now(), last_error=f"Monitor-run mislukt: {exc}"[:1000])
+        checked, message = _now(), f"Monitor-run mislukt: {exc}"[:1000]
+        _save_snapshot(customer_id, checked_at=checked, last_error=message,
+                       run=run_log_item(checked, "failed", error=message))
         return "failed"

@@ -110,6 +110,9 @@ def to_change_item(
         done_by=done_by,
         done_at=done_at,
         note=row.note if row is not None else None,
+        source_phase=entry.field("source_phase"),
+        source_date=entry.field("source_date"),
+        code=entry.field("code"),
     )
 
 

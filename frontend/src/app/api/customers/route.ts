@@ -17,6 +17,10 @@ export async function GET(request: NextRequest) {
   if (categoryId) {
     params.set("category_id", categoryId)
   }
+  const kind = request.nextUrl.searchParams.get("kind")
+  if (kind) {
+    params.set("kind", kind)
+  }
   const query = params.toString() ? `?${params.toString()}` : ""
 
   const backendUrl = getBackendApiUrl()

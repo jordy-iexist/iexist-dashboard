@@ -3,6 +3,7 @@ in het geheugen (netwerk gepatcht) en de API-endpoints."""
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
@@ -23,6 +24,7 @@ from app.db.models import (
     LaunchSitemapSnapshot,
 )
 from app.db.session import get_db
+from app.features.launch_checklist.mappers import to_sitemap_monitor_status
 from app.features.launch_checklist.router import router
 from app.features.launch_checklist.services import discovery as discovery_module
 from app.features.launch_checklist.services import geo_rebuild
@@ -32,7 +34,9 @@ from app.features.launch_checklist.services.inventory import PageRecord
 from app.features.launch_checklist.services.sitemap_monitor import (
     LOCK_KEY,
     MAX_RECENT_CHANGES,
+    MAX_RUN_LOG,
     acquire_lock,
+    append_run_log,
     change_items,
     diff_sitemap,
     drop_covered_f1_issues,
@@ -40,6 +44,7 @@ from app.features.launch_checklist.services.sitemap_monitor import (
     plan_run,
     release_lock,
     retry_later,
+    run_log_item,
     snapshot_summary,
 )
 from app.features.launch_checklist.worker import sitemap_monitor as worker
@@ -316,6 +321,67 @@ def content(*, title=None, meta=None):
         "body_text": "tekst " * 600, "first_paragraph": "Kort antwoord.", "word_count": 600,
         "images": [], "links": [], "signals": {"lists": 2, "cta_texts": ["Bel ons"]},
     }
+
+
+class RunLogTest(unittest.TestCase):
+    def test_run_log_item(self):
+        item = run_log_item(NOW, "changes", new=2, changed=1, removed=3, scanned=3, issues_found=4, resolved=1)
+        self.assertEqual(item, {
+            "at": NOW.isoformat(), "kind": "changes", "new": 2, "changed": 1, "removed": 3,
+            "scanned": 3, "issues_found": 4, "resolved": 1, "error": None,
+        })
+        self.assertEqual(run_log_item(NOW, "error", error="kapot")["error"], "kapot")
+        self.assertEqual(run_log_item(NOW, "unchanged")["new"], 0)
+
+    def test_append_run_log_newest_first_capped_and_without_junk(self):
+        first = run_log_item(NOW, "baseline")
+        second = run_log_item(NOW + timedelta(days=1), "unchanged")
+        log = append_run_log(None, first)
+        log = append_run_log(log, second)
+        self.assertEqual(log, [second, first])
+        self.assertEqual(append_run_log(["kapot", None, 3, first], second), [second, first])
+        old = [run_log_item(NOW, "unchanged") for _ in range(MAX_RUN_LOG)]
+        capped = append_run_log(old, second)
+        self.assertEqual(len(capped), MAX_RUN_LOG)
+        self.assertEqual(capped[0], second)
+        self.assertEqual(len(append_run_log(old, second, limit=5)), 5)
+
+
+class MonitorStatusMapperTest(unittest.TestCase):
+    def test_runs_validated_and_invalid_rows_skipped(self):
+        customer = SimpleNamespace(id="klant", sitemap_monitor_enabled=True)
+        snapshot = SimpleNamespace(
+            entries={}, recent_changes=[], checked_at=NOW, changed_at=None, last_error=None,
+            run_log=[
+                run_log_item(NOW, "changes", new=1, scanned=1, issues_found=2),
+                {"kind": "unchanged"},  # geen tijdstip
+                "kapot",
+                {"at": "geen datum", "kind": "error"},
+                run_log_item(NOW - timedelta(days=1), "baseline"),
+            ],
+        )
+        status = to_sitemap_monitor_status(
+            customer, snapshot, None, open_issues=0, has_nulmeting=True, global_enabled=True,
+            check_hour=5, max_pages_per_run=40, nulmeting_at=NOW - timedelta(days=30),
+        )
+        self.assertEqual([(r.kind, r.new, r.issues_found) for r in status.runs],
+                         [("changes", 1, 2), ("baseline", 0, 0)])
+        self.assertEqual((status.check_hour, status.max_pages_per_run), (5, 40))
+        self.assertEqual(status.nulmeting_at, NOW - timedelta(days=30))
+        self.assertEqual((status.processed_urls, status.target_urls), (0, 0))
+
+    def test_progress_only_while_running(self):
+        customer = SimpleNamespace(id="klant", sitemap_monitor_enabled=False)
+        scan = SimpleNamespace(id="scan", status="fetching", inventoried_urls=3, total_urls=8)
+        status = to_sitemap_monitor_status(customer, None, scan, open_issues=0, has_nulmeting=False,
+                                           global_enabled=True)
+        self.assertTrue(status.running)
+        self.assertEqual((status.processed_urls, status.target_urls), (3, 8))
+        self.assertEqual(status.runs, [])
+        scan.status = "completed"
+        status = to_sitemap_monitor_status(customer, None, scan, open_issues=0, has_nulmeting=False,
+                                           global_enabled=True)
+        self.assertEqual((status.processed_urls, status.target_urls), (0, 0))
 
 
 class _WorkerBase(unittest.TestCase):
@@ -784,6 +850,75 @@ class SitemapMonitorRobustnessTest(_WorkerBase):
         self.assertNotIn("c3_meta_title", by_type)  # geen "dubbele titel" met een verwijderde pagina
 
 
+class RunLogWorkerTest(_WorkerBase):
+    def runs(self):
+        return self.snapshot().run_log
+
+    def test_every_run_adds_one_line(self):
+        self.discovery = found((HOME, "2026-11-01"))
+        self.assertEqual(self.run_monitor(), "baseline")
+        self.assertEqual(self.run_monitor(), "unchanged")
+        self.discovery = found()
+        self.assertEqual(self.run_monitor(), "error")
+        self.assertEqual([r["kind"] for r in self.runs()], ["error", "unchanged", "baseline"])
+        self.assertIn("geen pagina's", self.runs()[0]["error"])
+
+        self._patch(worker, "discover_from_sitemaps", Mock(side_effect=RuntimeError("dns")))
+        self.assertEqual(self.run_monitor(), "error")
+        self.assertIn("dns", self.runs()[0]["error"])
+
+        self.add_scan(phase=2, status="fetching")
+        self.assertEqual(self.run_monitor(), "skipped")
+        self.assertEqual((self.runs()[0]["kind"], self.runs()[0]["error"]), ("skipped", worker.SKIPPED_MESSAGE))
+        self.assertEqual(len(self.runs()), 5)
+
+    def test_changes_counts_new_issues_and_resolved(self):
+        self.set_snapshot((HOME, "2026-11-01"), (OVER, None))
+        self.discovery = found((HOME, "2026-11-01"), (OVER, None), (NIEUW, "2026-11-10"))
+        self.records[NIEUW] = record(NIEUW)
+        self.contents[NIEUW] = content()
+        self.assertEqual(self.run_monitor(), "completed")
+        run = self.runs()[0]
+        _, rows = self.issues(NIEUW)
+        self.assertEqual(
+            (run["kind"], run["new"], run["changed"], run["removed"], run["scanned"], run["resolved"]),
+            ("changes", 1, 0, 0, 1, 0),
+        )
+        self.assertEqual(run["issues_found"], len(rows))
+        self.assertGreater(run["issues_found"], 0)
+        self.assertIsNone(run["error"])
+
+        # Zelfde bevindingen bij een wijziging: geen nieuwe open punten.
+        self.discovery = found((HOME, "2026-11-01"), (OVER, None), (NIEUW, "2026-11-17"))
+        self.assertEqual(self.run_monitor(), "completed")
+        run = self.runs()[0]
+        self.assertEqual((run["changed"], run["scanned"], run["issues_found"]), (1, 1, 0))
+
+        # Pagina weg: open punten gaan op 'opgelost' (alleen-verwijderd, zonder scan).
+        open_before = sum(1 for r in self.issues(NIEUW)[1] if r.status == "open")
+        self.discovery = found((HOME, "2026-11-01"), (OVER, None))
+        self.assertEqual(self.run_monitor(), "completed")
+        run = self.runs()[0]
+        self.assertEqual((run["removed"], run["scanned"], run["resolved"]), (1, 0, open_before))
+        self.assertEqual(self.monitor().summary_stats["resolved"], open_before)
+        self.assertEqual(len(self.runs()), 3)
+
+    def test_failed_run_is_logged(self):
+        self.set_snapshot((HOME, "2026-11-01"))
+        self.discovery = found((HOME, "2026-11-01"), (NIEUW, None))
+        self.records[NIEUW] = record(NIEUW)
+        self.contents[NIEUW] = content()
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("kapot")
+
+        self._patch(worker, "_check_links", broken)
+        self.assertEqual(self.run_monitor(), "failed")
+        run = self.runs()[0]
+        self.assertEqual((run["kind"], run["new"]), ("failed", 0))
+        self.assertIn("kapot", run["error"])
+
+
 class DispatchTest(_WorkerBase):
     def test_only_enabled_customers_with_nulmeting(self):
         disabled = self.add_customer("Uit", enabled=False)
@@ -890,6 +1025,11 @@ class SitemapMonitorEndpointTest(_WorkerBase):
         self.assertIsNone(data["scan_id"])
         self.assertFalse(data["running"])
         self.assertEqual((data["total_urls"], data["open_issues"], data["recent_changes"]), (0, 0, []))
+        self.assertEqual(data["runs"], [])
+        self.assertEqual(data["check_hour"], worker.settings.sitemap_monitor_hour)
+        self.assertEqual(data["max_pages_per_run"], worker.settings.sitemap_monitor_max_pages_per_run)
+        self.assertIsNotNone(data["nulmeting_at"])
+        self.assertEqual((data["processed_urls"], data["target_urls"]), (0, 0))
         self.assertEqual(self.client.get("/api/launch-checklist/customers/onbekend/sitemap-monitor").status_code, 404)
 
     def test_status_after_run_and_customer_list(self):
@@ -909,6 +1049,7 @@ class SitemapMonitorEndpointTest(_WorkerBase):
         self.assertEqual(data["recent_changes"][0]["url"], NIEUW)
         self.assertEqual(data["recent_changes"][0]["lastmod"], "2026-11-17")
         self.assertIsNotNone(data["changed_at"])
+        self.assertEqual([(r["kind"], r["new"], r["scanned"]) for r in data["runs"]], [("changes", 1, 1)])
 
         customers = self.client.get("/api/launch-checklist/customers").json()["customers"]
         item = next(c for c in customers if c["id"] == self.customer_id)

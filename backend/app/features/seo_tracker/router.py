@@ -105,6 +105,7 @@ async def create_customer_website(
         name=name,
         base_url=normalized_base_url,
         domain=root_domain,
+        kind=payload.kind,
         created_by=user_id,
         created_at=now,
         updated_at=now,

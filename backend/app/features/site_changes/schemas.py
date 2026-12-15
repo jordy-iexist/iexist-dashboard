@@ -49,6 +49,17 @@ class ChangeItem(BaseModel):
     done_by: str | None = None
     done_at: datetime | None = None
     note: str | None = None
+    # Herkomst: fase van de bronscan (3 = content, 6 = monitor), datum van die scan (monitor:
+    # wanneer het punt werd gevonden) en de code uit de scanlijst ("T5.2"; None voor voorstellen).
+    source_phase: int | None = None
+    source_date: datetime | None = None
+    code: str | None = None
+
+
+class SourceInfo(BaseModel):
+    kind: Literal["nulmeting", "content", "kwartaal", "monitor"]
+    label: str
+    date: datetime
 
 
 class PageSummary(BaseModel):
@@ -72,6 +83,8 @@ class PagesResponse(BaseModel):
     pages: list[PageSummary]
     totals: PageTotals
     has_sources: bool
+    # Bronnen die er zijn, in de volgorde nulmeting, content, kwartaal, monitor.
+    sources: list[SourceInfo] = Field(default_factory=list)
 
 
 class SchemaSummary(BaseModel):

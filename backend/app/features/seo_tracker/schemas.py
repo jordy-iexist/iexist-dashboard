@@ -7,6 +7,8 @@ from app.features.customers.profile import CustomerProfile
 
 # Aanspreekvorm in teksten voor de klant; None = niet vastgelegd.
 FormOfAddress = Literal["je", "u"]
+# Vaste soort klant (los van de branche/categorie); gelijk aan CUSTOMER_KINDS in db/models.py.
+CustomerKind = Literal["klant", "affiliate", "lead"]
 
 
 def _blank_form_is_none(value: object) -> object:
@@ -22,6 +24,8 @@ class CustomerWebsiteCreateRequest(BaseModel):
     seo_customer_since: date | None = None
     seo_goals: str | None = None
     category_id: str | None = None
+    # Niet meegestuurd = "klant" (o.a. "Website toevoegen" in de SEO-tracker stuurt hem niet).
+    kind: CustomerKind = "klant"
     target_blogs_per_month: int | None = None
     target_links_per_month: int | None = None
     spreadsheet_url: str | None = None
@@ -42,6 +46,8 @@ class CustomerWebsiteUpdateRequest(BaseModel):
     seo_customer_since: date | None = None
     seo_goals: str | None = None
     category_id: str | None = None
+    # Niet meegestuurd (of null) = ongemoeid.
+    kind: CustomerKind | None = None
     target_blogs_per_month: int | None = None
     target_links_per_month: int | None = None
     spreadsheet_url: str | None = None
@@ -67,6 +73,7 @@ class CustomerWebsiteItem(BaseModel):
     seo_goals: str | None = None
     category_id: str | None = None
     category_name: str | None = None
+    kind: CustomerKind = "klant"
     target_blogs_per_month: int | None = None
     target_links_per_month: int | None = None
     spreadsheet_url: str | None = None

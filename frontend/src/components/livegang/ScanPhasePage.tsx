@@ -79,7 +79,7 @@ export function ScanPhasePage({ slug }: { slug: SeoGeoSlug }) {
     case "kwartaal":
       return <QuarterlyWorkspace customerId={customerId} onChange={refreshPhases} />
     case "monitor":
-      return <MonitorWorkspace customerId={customerId} />
+      return <MonitorWorkspace customerId={customerId} onChange={refreshPhases} />
     case "aanpassingen":
       return <ChangesWorkspace customerId={customerId} />
   }

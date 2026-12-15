@@ -1,6 +1,7 @@
 // Formulierstate van de pagina Klantprofiel: omzetten van de klant naar het formulier en
 // terug naar de PATCH-body, met dezelfde opschoning en limieten als de backend.
 
+import { normalizeKind, type CustomerKind } from "@/lib/customer-kinds"
 import type {
   CustomerProfile,
   CustomerService,
@@ -32,6 +33,8 @@ export type ProfielForm = {
   // Velden op de klant zelf
   name: string
   baseUrl: string
+  /** Soort; altijd gezet (nieuwe klant: "klant"). */
+  kind: CustomerKind
   seoCustomerSince: string
   seoGoals: string
   toneOfVoice: string
@@ -165,6 +168,7 @@ export function toForm(customer: CustomerWebsiteDetail): ProfielForm {
   return {
     name: customer.name,
     baseUrl: customer.base_url,
+    kind: normalizeKind(customer.kind),
     seoCustomerSince: customer.seo_customer_since ?? "",
     seoGoals: customer.seo_goals ?? "",
     toneOfVoice: customer.tone_of_voice ?? "",
@@ -197,6 +201,7 @@ export function emptyForm(): ProfielForm {
   return {
     name: "",
     baseUrl: "",
+    kind: "klant",
     seoCustomerSince: "",
     seoGoals: "",
     toneOfVoice: "",
@@ -484,6 +489,7 @@ export function suggestionMessage(
 export type CustomerPatchBody = {
   name: string
   base_url: string
+  kind: CustomerKind
   seo_customer_since: string | null
   seo_goals: string | null
   tone_of_voice: string | null
@@ -519,6 +525,7 @@ export function toPayload(form: ProfielForm): CustomerPatchBody {
   return {
     name: form.name.trim(),
     base_url: form.baseUrl.trim(),
+    kind: form.kind,
     seo_customer_since: form.seoCustomerSince.trim() || null,
     seo_goals: form.seoGoals.trim() || null,
     tone_of_voice: form.toneOfVoice.trim() || null,

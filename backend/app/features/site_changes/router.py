@@ -37,6 +37,7 @@ from app.features.site_changes.schemas import (
     PageDetail,
     PagesResponse,
     PageTotals,
+    SourceInfo,
 )
 from app.features.site_changes.services import verify
 from app.features.site_changes.services.changes import (
@@ -57,6 +58,7 @@ from app.features.site_changes.services.sources import (
     PageInfo,
     absolute_url,
     collect_entries,
+    page_sources,
     path_of,
     schema_summary,
 )
@@ -113,6 +115,7 @@ async def list_pages(
             open_high=open_high_count(entries),
         ),
         has_sources=sources.has_sources,
+        sources=[SourceInfo(**source) for source in page_sources(db, customer_id)],
     )
 
 

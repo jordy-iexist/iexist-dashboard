@@ -23,12 +23,14 @@ from app.db.models import (
     LaunchScan,
     LaunchScanIssue,
     LaunchScanPage,
+    LaunchSitemapSnapshot,
     SiteChange,
 )
 from app.features.launch_checklist.services.checklist_view import latest_completed_scan
 from app.features.launch_checklist.services.content_checklist import ITEMS as CONTENT_ITEMS
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.geo_extract import all_types
+from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.rankmath_schema import (
     REVIEW_APPROVED,
@@ -36,6 +38,7 @@ from app.features.launch_checklist.services.rankmath_schema import (
     placement_view,
     review_view,
 )
+from app.features.launch_checklist.services.scan_catalog import code_for
 from app.features.launch_checklist.services.sitemap_monitor import monitor_scan
 from app.features.site_changes.services.changes import (
     KIND_ISSUE,
@@ -78,6 +81,10 @@ class SourceItem:
     suggestion: LaunchContentSuggestion | None = None
     # Alle issue-rijen met deze sleutel in de bronscans, nieuwste eerst.
     issues: list[LaunchScanIssue] = field(default_factory=list)
+    # Herkomst voor de weergave: fase en datum van de bronscan, code uit de scanlijst ("T5.2").
+    source_phase: int | None = None
+    source_date: datetime | None = None
+    code: str | None = None
 
 
 @dataclass
@@ -106,6 +113,36 @@ def absolute_url(url: str, base_url: str) -> str:
     if url.startswith(("http://", "https://")):
         return url
     return urljoin(base_url, url)
+
+
+def scan_date(scan: LaunchScan) -> datetime:
+    """Moment van een fasescan: afgerond, anders aangemaakt."""
+    return scan.completed_at or scan.created_at
+
+
+SOURCE_LABELS = (("nulmeting", 1, "nulmeting"), ("content", 3, "content-scan"), ("kwartaal", 4, "kwartaal"))
+
+
+def page_sources(db: Session, customer_id: str) -> list[dict[str, Any]]:
+    """De bronnen van de aanpassingen met hun datum: nulmeting, content, kwartaal, monitor.
+
+    Alleen bronnen die er zijn. De monitor-scan is doorlopend; zijn datum is de laatste controle
+    (`LaunchSitemapSnapshot.checked_at`), anders het aanmaakmoment van de monitor-scan.
+    """
+    result: list[dict[str, Any]] = []
+    for kind, phase, label in SOURCE_LABELS:
+        scan = latest_completed_scan(db, customer_id, phase)
+        if scan is not None:
+            result.append({"kind": kind, "label": label, "date": scan_date(scan)})
+    monitor = monitor_scan(db, customer_id)
+    if monitor is not None:
+        checked_at = (
+            db.query(LaunchSitemapSnapshot.checked_at)
+            .filter(LaunchSitemapSnapshot.customer_website_id == customer_id)
+            .scalar()
+        )
+        result.append({"kind": "monitor", "label": "monitor", "date": checked_at or monitor.created_at})
+    return result
 
 
 def issue_scans(db: Session, customer_id: str) -> list[LaunchScan]:
@@ -185,6 +222,7 @@ def _suggestion_items(
             item_label=item.label if item else row.item_key,
             status=row.status, source_ref={"suggestion_id": row.id},
             updated_by=row.updated_by, updated_at=row.updated_at, details=row.details, suggestion=row,
+            source_phase=scan.phase, source_date=scan_date(scan),
         )
     return items
 
@@ -195,6 +233,7 @@ def _issue_items(
     if not scans:
         return {}
     order = {scan.id: index for index, scan in enumerate(scans)}
+    by_id = {scan.id: scan for scan in scans}
     base_urls = {scan.id: scan.base_url for scan in scans}
     rows = (
         db.query(LaunchScanIssue)
@@ -217,13 +256,17 @@ def _issue_items(
             continue
         pages.setdefault(ukey, PageInfo(url=url, path=path_of(url)))
         label = ISSUE_TYPES.get(row.issue_type, {}).get("label", row.issue_type)
+        scan = by_id[row.scan_id]
+        # De monitor-scan loopt door: daar telt het moment waarop het punt werd gevonden.
+        found_at = row.created_at if scan.phase == MONITOR_PHASE else scan_date(scan)
         items[key] = SourceItem(
             key=key, source_kind=KIND_ISSUE, type_key=row.issue_type, topic=topic_for(row.issue_type),
             page_url=url, url_key=ukey, title=row.title, description=row.description,
             current_value=None, proposed_value=None, rationale=row.recommendation, ref=None,
             severity=_severity(row.severity), item_label=label, status=row.status,
             source_ref={"issue_id": row.id}, updated_at=row.updated_at, details=row.details,
-            issues=[row],
+            issues=[row], source_phase=scan.phase, source_date=found_at or scan_date(scan),
+            code=code_for(row.issue_type),
         )
     return items
 

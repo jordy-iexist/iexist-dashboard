@@ -59,7 +59,13 @@ export type ChangeItem = {
   reviewed_at: string | null
   done_by: string | null
   done_at: string | null
+  /** Bij afgewezen punten: de reden. */
   note: string | null
+  /** Herkomst: fase 1, 3 of 4, of 6 = Monitor. Ontbreekt bij een oudere backend. */
+  source_phase?: number | null
+  source_date?: string | null
+  /** Code uit de scanlijst ("T5.2"); alleen bij actiepunten. */
+  code?: string | null
 }
 
 export type PageSummary = {
@@ -71,10 +77,17 @@ export type PageSummary = {
   done_count: number
 }
 
+export type SourceKind = "nulmeting" | "content" | "kwartaal" | "monitor"
+
+/** Een voltooide scan waaruit de punten komen ("nulmeting", 10 dec). */
+export type SourceInfo = { kind: SourceKind; label: string; date: string }
+
 export type PagesResponse = {
   pages: PageSummary[]
   totals: { open: number; approved: number; done: number }
   has_sources: boolean
+  /** Ontbreekt bij een oudere backend. */
+  sources?: SourceInfo[]
 }
 
 export type SchemaSummary = {
@@ -125,6 +138,49 @@ export const SCHEMA_STATUS_LABELS: Record<SchemaSummary["status"], string> = {
   approved: "Goedgekeurd",
   rejected: "Afgewezen",
   placed: "Geplaatst",
+}
+
+function parseDate(value: string | null | undefined): Date | null {
+  if (!value) return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+/** "9 dec" (met jaar als het niet dit jaar is); null bij geen of een ongeldige datum. */
+export function shortDate(value: string | null | undefined): string | null {
+  const date = parseDate(value)
+  if (!date) return null
+  const sameYear = date.getFullYear() === new Date().getFullYear()
+  return date.toLocaleDateString(
+    "nl-NL",
+    sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" }
+  )
+}
+
+/** "15 dec, 10:12"; null bij geen of een ongeldige datum. */
+export function shortDateTime(value: string | null | undefined): string | null {
+  const date = parseDate(value)
+  if (!date) return null
+  return `${shortDate(value)}, ${date.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`
+}
+
+/** True voor actiepunten uit een scan (geen tekstvoorstel). */
+export function isIssueItem(item: ChangeItem) {
+  return item.source_kind === "scan_issue" || item.proposed_value === null
+}
+
+/**
+ * Herkomst van een punt: "Voorstel · fase 3, 9 dec" bij voorstellen, "Fase 1, 10 dec" of
+ * "Monitor, 15 dec" bij actiepunten. null als de backend (nog) niets meestuurt.
+ */
+export function sourceLabel(item: ChangeItem): string | null {
+  const phase = item.source_phase ?? null
+  const date = shortDate(item.source_date)
+  if (phase === null && !date) return null
+  const where = phase === null ? null : phase === 6 ? "monitor" : `fase ${phase}`
+  const origin = [where, date].filter(Boolean).join(", ")
+  if (!isIssueItem(item)) return `Voorstel · ${origin}`
+  return origin.charAt(0).toUpperCase() + origin.slice(1)
 }
 
 export const API_BASE = "/api/site-changes"

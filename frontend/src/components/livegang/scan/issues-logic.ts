@@ -1,5 +1,5 @@
-// Pure hulpfuncties voor de tab Actiepunten van fase 1 (Phase1IssuesTab + IssueSheet).
-// Deels overgenomen uit de oude `IssuesTab.tsx` (die blijft voor fase 2, 3, 4 en Monitor).
+// Pure hulpfuncties voor de tab Actiepunten van fase 1 en de Monitor (Phase1IssuesTab + IssueSheet).
+// Deels overgenomen uit de oude `IssuesTab.tsx` (inmiddels verwijderd).
 
 import { DETAIL_ITEM_KEYS } from "@/components/livegang/CheckDetails"
 import type { IssueGroup, IssueSeverity, IssueStatus, LaunchScanIssue } from "@/lib/launch-checklist"

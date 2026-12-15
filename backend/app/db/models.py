@@ -290,6 +290,11 @@ class CustomerCategory(Base):
     )
 
 
+# Vaste soorten klant (los van de vrije branche/categorie). Gelijk houden met `CustomerKind`
+# in features/seo_tracker/schemas.py en de CHECK-constraint uit migratie 0073.
+CUSTOMER_KINDS: tuple[str, ...] = ("klant", "affiliate", "lead")
+
+
 class CustomerWebsite(Base):
     __tablename__ = "customer_websites"
 
@@ -310,6 +315,10 @@ class CustomerWebsite(Base):
         ForeignKey("customer_categories.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+    # Soort: "klant" | "affiliate" (affiliate/intern) | "lead"; zie CUSTOMER_KINDS.
+    kind: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default=text("'klant'"), default="klant"
     )
     target_blogs_per_month: Mapped[Optional[int]] = mapped_column(
         Integer, nullable=True
@@ -1201,6 +1210,9 @@ class LaunchSitemapSnapshot(Base):
     `entries` is `{url_key: {"url": ..., "lastmod": ... | None}}`; `recent_changes`
     is een lijst `{"kind": "new" | "changed" | "removed", "url", "lastmod",
     "detected_at"}`, nieuwste eerst en begrensd (zie de monitorservice).
+    `run_log` is per controle (run) één regel `{"at", "kind", "new", "changed",
+    "removed", "scanned", "issues_found", "resolved", "error"}`, nieuwste eerst en
+    begrensd op MAX_RUN_LOG (zie `run_log_item` in de monitorservice).
     """
 
     __tablename__ = "launch_sitemap_snapshots"
@@ -1214,6 +1226,9 @@ class LaunchSitemapSnapshot(Base):
         JSON, nullable=False, default=dict, server_default=text("'{}'")
     )
     recent_changes: Mapped[Any] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    run_log: Mapped[Any] = mapped_column(
         JSON, nullable=False, default=list, server_default=text("'[]'")
     )
     # Laatste controle (ook zonder wijzigingen) en laatste keer dat er iets veranderde.

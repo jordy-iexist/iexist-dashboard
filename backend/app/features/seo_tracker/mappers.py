@@ -1,3 +1,4 @@
+from app.db.models import CUSTOMER_KINDS
 from app.features.seo_tracker.schemas import (
     CustomerWebsiteItem,
     SerpScanItem,
@@ -19,6 +20,8 @@ def to_customer_website_item(record: dict) -> CustomerWebsiteItem:
         seo_goals=record.get("seo_goals"),
         category_id=record.get("category_id"),
         category_name=record.get("category_name"),
+        # Onbekend of leeg (bijv. een record zonder de kolom) wordt "klant".
+        kind=record.get("kind") if record.get("kind") in CUSTOMER_KINDS else "klant",
         target_blogs_per_month=record.get("target_blogs_per_month"),
         target_links_per_month=record.get("target_links_per_month"),
         spreadsheet_url=record.get("spreadsheet_url"),

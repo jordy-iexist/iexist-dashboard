@@ -33,6 +33,18 @@ export function Dot({ tone, label, className }: { tone: DotTone; label?: string;
   )
 }
 
+/** Open grijze stip (8 px): uit, niet gekoppeld of overgeslagen. Zet er een woord naast of geef `label` mee. */
+export function HollowDot({ label, className }: { label?: string; className?: string }) {
+  return (
+    <span
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      className={cn("inline-block size-2 shrink-0 rounded-full border border-[#98a2b3]", className)}
+    />
+  )
+}
+
 export const SEVERITY_TONES: Record<IssueSeverity, DotTone> = { hoog: "red", middel: "amber", laag: "muted" }
 
 /** Ernst als stip + woord ("Hoog", "Middel", "Laag"); met `compact` alleen de stip. */

@@ -29,6 +29,7 @@ from app.features.seo_tracker.schemas import (
     CustomerCategoryCreateRequest,
     CustomerCategoryItem,
     CustomerCategoryUpdateRequest,
+    CustomerKind,
     CustomerWebsiteCreateRequest,
     CustomerWebsiteDetailResponse,
     CustomerWebsiteItem,
@@ -131,10 +132,14 @@ def _placed_counts_by_customer(
 @router.get("/api/customers", response_model=CustomerWebsitesListResponse)
 async def list_customers(
     category_id: str | None = Query(default=None),
+    # Filter op soort; een onbekende waarde geeft 422.
+    kind: CustomerKind | None = Query(default=None),
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
     query = db.query(CustomerWebsite)
+    if kind:
+        query = query.filter(CustomerWebsite.kind == kind)
     if category_id == "none":
         query = query.filter(CustomerWebsite.category_id.is_(None))
     elif category_id:
@@ -402,6 +407,7 @@ async def create_customer(
         if isinstance(payload.seo_goals, str)
         else None,
         category_id=category_id,
+        kind=payload.kind,
         target_blogs_per_month=payload.target_blogs_per_month,
         target_links_per_month=payload.target_links_per_month,
         spreadsheet_url=(payload.spreadsheet_url.strip() or None)
@@ -503,6 +509,8 @@ async def update_customer(
                     status_code=400, detail="Categorie niet gevonden."
                 )
         updates["category_id"] = next_category_id
+    if "kind" in provided and payload.kind is not None:
+        updates["kind"] = payload.kind
     if "target_blogs_per_month" in provided:
         updates["target_blogs_per_month"] = payload.target_blogs_per_month
     if "target_links_per_month" in provided:

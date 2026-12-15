@@ -310,7 +310,8 @@ class Entry:
     def field(self, name: str) -> Any:
         """Waarde uit de rij (momentopname van de beslissing), anders uit de bron."""
         if self.row is not None:
-            value = getattr(self.row, name)
+            # Velden die alleen in de bron bestaan (bijv. source_phase, code) staan niet op de rij.
+            value = getattr(self.row, name, None)
             if value is not None:
                 return value
         return getattr(self.source, name, None) if self.source is not None else None

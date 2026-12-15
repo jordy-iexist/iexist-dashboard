@@ -84,7 +84,11 @@ export function GeoWorkspace({
   const [fromUrl] = useState(() => tabFromUrl(searchParams.get("tab")))
   const [storedTab, setTabState] = useState<GeoTabKey>(fromUrl.tab)
   const [checklistFocus, setChecklistFocus] = useState<(GeoChecklistFocus & { nonce: number }) | null>(null)
-  const [schemaFocus, setSchemaFocus] = useState<SchemaTabFocus | null>(null)
+  // `?tab=schema&url=<pagina>` (vanuit Aanpassingen): de tab Schema opent met het paneel van die pagina.
+  const [schemaFocus, setSchemaFocus] = useState<SchemaTabFocus | null>(() => {
+    const url = fromUrl.tab === "schema" ? searchParams.get("url") : null
+    return url ? { pageType: null, schemaType: null, url } : null
+  })
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [busy, setBusy] = useState(false)

@@ -1,22 +1,35 @@
 "use client"
 
-import { ExternalLink, Loader2, RefreshCw } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { RefreshCw } from "lucide-react"
+import { useSearchParams } from "next/navigation"
+import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { IssuesTab } from "@/components/livegang/IssuesTab"
-import { PanelRow, PhasePanel, Pill, PollingFailedNotice, type Tone } from "@/components/livegang/shared"
+import type { IssuesFocus } from "@/components/livegang/scan/contracts"
+import type { IssueSheetContext } from "@/components/livegang/scan/IssueSheet"
+import {
+  changeIndex,
+  changeLine,
+  changeSentence,
+  urlKey,
+  type MonitorOpenIssues,
+  type SitemapFocus,
+} from "@/components/livegang/scan/monitor-logic"
+import { MonitorOverviewTab } from "@/components/livegang/scan/MonitorOverviewTab"
+import { MonitorRegel } from "@/components/livegang/scan/MonitorRegel"
+import { MonitorSitemapTab } from "@/components/livegang/scan/MonitorSitemapTab"
+import { Phase1IssuesTab } from "@/components/livegang/scan/Phase1IssuesTab"
+import { Card } from "@/components/livegang/scan/ui"
+import { PanelTabs } from "@/components/livegang/shared"
 import { usePolling } from "@/hooks/use-polling"
-import { formatDateTime } from "@/lib/launch-checklist"
+import { apiFetch, type LaunchScanIssueList } from "@/lib/launch-checklist"
 import {
   fetchSitemapMonitor,
   runSitemapMonitor,
-  SITEMAP_CHANGE_LABELS,
   updateSitemapMonitor,
-  type SitemapChangeKind,
   type SitemapMonitorStatus,
 } from "@/lib/sitemap-monitor"
-import { cn } from "@/lib/utils"
+import { writeUrlParams } from "@/lib/url-state"
 
 const POLL_INTERVAL_MS = 3000
 /**
@@ -25,17 +38,36 @@ const POLL_INTERVAL_MS = 3000
  * te verversen; dan stoppen we met wachten in plaats van eindeloos te laden.
  */
 const AWAIT_TIMEOUT_MS = 5 * 60 * 1000
+/** Zoveel open punten halen we op voor Overzicht (paden en pagina's); de monitor scant per dag weinig pagina's. */
+const OPEN_ISSUES_LIMIT = 500
 
-const CHANGE_TONES: Record<SitemapChangeKind, Tone> = {
-  new: "green",
-  changed: "blue",
-  removed: "muted",
+const MONITOR_TABS = [
+  { key: "overview", label: "Overzicht" },
+  { key: "issues", label: "Actiepunten" },
+  { key: "sitemap", label: "Sitemap" },
+] as const
+
+type MonitorTabKey = (typeof MONITOR_TABS)[number]["key"]
+const TAB_KEYS: readonly string[] = MONITOR_TABS.map((t) => t.key)
+
+function tabFromUrl(value: string | null): MonitorTabKey {
+  return value && TAB_KEYS.includes(value) ? (value as MonitorTabKey) : "overview"
+}
+
+/** Zin met een punt erachter (behalve als hij al op een leesteken eindigt). */
+function sentence(text: string): string {
+  const trimmed = text.trim()
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
 
 /** "Nu controleren" is aangeklikt: wacht tot `checked_at` afwijkt van `since` en er niets meer loopt. */
 type Awaiting = { since: string | null; deadline: number }
 
-export function MonitorWorkspace({ customerId }: { customerId: string }) {
+/**
+ * Monitor · dagelijkse sitemapcontrole: controleregel, tabs Overzicht / Actiepunten / Sitemap.
+ * `onChange` ververst de fasebalk (na een afgeronde controle en na een wijziging in Actiepunten).
+ */
+export function MonitorWorkspace({ customerId, onChange }: { customerId: string; onChange?: () => void }) {
   const [status, setStatus] = useState<SitemapMonitorStatus | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -43,9 +75,20 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
   const [starting, setStarting] = useState(false)
   const [awaiting, setAwaiting] = useState<Awaiting | null>(null)
   const [timedOut, setTimedOut] = useState(false)
-  // Ophogen na een afgeronde run: de actiepuntenlijst opnieuw laden (via `key`).
+  // Ophogen na een afgeronde run: de actiepunten (lijst en tellingen) opnieuw laden.
   const [issuesVersion, setIssuesVersion] = useState(0)
   const [loadAttempt, setLoadAttempt] = useState(0)
+
+  // Tabblad uit het adres van de router: bij navigeren binnen de app staat window.location
+  // tijdens de eerste render nog op het vorige adres.
+  const searchParams = useSearchParams()
+  const [tab, setTabState] = useState<MonitorTabKey>(() => tabFromUrl(searchParams.get("tab")))
+  const [issuesFocus, setIssuesFocus] = useState<IssuesFocus | null>(null)
+  const [sitemapFocus, setSitemapFocus] = useState<SitemapFocus | null>(null)
+  // Open punten van de monitor-scan (Overzicht en de tabnaam), per scan; `data` null = ophalen mislukt.
+  const [openIssues, setOpenIssues] = useState<{ scanId: string; data: MonitorOpenIssues | null } | null>(null)
+  // Ophogen na een wijziging in Actiepunten (status, Monday): de tellingen opnieuw ophalen.
+  const [issuesRefresh, setIssuesRefresh] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -73,6 +116,7 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
       } else if (next.checked_at !== awaiting.since) {
         setAwaiting(null)
         setIssuesVersion((n) => n + 1)
+        onChange?.()
       } else if (Date.now() > awaiting.deadline) {
         setAwaiting(null)
         setTimedOut(true)
@@ -80,8 +124,9 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
     } else if (!next.running) {
       // Een (dagelijkse) run die al liep toen de pagina openging, is klaar.
       setIssuesVersion((n) => n + 1)
+      onChange?.()
     }
-  }, [customerId, awaiting])
+  }, [customerId, awaiting, onChange])
 
   const { failing: pollingFailed } = usePolling(
     tick,
@@ -89,12 +134,81 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
     POLL_INTERVAL_MS
   )
 
+  const scanId = status?.scan_id ?? null
+
+  // Open punten van de monitor-scan: bij een andere scan, na een afgeronde run en na een wijziging in Actiepunten.
+  useEffect(() => {
+    if (!scanId) return
+    let cancelled = false
+    apiFetch<LaunchScanIssueList>(`/scans/${scanId}/issues?status=open&limit=${OPEN_ISSUES_LIMIT}`)
+      .then((result) => {
+        if (cancelled) return
+        const groups = result.groups ?? []
+        setOpenIssues({
+          scanId,
+          data: { groups, issues: result.issues, open: groups.reduce((sum, g) => sum + (g.open ?? 0), 0) },
+        })
+      })
+      .catch(() => {
+        // Geen harde fout: de tabnaam en het Overzicht vallen terug op `open_issues` van de monitor.
+        if (!cancelled) setOpenIssues({ scanId, data: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [scanId, issuesVersion, issuesRefresh])
+
+  const currentOpen = scanId && openIssues?.scanId === scanId ? openIssues.data : null
+
+  const onIssuesChanged = useCallback(() => {
+    setIssuesRefresh((n) => n + 1)
+    onChange?.()
+  }, [onChange])
+
+  // Paneel van een actiepunt: wat de monitor voor die pagina in de sitemap zag.
+  const changes = status?.recent_changes
+  const sheetContext = useMemo<IssueSheetContext>(() => {
+    const index = changeIndex(changes ?? [])
+    return {
+      descriptionTitle: "Wat de monitor zag",
+      foundLabel: "Gevonden door de monitor op",
+      pageEvent: (url) => {
+        const change = index.get(urlKey(url))
+        return change ? changeSentence(change) : null
+      },
+      pageContext: (url) => {
+        const change = index.get(urlKey(url))
+        return change ? changeLine(change) : null
+      },
+    }
+  }, [changes])
+
+  const setTab = (next: MonitorTabKey) => {
+    setTabState(next)
+    writeUrlParams({ tab: next })
+  }
+  /** Tab gekozen in de tabbalk: Actiepunten en Sitemap openen dan zonder filter van een eerdere sprong. */
+  const selectTab = (next: MonitorTabKey) => {
+    if (next === "issues") setIssuesFocus(null)
+    if (next === "sitemap") setSitemapFocus((current) => ({ nonce: (current?.nonce ?? 0) + 1 }))
+    setTab(next)
+  }
+  const openIssuesTab = (focus: Omit<IssuesFocus, "nonce">) => {
+    setIssuesFocus((current) => ({ ...focus, nonce: (current?.nonce ?? 0) + 1 }))
+    setTab("issues")
+  }
+  const openSitemapTab = (focus: Omit<SitemapFocus, "nonce">) => {
+    setSitemapFocus((current) => ({ ...focus, nonce: (current?.nonce ?? 0) + 1 }))
+    setTab("sitemap")
+  }
+
   async function toggle() {
     if (!status) return
     setToggling(true)
     setError(null)
     try {
       setStatus(await updateSitemapMonitor(customerId, !status.enabled))
+      onChange?.()
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -118,219 +232,146 @@ export function MonitorWorkspace({ customerId }: { customerId: string }) {
   }
 
   if (!status) {
-    return (
-      <PhasePanel title="Monitor · Dagelijkse sitemapcontrole" description={<MonitorDescription />}>
-        {loadError ? (
-          <PanelRow tone="error" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="min-w-0 flex-1">De monitor kon niet worden geladen. ({loadError})</span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setLoadError(null)
-                setLoadAttempt((n) => n + 1)
-              }}
-            >
-              <RefreshCw aria-hidden="true" /> Opnieuw proberen
-            </Button>
-          </PanelRow>
-        ) : (
-          <PanelRow>
-            <span className="text-muted-foreground">Monitor laden…</span>
-          </PanelRow>
-        )}
-      </PhasePanel>
+    return loadError ? (
+      <Card className="flex flex-col items-center gap-3 py-8 text-center">
+        <div className="space-y-1">
+          <h2 className="text-[15px] font-semibold">De monitor kon niet worden geladen</h2>
+          <p className="text-[13px] text-muted-foreground">{sentence(loadError)} Wat er stond, is niet gewijzigd.</p>
+        </div>
+        <Button
+          variant="outline"
+          onClick={() => {
+            setLoadError(null)
+            setLoadAttempt((n) => n + 1)
+          }}
+        >
+          <RefreshCw aria-hidden="true" /> Opnieuw proberen
+        </Button>
+      </Card>
+    ) : (
+      <Card>
+        <p className="text-[13px] text-muted-foreground" aria-busy="true">
+          Monitor laden…
+        </p>
+      </Card>
     )
   }
 
-  const checking = awaiting !== null || status.running
-  const noBaseline = status.total_urls === 0
+  const openCount = currentOpen?.open ?? status.open_issues
+  // Geen open punten (of nog geen monitor-scan): lege staat in plaats van de lijst.
+  const noOpenIssues = !scanId || (currentOpen !== null && currentOpen.open === 0)
+  const hasHandledIssues = currentOpen !== null && currentOpen.groups.some((g) => g.count > 0)
 
   return (
-    <div className="space-y-6">
-      <PhasePanel
-        title="Monitor · Dagelijkse sitemapcontrole"
-        description={<MonitorDescription />}
-        aside={
-          status.open_issues > 0 && (
-            <Pill tone="amber" className="text-xs">
-              {status.open_issues} open actiepunt{status.open_issues === 1 ? "" : "en"}
-            </Pill>
-          )
-        }
-      >
-        <PanelRow className="space-y-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <MonitorSwitch checked={status.enabled} disabled={toggling} onChange={() => void toggle()} />
-            <span className="text-muted-foreground">
-              Laatst gecontroleerd: {status.checked_at ? formatDateTime(status.checked_at) : "nog nooit"}
-              {status.changed_at && ` · laatste wijziging ${formatDateTime(status.changed_at)}`}
-              {!noBaseline && ` · ${status.total_urls} URL's in de sitemap`}
-            </span>
-            <div className="ml-auto">
-              <Button
-                size="sm"
-                className="font-semibold"
-                onClick={() => void runNow()}
-                disabled={starting || checking || !status.has_nulmeting}
-                title={status.has_nulmeting ? undefined : "Voer eerst een voltooide nulmeting (fase 1) uit."}
-              >
-                {starting || checking ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-                {checking ? "Controle loopt…" : "Nu controleren"}
-              </Button>
-            </div>
-          </div>
-          {checking && (
-            <p className="text-muted-foreground">
-              {status.running
-                ? "Nieuwe en gewijzigde pagina's worden gescand. De actiepunten hieronder worden bijgewerkt zodra dat klaar is."
-                : "De controle staat in de wachtrij of haalt de sitemap op…"}
-            </p>
-          )}
-          <PollingFailedNotice failing={pollingFailed} />
-        </PanelRow>
+    <div className="space-y-5">
+      <MonitorRegel
+        customerId={customerId}
+        status={status}
+        waiting={awaiting !== null}
+        toggling={toggling}
+        starting={starting}
+        timedOut={timedOut}
+        pollingFailed={pollingFailed}
+        error={error}
+        onToggle={() => void toggle()}
+        onRunNow={() => void runNow()}
+      />
 
-        {!status.has_nulmeting && (
-          <PanelRow tone="warning">
-            Er is nog geen voltooide nulmeting (fase 1). Zonder nulmeting slaat de dagelijkse controle deze klant over en
-            kan &quot;Nu controleren&quot; niet worden gestart. De dagelijkse controle gaat vanzelf aan zodra de eerste
-            nulmeting is voltooid.
-          </PanelRow>
-        )}
+      <PanelTabs
+        tabs={MONITOR_TABS.map((t) => ({
+          key: t.key,
+          label: t.label,
+          count: t.key === "issues" ? openCount : t.key === "sitemap" ? status.recent_changes.length : null,
+        }))}
+        active={tab}
+        onSelect={selectTab}
+      />
 
-        {!status.global_enabled && (
-          <PanelRow tone="warning">
-            De dagelijkse controle staat voor alle klanten uit (noodrem <code>SITEMAP_MONITOR_ENABLED</code>), ook als de
-            schakelaar hierboven aan staat. Handmatig controleren met &quot;Nu controleren&quot; kan wel.
-          </PanelRow>
-        )}
-
-        {status.has_nulmeting && noBaseline && (
-          <PanelRow tone="muted">
-            Nog geen uitgangssituatie vastgelegd. De eerste controle legt alleen de huidige sitemap vast en scant nog niets;
-            vanaf de controle daarna worden nieuwe en gewijzigde pagina&apos;s gescand.
-          </PanelRow>
-        )}
-
-        {!noBaseline && !status.has_lastmod && (
-          <PanelRow tone="warning">
-            De sitemap bevat geen <code>lastmod</code>-datums. Gewijzigde pagina&apos;s worden daardoor niet herkend; alleen
-            nieuwe en verwijderde pagina&apos;s.
-          </PanelRow>
-        )}
-
-        {status.last_error && (
-          <PanelRow tone="error">Melding bij de laatste controle: {status.last_error}</PanelRow>
-        )}
-
-        {timedOut && (
-          <PanelRow tone="warning">
-            De controle heeft na vijf minuten nog geen resultaat opgeleverd. Mogelijk staat hij nog in de wachtrij of is
-            hij overgeslagen omdat er een andere scan liep. Kijk later opnieuw of probeer het nog eens.
-          </PanelRow>
-        )}
-
-        {error && <PanelRow tone="error">{error}</PanelRow>}
-      </PhasePanel>
-
-      <RecentChanges changes={status.recent_changes} />
-
-      {status.scan_id && (
-        <section className="space-y-3">
-          <h2 className="text-base font-semibold">Actiepunten uit de monitor</h2>
-          <IssuesTab key={`${status.scan_id}:${issuesVersion}`} scanId={status.scan_id} customerId={customerId} />
-        </section>
+      {tab === "overview" && (
+        <MonitorOverviewTab
+          status={status}
+          openIssues={currentOpen}
+          onOpenIssues={openIssuesTab}
+          onOpenSitemap={openSitemapTab}
+        />
       )}
+
+      {tab === "issues" && (
+        <MonitorIssues
+          key={scanId ?? "none"}
+          scanId={scanId}
+          customerId={customerId}
+          empty={noOpenIssues}
+          hasHandled={hasHandledIssues}
+          refreshKey={issuesVersion}
+          focus={issuesFocus}
+          onChanged={onIssuesChanged}
+          sheetContext={sheetContext}
+        />
+      )}
+
+      {tab === "sitemap" && <MonitorSitemapTab changes={status.recent_changes} focus={sitemapFocus} />}
     </div>
   )
 }
 
-function MonitorDescription() {
-  return (
-    <>
-      Vergelijkt elke ochtend de sitemap met de vorige stand. Nieuwe en gewijzigde pagina&apos;s worden gescand en
-      leveren actiepunten op; open punten van verwijderde pagina&apos;s worden afgesloten. Gebruikt de nulmeting (fase 1)
-      als uitgangspunt. De controle staat standaard uit en gaat vanzelf aan zodra de eerste nulmeting is voltooid.
-    </>
-  )
-}
+/** Tab Actiepunten: de lijst van fase 1 op de monitor-scan, of een lege staat zonder open punten. */
+function MonitorIssues({
+  scanId,
+  customerId,
+  empty,
+  hasHandled,
+  refreshKey,
+  focus,
+  onChanged,
+  sheetContext,
+}: {
+  scanId: string | null
+  customerId: string
+  empty: boolean
+  /** Er zijn afgehandelde punten (opgelost, genegeerd, doorgezet) om alsnog te bekijken. */
+  hasHandled: boolean
+  refreshKey: number
+  focus: IssuesFocus | null
+  onChanged: () => void
+  sheetContext: IssueSheetContext
+}) {
+  // Bij een lege staat kun je de afgehandelde punten toch openen.
+  const [showList, setShowList] = useState(false)
 
-function MonitorSwitch({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: () => void }) {
-  return (
-    <label className="flex items-center gap-2">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={onChange}
-        className={cn(
-          "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
-          checked ? "bg-primary" : "bg-muted-foreground/30"
+  if (!scanId || (empty && !showList)) {
+    return (
+      <Card className="flex flex-col items-center gap-3 py-8 text-center">
+        <div className="space-y-1">
+          <h2 className="text-[15px] font-semibold">Geen open punten uit de monitor</h2>
+          <p className="text-[13px] text-muted-foreground">
+            Nieuwe en gewijzigde pagina&apos;s leverden geen actiepunten op.
+          </p>
+        </div>
+        {scanId && hasHandled && (
+          <Button variant="outline" onClick={() => setShowList(true)}>
+            Afgehandelde punten bekijken
+          </Button>
         )}
-      >
-        <span
-          className={cn(
-            "inline-block size-4 rounded-full bg-background shadow-xs transition-transform",
-            checked ? "translate-x-4.5" : "translate-x-0.5"
-          )}
-        />
-      </button>
-      <span className="font-medium">Dagelijkse controle {checked ? "aan" : "uit"}</span>
-    </label>
-  )
-}
+      </Card>
+    )
+  }
 
-function RecentChanges({ changes }: { changes: SitemapMonitorStatus["recent_changes"] }) {
-  const counts = changes.reduce(
-    (acc, change) => ({ ...acc, [change.kind]: acc[change.kind] + 1 }),
-    { new: 0, changed: 0, removed: 0 } as Record<SitemapChangeKind, number>
-  )
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">Recente wijzigingen</h2>
-        {changes.length > 0 &&
-          (Object.keys(counts) as SitemapChangeKind[])
-            .filter((kind) => counts[kind] > 0)
-            .map((kind) => (
-              <Pill key={kind} tone={CHANGE_TONES[kind]}>
-                {counts[kind]} {SITEMAP_CHANGE_LABELS[kind].toLowerCase()}
-              </Pill>
-            ))}
-      </div>
-      {changes.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Nog geen wijzigingen in de sitemap gezien.</p>
-      ) : (
-        <ul className="max-h-96 divide-y overflow-y-auto rounded-xl border bg-card text-[13px]">
-          {changes.map((change, index) => (
-            <li key={`${change.kind}:${change.url}:${change.detected_at}:${index}`} className="flex items-center gap-3 px-6 py-2.5">
-              <Pill tone={CHANGE_TONES[change.kind]} className="w-20 justify-center">
-                {SITEMAP_CHANGE_LABELS[change.kind]}
-              </Pill>
-              <a
-                href={change.url}
-                target="_blank"
-                rel="noreferrer"
-                className={cn(
-                  "min-w-0 flex-1 truncate hover:underline",
-                  change.kind === "removed" && "text-muted-foreground line-through"
-                )}
-                title={change.url}
-              >
-                {change.url}
-                <ExternalLink className="ml-1 inline size-3 align-baseline opacity-60" aria-hidden="true" />
-              </a>
-              <span
-                className="shrink-0 text-xs text-muted-foreground"
-                title={change.lastmod ? `lastmod in de sitemap: ${change.lastmod}` : undefined}
-              >
-                {formatDateTime(change.detected_at)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    <Phase1IssuesTab
+      scanId={scanId}
+      customerId={customerId}
+      refreshKey={refreshKey}
+      focus={focus}
+      onChanged={onChanged}
+      allLabel="Alle open punten"
+      sheetContext={sheetContext}
+      footnote={
+        <>
+          Alleen pagina&apos;s die sinds de nulmeting nieuw of gewijzigd zijn. Punten van verwijderde pagina&apos;s sluit
+          de monitor zelf af; &quot;Bekijk in Aanpassingen&quot; staat per pagina in het paneel.
+        </>
+      }
+    />
   )
 }

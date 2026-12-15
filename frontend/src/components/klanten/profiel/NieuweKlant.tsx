@@ -1,7 +1,7 @@
 "use client"
 
 // Pagina Klant toevoegen: hetzelfde scherm als het klantprofiel, maar voor een klant die nog
-// niet bestaat. Bedrijf staat meteen open; "Klant toevoegen" maakt de klant met het hele
+// niet bestaat. Bedrijf en Traject (met de soort) staan meteen open; "Klant toevoegen" maakt de klant met het hele
 // profiel aan in één POST en gaat daarna naar het profiel van de nieuwe klant.
 
 import { useRouter } from "next/navigation"
@@ -41,8 +41,10 @@ function KoppelingenPlaceholder() {
 
 export function NieuweKlant() {
   const router = useRouter()
+  // Traject staat ook open: daar kies je de soort (standaard Klant).
   const { form, setForm, update, openCards, setOpenCards, toggleCard } = useProfielForm(emptyForm, [
     "bedrijf",
+    "traject",
   ])
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>(null)

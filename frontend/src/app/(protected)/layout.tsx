@@ -3,6 +3,7 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/s
 import { AppSidebar } from '@/components/app-sidebar'
 import { getCurrentUser } from '@/lib/auth'
 import { fetchCustomerList } from '@/lib/customer-api'
+import { normalizeKind } from '@/lib/customer-kinds'
 import { readActiveCustomerCookie } from '@/lib/active-customer.server'
 import { fetchGoogleUpdateActive } from '@/lib/google-updates.server'
 
@@ -15,7 +16,12 @@ async function SidebarWithUser() {
   ])
   if (!user) return null
   // Alleen wat de klantkiezer nodig heeft naar de client sturen.
-  const customers = customerList.map(({ id, name, domain }) => ({ id, name, domain }))
+  const customers = customerList.map(({ id, name, domain, kind }) => ({
+    id,
+    name,
+    domain,
+    kind: normalizeKind(kind),
+  }))
   return (
     <AppSidebar
       user={user}

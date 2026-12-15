@@ -1,13 +1,13 @@
 "use client"
 
 import { Bot, Eye, ExternalLink, Loader2, Search, Send, X } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { FixPromptDialog } from "@/components/livegang/FixPromptDialog"
 import type { IssuesFocus } from "@/components/livegang/scan/contracts"
-import { IssueSheet, StatusSelect } from "@/components/livegang/scan/IssueSheet"
+import { IssueSheet, StatusSelect, type IssueSheetContext } from "@/components/livegang/scan/IssueSheet"
 import {
   bucketExtent,
   buildRuleBlocks,
@@ -46,6 +46,12 @@ export type Phase1IssuesTabProps = {
   focus?: IssuesFocus | null
   /** Na een wijziging van status of Monday: de tellingen (tabnaam, Overzicht) kloppen niet meer. */
   onChanged?: () => void
+  /** Grijze voetregel onder de lijst (bijv. de Monitor: welke pagina's erin staan). */
+  footnote?: ReactNode
+  /** Bovenste regel van de zijlijst; standaard "Alle actiepunten". */
+  allLabel?: string
+  /** Extra's voor het paneel (de Monitor: wat er in de sitemap gebeurde); zonder: als in fase 1. */
+  sheetContext?: IssueSheetContext
 }
 
 type StatusFilter = IssueStatus | "alle"
@@ -88,7 +94,16 @@ function RuleTitle({ code, label }: { code: string; label: string }) {
 }
 
 /** Tab Actiepunten van fase 1: zijlijst met de scanlijst, lijst per hoofdregel en soort, paneel rechts. */
-export function Phase1IssuesTab({ scanId, customerId, refreshKey = 0, focus = null, onChanged }: Phase1IssuesTabProps) {
+export function Phase1IssuesTab({
+  scanId,
+  customerId,
+  refreshKey = 0,
+  focus = null,
+  onChanged,
+  footnote,
+  allLabel = "Alle actiepunten",
+  sheetContext,
+}: Phase1IssuesTabProps) {
   const [data, setData] = useState<LaunchScanIssueList | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<StatusFilter>("open")
@@ -393,6 +408,7 @@ export function Phase1IssuesTab({ scanId, customerId, refreshKey = 0, focus = nu
       <IssuesSidebar
         sections={sidebar}
         totalOpen={totalOpen}
+        allLabel={allLabel}
         section={section}
         rule={rule}
         onChoose={chooseFilter}
@@ -591,6 +607,12 @@ export function Phase1IssuesTab({ scanId, customerId, refreshKey = 0, focus = nu
                 </Button>
               </div>
             )}
+
+            {footnote && (
+              <div className="rounded-b-xl border-t bg-[#f9fafb] px-4 py-3 text-xs text-muted-foreground dark:bg-muted/40">
+                {footnote}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -604,6 +626,7 @@ export function Phase1IssuesTab({ scanId, customerId, refreshKey = 0, focus = nu
         onStatus={(ids, next) => void updateStatus(ids, next)}
         onPush={(ids, label) => void pushIssues(ids, label)}
         onPrompt={setPromptIssue}
+        context={sheetContext}
       />
 
       {promptIssue && (
@@ -675,12 +698,14 @@ function BucketRow({ bucket, selected, busy, menu, onToggleSelected, onOpen, onS
 function IssuesSidebar({
   sections,
   totalOpen,
+  allLabel,
   section,
   rule,
   onChoose,
 }: {
   sections: SidebarSection[]
   totalOpen: number
+  allLabel: string
   section: string | null
   rule: string | null
   onChoose: (next: { section?: string | null; rule?: string | null }) => void
@@ -697,7 +722,7 @@ function IssuesSidebar({
           allActive ? "bg-muted font-semibold text-foreground" : "font-medium hover:bg-muted/60"
         )}
       >
-        Alle actiepunten
+        {allLabel}
         <span className="text-xs font-normal text-muted-foreground tabular-nums">{formatCount(totalOpen)}</span>
       </button>
       {sections.map((s) => {

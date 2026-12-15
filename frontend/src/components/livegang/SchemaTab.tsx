@@ -45,8 +45,13 @@ const td = "border-t px-3 py-3 align-middle text-[13px] first:pl-5 last:pr-5"
 /** Schemafilter: ontbrekend (standaard), alles, of één ontbrekend type ("missing:Service"). */
 type SchemaFilter = "missing" | "all" | `missing:${string}`
 
-/** Filter waarmee de tab opent (vanuit het Overzicht). */
-export type SchemaTabFocus = { pageType: string | null; schemaType: string | null }
+/** Filter waarmee de tab opent (vanuit het Overzicht); met `url` opent ook het paneel van die pagina (vanuit Aanpassingen). */
+export type SchemaTabFocus = { pageType: string | null; schemaType: string | null; url?: string | null }
+
+/** Vergelijkingssleutel voor URL's: zonder hash, slash aan het eind en hoofdletters. */
+function urlKey(url: string) {
+  return url.trim().replace(/#.*$/, "").replace(/\/+$/, "").toLowerCase()
+}
 
 export type SchemaTabProps = {
   geoScanId: string
@@ -83,7 +88,7 @@ export function SchemaTab({
 }: SchemaTabProps) {
   const [typeFilter, setTypeFilter] = useState(focus?.pageType ?? "")
   const [schemaFilter, setSchemaFilter] = useState<SchemaFilter>(
-    focus?.schemaType ? `missing:${focus.schemaType}` : "missing"
+    focus?.schemaType ? `missing:${focus.schemaType}` : focus?.url ? "all" : "missing"
   )
   const [search, setSearch] = useState("")
   const [limit, setLimit] = useState(PAGE_SIZE)
@@ -123,6 +128,15 @@ export function SchemaTab({
     const keys = new Set(selectedPages.map((p) => JSON.stringify(targetTypesOf(p))))
     return keys.size === 1 ? (targetTypesOf(selectedPages[0]) ?? null) : undefined
   }, [selectedPages])
+
+  // Paneel van de pagina uit `focus.url` openen zodra de pagina's er zijn (één keer).
+  const [pendingUrl, setPendingUrl] = useState(focus?.url ?? null)
+  if (pendingUrl && pages) {
+    const key = urlKey(pendingUrl)
+    const match = pages.find((p) => urlKey(p.url) === key)
+    setPendingUrl(null)
+    if (match) setOpenId(match.id)
+  }
 
   const openPage = openId ? (list.find((p) => p.id === openId) ?? null) : null
 

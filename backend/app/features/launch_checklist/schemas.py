@@ -175,6 +175,8 @@ class LaunchCustomerItem(BaseModel):
     base_url: str
     domain: str
     category_name: str | None = None
+    # Soort klant (zie CUSTOMER_KINDS in db/models.py).
+    kind: Literal["klant", "affiliate", "lead"] = "klant"
     latest_scan: LaunchScanItem | None = None
     latest_geo_scan: LaunchScanItem | None = None
     checklist_progress: "ChecklistProgress | None" = None
@@ -699,6 +701,24 @@ class SitemapChangeItem(BaseModel):
     detected_at: datetime
 
 
+class SitemapRunLogItem(BaseModel):
+    """Eén controle (run) van de monitor; zie `run_log_item` in services/sitemap_monitor.py."""
+
+    at: datetime
+    # baseline | unchanged | changes | skipped | error | stopped | failed
+    kind: str
+    new: int = 0
+    changed: int = 0
+    removed: int = 0
+    # Pagina's die echt gescand zijn.
+    scanned: int = 0
+    # Nieuwe open punten op de gescande pagina's.
+    issues_found: int = 0
+    # Open punten op 'opgelost' gezet omdat hun pagina uit de sitemap verdween.
+    resolved: int = 0
+    error: str | None = None
+
+
 class SitemapMonitorStatus(BaseModel):
     customer_id: str
     # Schakelaar per klant (dagelijkse run); `global_enabled` is de noodrem SITEMAP_MONITOR_ENABLED.
@@ -721,6 +741,19 @@ class SitemapMonitorStatus(BaseModel):
     # Nieuwste eerst, hooguit 300.
     recent_changes: list[SitemapChangeItem] = []
     open_issues: int = 0
+    # Logboek van controles, nieuwste eerst (hooguit MAX_RUN_LOG).
+    runs: list[SitemapRunLogItem] = []
+    # Uur van de dagelijkse controle, in Europe/Amsterdam (timezone van Celery beat).
+    check_hour: int = 5
+    # Plafond op nieuwe/gewijzigde pagina's per run (SITEMAP_MONITOR_MAX_PAGES_PER_RUN).
+    max_pages_per_run: int = 0
+    # Afronding (of anders aanmaak) van de laatste voltooide nulmeting (fase 1).
+    nulmeting_at: datetime | None = None
+    # Voortgang van een lopende run (alleen gevuld als `running`), uit LaunchScan
+    # `inventoried_urls` / `total_urls`. Per stap van de run (inventaris, ophalen,
+    # inhoud) beginnen ze opnieuw, dus de balk kan tussen stappen terugspringen.
+    processed_urls: int = 0
+    target_urls: int = 0
 
 
 class SitemapMonitorUpdate(BaseModel):

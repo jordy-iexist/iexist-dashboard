@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -11,6 +12,7 @@ from app.features.launch_checklist.schemas import (
     LaunchScanItem,
     LaunchScanPageItem,
     SitemapChangeItem,
+    SitemapRunLogItem,
     SitemapMonitorStatus,
 )
 from app.features.launch_checklist.services.ai_review import page_summary as ai_review_summary
@@ -169,6 +171,9 @@ def to_sitemap_monitor_status(
     open_issues: int,
     has_nulmeting: bool,
     global_enabled: bool,
+    check_hour: int = 5,
+    max_pages_per_run: int = 0,
+    nulmeting_at: datetime | None = None,
 ) -> SitemapMonitorStatus:
     """Stand van de sitemap-monitor voor één klant; `snapshot` en `scan` mogen ontbreken."""
     entries = (snapshot.entries if snapshot is not None else None) or {}
@@ -178,6 +183,13 @@ def to_sitemap_monitor_status(
             changes.append(SitemapChangeItem.model_validate(raw))
         except ValidationError:
             continue  # een beschadigde regel mag de rest niet blokkeren
+    runs: list[SitemapRunLogItem] = []
+    for raw in (getattr(snapshot, "run_log", None) if snapshot is not None else None) or []:
+        try:
+            runs.append(SitemapRunLogItem.model_validate(raw))
+        except ValidationError:
+            continue
+    running = scan is not None and scan.status in ACTIVE_STATUSES
     summary = snapshot_summary(entries if isinstance(entries, dict) else {})
     return SitemapMonitorStatus(
         customer_id=customer.id,
@@ -186,7 +198,7 @@ def to_sitemap_monitor_status(
         has_nulmeting=has_nulmeting,
         scan_id=scan.id if scan is not None else None,
         scan_status=scan.status if scan is not None else None,
-        running=scan is not None and scan.status in ACTIVE_STATUSES,
+        running=running,
         checked_at=snapshot.checked_at if snapshot is not None else None,
         changed_at=snapshot.changed_at if snapshot is not None else None,
         last_error=snapshot.last_error if snapshot is not None else None,
@@ -194,4 +206,10 @@ def to_sitemap_monitor_status(
         has_lastmod=summary["has_lastmod"],
         recent_changes=changes,
         open_issues=open_issues,
+        runs=runs,
+        check_hour=check_hour,
+        max_pages_per_run=max_pages_per_run,
+        nulmeting_at=nulmeting_at,
+        processed_urls=int(scan.inventoried_urls or 0) if running else 0,
+        target_urls=int(scan.total_urls or 0) if running else 0,
     )

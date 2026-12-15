@@ -7,7 +7,15 @@ import { useCallback, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { CategoryManagerDialog } from "@/components/klanten/CategoryManagerDialog"
+import { KindBadge } from "@/components/klanten/KindBadge"
 import { customerHref } from "@/lib/active-customer"
+import {
+  CUSTOMER_KIND_LABELS,
+  CUSTOMER_KINDS,
+  normalizeKind,
+  type CustomerKind,
+} from "@/lib/customer-kinds"
+import { cn } from "@/lib/utils"
 import {
   type CustomerCategory,
   type CustomerWebsiteListItem,
@@ -93,6 +101,54 @@ function LinksBadge({
   )
 }
 
+type KindTab = "alle" | CustomerKind
+
+const KIND_TABS: KindTab[] = ["alle", ...CUSTOMER_KINDS]
+
+/** Pill-tabs per soort, met het aantal klanten in de geladen lijst. */
+function KindTabs({
+  value,
+  onChange,
+  counts,
+}: {
+  value: KindTab
+  onChange: (value: KindTab) => void
+  counts: Record<KindTab, number>
+}) {
+  return (
+    <div role="tablist" aria-label="Soort" className="flex flex-wrap items-center gap-1">
+      {KIND_TABS.map((tab) => {
+        const selected = tab === value
+        return (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onChange(tab)}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] whitespace-nowrap outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
+              selected
+                ? "bg-primary font-medium text-primary-foreground"
+                : "text-foreground hover:bg-accent"
+            )}
+          >
+            {tab === "alle" ? "Alle" : CUSTOMER_KIND_LABELS[tab]}
+            <span
+              className={cn(
+                "font-normal",
+                selected ? "text-primary-foreground/70" : "text-muted-foreground"
+              )}
+            >
+              {counts[tab]}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 function getCustomerStage(since: string | null): "Nieuw" | "Oud" | null {
   if (!since) return null
   const start = new Date(since)
@@ -130,6 +186,7 @@ export function KlantenManager() {
   const [categories, setCategories] = useState<CustomerCategory[]>([])
   const [categoryFilter, setCategoryFilter] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
+  const [kindTab, setKindTab] = useState<KindTab>("alle")
   const [isLoading, setIsLoading] = useState(true)
   const [feedback, setFeedback] = useState<Feedback>({ type: null, message: "" })
   const [isCategoryDialogOpen, setIsCategoryDialogOpen] = useState(false)
@@ -183,14 +240,23 @@ export function KlantenManager() {
     void loadCustomers(categoryFilter)
   }, [loadCustomers, categoryFilter])
 
+  // Aantallen per soort over de geladen lijst (die al op categorie gefilterd is).
+  const kindCounts: Record<KindTab, number> = {
+    alle: customers.length,
+    klant: 0,
+    affiliate: 0,
+    lead: 0,
+  }
+  for (const customer of customers) kindCounts[normalizeKind(customer.kind)] += 1
+
   const normalizedQuery = searchQuery.trim().toLowerCase()
-  const visibleCustomers = normalizedQuery
-    ? customers.filter(
-        (customer) =>
-          customer.name.toLowerCase().includes(normalizedQuery) ||
-          customer.domain?.toLowerCase().includes(normalizedQuery)
-      )
-    : customers
+  const visibleCustomers = customers.filter(
+    (customer) =>
+      (kindTab === "alle" || normalizeKind(customer.kind) === kindTab) &&
+      (!normalizedQuery ||
+        customer.name.toLowerCase().includes(normalizedQuery) ||
+        customer.domain?.toLowerCase().includes(normalizedQuery))
+  )
 
   return (
     <div className="space-y-6">
@@ -208,7 +274,7 @@ export function KlantenManager() {
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Alle klanten</h2>
+          <KindTabs value={kindTab} onChange={setKindTab} counts={kindCounts} />
           <div className="flex items-center gap-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -256,7 +322,9 @@ export function KlantenManager() {
           </p>
         ) : visibleCustomers.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Geen klanten gevonden voor deze zoekopdracht.
+            {normalizedQuery
+              ? "Geen klanten gevonden voor deze zoekopdracht."
+              : "Geen klanten van deze soort."}
           </p>
         ) : (
           <div className="overflow-x-auto rounded-lg border bg-card">
@@ -268,6 +336,9 @@ export function KlantenManager() {
                   </th>
                   <th className="px-3 py-2 text-xs font-medium whitespace-nowrap">
                     URL
+                  </th>
+                  <th className="px-3 py-2 text-xs font-medium whitespace-nowrap">
+                    Soort
                   </th>
                   <th className="px-3 py-2 text-xs font-medium whitespace-nowrap">
                     Type
@@ -312,6 +383,9 @@ export function KlantenManager() {
                       >
                         {customer.domain}
                       </a>
+                    </td>
+                    <td className="px-3 py-2">
+                      <KindBadge kind={normalizeKind(customer.kind)} />
                     </td>
                     <td className="px-3 py-2">
                       <StageBadge since={customer.seo_customer_since} />

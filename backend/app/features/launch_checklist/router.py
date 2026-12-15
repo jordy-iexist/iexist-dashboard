@@ -301,6 +301,7 @@ async def list_launch_customers(
             base_url=c.base_url,
             domain=c.domain,
             category_name=categories.get(c.category_id) if c.category_id else None,
+            kind=c.kind or "klant",
             latest_scan=to_scan_item(latest[c.id]) if c.id in latest else None,
             latest_geo_scan=to_scan_item(latest_geo[c.id]) if c.id in latest_geo else None,
             checklist_progress=progresses["geo"],
@@ -2071,13 +2072,18 @@ def _sitemap_monitor_status(db: Session, customer: CustomerWebsite) -> SitemapMo
     if scan is not None:
         # De UI pollt deze endpoint na "Nu controleren": hier herstellen we een vastgelopen run.
         recover_stale_scan(db, scan)
+    nulmeting = latest_completed_scan(db, customer.id, 1)
     return to_sitemap_monitor_status(
         customer,
         db.get(LaunchSitemapSnapshot, customer.id),
         scan,
         open_issues=open_issue_count(db, scan.id if scan is not None else None),
-        has_nulmeting=latest_completed_scan(db, customer.id, 1) is not None,
+        has_nulmeting=nulmeting is not None,
         global_enabled=settings.sitemap_monitor_enabled,
+        # Uur in Europe/Amsterdam: de timezone van Celery beat (worker/celery_app.py).
+        check_hour=settings.sitemap_monitor_hour,
+        max_pages_per_run=settings.sitemap_monitor_max_pages_per_run,
+        nulmeting_at=(nulmeting.completed_at or nulmeting.created_at) if nulmeting is not None else None,
     )
 
 
