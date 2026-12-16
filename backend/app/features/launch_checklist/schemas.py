@@ -465,6 +465,13 @@ class ContentChecklistResponse(BaseModel):
     percent: int
 
 
+class ClientApproval(BaseModel):
+    """Akkoord van de klant op een punt, via een beantwoord voorstel."""
+
+    proposal_id: str
+    approved_at: datetime | None = None
+
+
 class ContentSuggestionItem(BaseModel):
     id: str
     scan_id: str
@@ -475,12 +482,17 @@ class ContentSuggestionItem(BaseModel):
     agent: str
     title: str | None = None
     current_value: str | None = None
+    # Origineel van de AI; de geldende tekst is `edited_value` als die er is.
     proposed_value: str
+    edited_value: str | None = None
+    edited_at: datetime | None = None
     rationale: str | None = None
     details: Any = None
     status: SuggestionStatus
     created_at: datetime
     updated_at: datetime
+    # Alleen gevuld in de detailpagina (`GET /content-pages/{page_id}`).
+    client_approval: ClientApproval | None = None
 
 
 class ContentSuggestionListResponse(BaseModel):
@@ -547,6 +559,11 @@ class SuggestionStatusUpdate(BaseModel):
     status: SuggestionStatus
 
 
+class SuggestionValueUpdate(BaseModel):
+    """Aangepaste tekst van een AI-voorstel; leeg of null = terug naar het AI-voorstel."""
+    value: str | None = None
+
+
 # --- Fase 3 › eigen pagina per URL (content_page_router.py) ---------------------
 
 class ContentPageWorkspaceDetail(ContentPageDetail):
@@ -563,6 +580,8 @@ class ContentPageWorkspaceDetail(ContentPageDetail):
     latest_page_id: str | None = None
     work_item_id: str | None = None
     work_item_status: str | None = None
+    # Actiepunten (c3_*-item_key) met akkoord van de klant via een beantwoord voorstel.
+    item_approvals: dict[str, ClientApproval] = Field(default_factory=dict)
 
 
 class PerformancePrev(BaseModel):

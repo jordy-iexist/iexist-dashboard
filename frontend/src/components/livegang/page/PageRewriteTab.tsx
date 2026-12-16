@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import {
   cmpMedian,
   comparisonRow,
+  countWords,
   fullText,
   isRewritten,
   relativeDayTime,
@@ -16,7 +17,14 @@ import {
   wordsAfter,
 } from "@/components/livegang/page/page-logic"
 import { copyText, plural } from "@/components/livegang/scan/content-logic"
-import { textButton } from "@/components/livegang/scan/content-page-parts"
+import { ChangesLink } from "@/components/livegang/ChangesWorkspace"
+import { Pill } from "@/components/livegang/shared"
+import {
+  ApprovalPill,
+  EditedOriginal,
+  SuggestionValueEditor,
+  textButton,
+} from "@/components/livegang/scan/content-page-parts"
 import { ActionMenu, Card, CardHeader } from "@/components/livegang/scan/ui"
 import {
   isJobRunning,
@@ -29,8 +37,10 @@ import {
   type PageTab,
 } from "@/lib/content-page"
 import {
+  effectiveValue,
   formatCount,
   updateSuggestionStatus,
+  type ClientApproval,
   type ContentSuggestion,
   type SuggestionStatus,
 } from "@/lib/launch-checklist"
@@ -38,6 +48,18 @@ import { changesHref } from "@/lib/site-changes"
 import { cn } from "@/lib/utils"
 
 const KIND_LABELS: Record<PageSection["kind"], string> = { intro: "Intro", h2: "H2", whole: "Tekst", block: "Blok" }
+
+/** Akkoord van de klant per voorstel en de link naar Aanpassingen (pagina-URL + klant). */
+type Approvals = {
+  of: (suggestion: ContentSuggestion) => ClientApproval | null
+  url: string
+  customerId: string
+}
+
+/** Een sectie mag bewerkt worden vóór Overnemen, en na Overnemen zolang de klant nog geen akkoord gaf. */
+function canEditSection(suggestion: ContentSuggestion, approval: ClientApproval | null): boolean {
+  return suggestion.status === "open" || (suggestion.status === "overgenomen" && !approval)
+}
 
 /** Grijze balkjes terwijl Claude schrijft. */
 function SkeletonLines() {
@@ -106,6 +128,16 @@ export function PageRewriteTab({
     )
   }
 
+  // Het akkoord staat op de suggestie; als het sections-endpoint het niet meegeeft, uit de pagina-detail.
+  const detailApprovals = new Map(
+    detail.suggestions.flatMap((s) => (s.client_approval ? [[s.id, s.client_approval] as const] : []))
+  )
+  const approvals: Approvals = {
+    of: (s) => s.client_approval ?? detailApprovals.get(s.id) ?? null,
+    url: detail.url,
+    customerId,
+  }
+
   const job = data.job
   const running = isJobRunning(job)
   const list = data.sections
@@ -127,7 +159,11 @@ export function PageRewriteTab({
     rewritable.reduce((sum, s) => sum + wordsAfter(s), 0) +
     data.new_sections.reduce((sum, s) => {
       if (!isRewritten(s.suggestion)) return sum
-      return sum + (rewriteDetails(s.suggestion)?.words_after ?? 0)
+      const details = rewriteDetails(s.suggestion)
+      if (s.suggestion!.edited_value?.trim()) {
+        return sum + countWords(stripHeading(effectiveValue(s.suggestion!), details?.heading ?? s.topic))
+      }
+      return sum + (details?.words_after ?? 0)
     }, 0)
   const wordsRow = comparisonRow(competitors, "words")
   const summary = [
@@ -252,6 +288,7 @@ export function PageRewriteTab({
                 onOpenChange={(open) => toggle(section.key, open)}
                 onRewrite={(instruction) => perform(() => onRewrite([section.key], instruction))}
                 onSuggestionChanged={onSuggestionChanged}
+                approvals={approvals}
               />
             )
           )
@@ -267,6 +304,7 @@ export function PageRewriteTab({
         onWrite={(topic) => void perform(() => onNewSection(topic))}
         onSuggestionChanged={onSuggestionChanged}
         onOpenTab={onOpenTab}
+        approvals={approvals}
       />
     </div>
   )
@@ -325,6 +363,7 @@ function SectionCard({
   onOpenChange,
   onRewrite,
   onSuggestionChanged,
+  approvals,
 }: {
   section: PageSection
   /** Claude schrijft nu aan deze sectie. */
@@ -335,8 +374,10 @@ function SectionCard({
   onOpenChange: (open: boolean) => void
   onRewrite: (instruction?: string) => Promise<void>
   onSuggestionChanged: (next: ContentSuggestion) => void
+  approvals: Approvals
 }) {
   const suggestion = section.suggestion
+  const approval = suggestion ? approvals.of(suggestion) : null
   const details = rewriteDetails(suggestion)
   const before = details?.words_before ?? section.words
   const after = suggestion ? wordsAfter(section) : null
@@ -369,10 +410,14 @@ function SectionCard({
           <span className="block truncate text-sm font-medium">{heading}</span>
           <span className="mt-0.5 block truncate text-xs text-muted-foreground">{subline}</span>
         </span>
-        <span className={cn("shrink-0 text-xs", writing ? "text-muted-foreground" : "text-foreground")}>
-          {writing && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden="true" />}
-          {state}
-        </span>
+        {approval && !writing ? (
+          <ApprovalPill approval={approval} short />
+        ) : (
+          <span className={cn("shrink-0 text-xs", writing ? "text-muted-foreground" : "text-foreground")}>
+            {writing && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden="true" />}
+            {state}
+          </span>
+        )}
         {open ? (
           <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         ) : (
@@ -390,6 +435,7 @@ function SectionCard({
             busy={queued}
             onRewrite={onRewrite}
             onSuggestionChanged={onSuggestionChanged}
+            approvals={approvals}
           />
         ) : (
           <>
@@ -407,7 +453,10 @@ function SectionCard({
   )
 }
 
-/** Huidig en voorstel naast elkaar, wat er veranderd is, en de acties. */
+/**
+ * Huidig en voorstel naast elkaar, wat er veranderd is, en de acties. Het voorstel is de geldende tekst
+ * (eigen aanpassing of anders het AI-voorstel); Bewerken opent het tekstvak op de plek van die tekst.
+ */
 function SuggestionCompare({
   currentHeading,
   currentText,
@@ -415,6 +464,7 @@ function SuggestionCompare({
   busy,
   onRewrite,
   onSuggestionChanged,
+  approvals,
 }: {
   currentHeading: string | null
   currentText: string
@@ -422,10 +472,17 @@ function SuggestionCompare({
   busy: boolean
   onRewrite?: (instruction?: string) => Promise<void>
   onSuggestionChanged: (next: ContentSuggestion) => void
+  approvals: Approvals
 }) {
+  const [editing, setEditing] = useState(false)
   const details = rewriteDetails(suggestion)
   const heading = details?.heading ?? currentHeading
-  const proposed = stripHeading(suggestion.proposed_value, heading)
+  const proposed = stripHeading(effectiveValue(suggestion), heading)
+  const edited = !!suggestion.edited_value?.trim()
+  const approval = approvals.of(suggestion)
+  const canEdit = canEditSection(suggestion, approval)
+  // Na een akkoord of andere wijziging van buitenaf sluit het tekstvak vanzelf.
+  const isEditing = editing && canEdit
   const isNew = details?.kind === "new"
 
   return (
@@ -438,17 +495,42 @@ function SuggestionCompare({
             <p className="whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{currentText || "—"}</p>
           </div>
         )}
-        <div className={cn("space-y-2 px-5 py-4", !isNew && "border-t md:border-t-0")}>
-          <p className="text-xs text-muted-foreground">Voorstel</p>
+        <div className={cn("min-w-0 space-y-2 px-5 py-4", !isNew && "border-t md:border-t-0")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs text-muted-foreground">Voorstel</p>
+            {edited && <Pill>Aangepast</Pill>}
+          </div>
           {heading && <p className="font-semibold">{heading}</p>}
-          <p
-            className={cn(
-              "leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]",
-              suggestion.status === "afgewezen" && "text-muted-foreground line-through"
-            )}
-          >
-            {proposed}
-          </p>
+          {isEditing ? (
+            <SuggestionValueEditor
+              suggestion={suggestion}
+              heading={heading}
+              onSaved={(next) => {
+                onSuggestionChanged(next)
+                setEditing(false)
+              }}
+              onCancel={() => setEditing(false)}
+            />
+          ) : (
+            <>
+              <p
+                className={cn(
+                  "leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]",
+                  suggestion.status === "afgewezen" && "text-muted-foreground line-through"
+                )}
+              >
+                {proposed}
+              </p>
+              {edited && (
+                <EditedOriginal
+                  suggestion={suggestion}
+                  heading={heading}
+                  canRevert={canEdit}
+                  onChanged={onSuggestionChanged}
+                />
+              )}
+            </>
+          )}
         </div>
       </div>
       {(details?.changes.length ?? 0) > 0 && (
@@ -459,12 +541,18 @@ function SuggestionCompare({
       {details?.instruction && (
         <p className="border-t px-5 py-2 text-xs text-muted-foreground">Extra instructie: {details.instruction}</p>
       )}
-      <SuggestionActions
-        suggestion={suggestion}
-        busy={busy}
-        onRewrite={onRewrite}
-        onSuggestionChanged={onSuggestionChanged}
-      />
+      {!isEditing && (
+        <SuggestionActions
+          suggestion={suggestion}
+          busy={busy}
+          approval={approval}
+          canEdit={canEdit}
+          approvals={approvals}
+          onEdit={() => setEditing(true)}
+          onRewrite={onRewrite}
+          onSuggestionChanged={onSuggestionChanged}
+        />
+      )}
     </>
   )
 }
@@ -472,11 +560,19 @@ function SuggestionCompare({
 function SuggestionActions({
   suggestion,
   busy,
+  approval,
+  canEdit,
+  approvals,
+  onEdit,
   onRewrite,
   onSuggestionChanged,
 }: {
   suggestion: ContentSuggestion
   busy: boolean
+  approval: ClientApproval | null
+  canEdit: boolean
+  approvals: Approvals
+  onEdit: () => void
   onRewrite?: (instruction?: string) => Promise<void>
   onSuggestionChanged: (next: ContentSuggestion) => void
 }) {
@@ -491,6 +587,7 @@ function SuggestionActions({
     try {
       onSuggestionChanged(await updateSuggestionStatus(suggestion.id, status))
     } catch (err) {
+      // O.a. een 409: de sectie is al beoordeeld in Aanpassingen of staat in een voorstel.
       setError((err as Error).message)
     } finally {
       setSaving(false)
@@ -499,7 +596,7 @@ function SuggestionActions({
 
   async function copy() {
     const heading = details?.heading
-    const text = stripHeading(suggestion.proposed_value, heading ?? null)
+    const text = stripHeading(effectiveValue(suggestion), heading ?? null)
     if (await copyText(heading ? `${heading}\n\n${text}` : text)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
@@ -511,7 +608,13 @@ function SuggestionActions({
   return (
     <div className="space-y-2 border-t px-5 py-4">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-        {suggestion.status === "open" ? (
+        {approval ? (
+          // Akkoord van de klant: klaar om door te voeren; terugdraaien of bewerken kan hier niet meer.
+          <>
+            <ApprovalPill approval={approval} />
+            <ChangesLink url={approvals.url} customerId={approvals.customerId} className="ml-1 text-[13px]" />
+          </>
+        ) : suggestion.status === "open" ? (
           <>
             <Button size="sm" disabled={saving} onClick={() => void setStatus("overgenomen")}>
               Overnemen
@@ -530,7 +633,12 @@ function SuggestionActions({
             </button>
           </>
         )}
-        <button type="button" className={cn(textButton, "ml-2")} onClick={() => void copy()}>
+        {canEdit && (
+          <button type="button" className={cn(textButton, "ml-2")} disabled={saving} onClick={onEdit}>
+            Bewerken
+          </button>
+        )}
+        <button type="button" className={cn(textButton, canEdit ? "ml-1" : "ml-2")} onClick={() => void copy()}>
           {copied ? "Gekopieerd" : "Kopiëren"}
         </button>
         {saving && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />}
@@ -614,6 +722,7 @@ function NewSectionsCard({
   onWrite,
   onSuggestionChanged,
   onOpenTab,
+  approvals,
 }: {
   proposals: NewSectionProposal[]
   writingKey: string | null
@@ -623,6 +732,7 @@ function NewSectionsCard({
   onWrite: (topic: string) => void
   onSuggestionChanged: (next: ContentSuggestion) => void
   onOpenTab: (tab: PageTab) => void
+  approvals: Approvals
 }) {
   const [openTopic, setOpenTopic] = useState<string | null>(null)
   return (
@@ -648,6 +758,7 @@ function NewSectionsCard({
             const writing = writingKey === p.key
             const open = openTopic === p.key && !!p.suggestion
             const heading = rewriteDetails(p.suggestion)?.heading ?? p.topic
+            const approval = p.suggestion ? approvals.of(p.suggestion) : null
             return (
               <li key={p.key} className="text-[13px]">
                 <div className="flex items-center gap-4 px-5 py-3">
@@ -656,11 +767,13 @@ function NewSectionsCard({
                     <span className="mt-0.5 block text-xs text-muted-foreground">
                       {[
                         p.covered != null && p.total != null ? `${p.covered} van ${p.total}` : null,
-                        p.suggestion?.status === "overgenomen"
-                          ? "overgenomen"
-                          : p.suggestion?.status === "afgewezen"
-                            ? "afgewezen"
-                            : null,
+                        approval
+                          ? "akkoord klant"
+                          : p.suggestion?.status === "overgenomen"
+                            ? "overgenomen"
+                            : p.suggestion?.status === "afgewezen"
+                              ? "afgewezen"
+                              : null,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -677,7 +790,7 @@ function NewSectionsCard({
                       aria-expanded={open}
                       onClick={() => setOpenTopic(open ? null : p.key)}
                     >
-                      {p.suggestion.status === "open" ? "Voorstel klaar" : "Bekijk"}
+                      {p.suggestion.status === "open" && !approval ? "Voorstel klaar" : "Bekijk"}
                       {open ? (
                         <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
                       ) : (
@@ -705,6 +818,7 @@ function NewSectionsCard({
                       suggestion={p.suggestion}
                       busy={running}
                       onSuggestionChanged={onSuggestionChanged}
+                      approvals={approvals}
                     />
                   </div>
                 )}

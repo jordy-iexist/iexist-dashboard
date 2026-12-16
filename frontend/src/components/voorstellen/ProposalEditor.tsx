@@ -10,8 +10,14 @@ import { EditableField, type FieldSaveState } from "@/components/voorstellen/Edi
 import { PointPicker } from "@/components/voorstellen/PointPicker"
 import {
   CARD_STATUS_LABELS,
+  currentPoints,
+  EARLIER_OUTCOME_LABELS,
+  earlierOutcome,
+  earlierPoints,
   isPageItem,
   PROPOSAL_LIMITS,
+  proposalRound,
+  type EarlierOutcome,
   type ProposalDetail,
   type ProposalItem,
   type ProposalItemField,
@@ -114,6 +120,9 @@ export function ItemHeader({
  * geschreven heeft, "Teksten per punt" in plaats van de algemene Nu en Voorstel (Figma V6).
  * Met `writingItemId` schrijft Claude dat onderdeel opnieuw: alles is dan alleen-lezen en dat
  * onderdeel toont laadbalken.
+ *
+ * Bij een aanvulling (ronde 2 of later) staan onderdelen en punten uit eerdere rondes ingeklapt en
+ * alleen-lezen onder "Eerder afgesproken"; alleen de huidige ronde is te bewerken.
  */
 export function ProposalEditor({
   proposal,
@@ -145,9 +154,12 @@ export function ProposalEditor({
   onRewriteItem: (itemId: string) => void
   onRemoveItem: (item: ProposalItem) => void
 }) {
-  const items = [...proposal.items].sort((a, b) => a.position - b.position)
+  const sorted = [...proposal.items].sort((a, b) => a.position - b.position)
+  // Alleen de huidige ronde is te bewerken; eerdere onderdelen staan in "Eerder afgesproken".
+  const items = sorted.filter((item) => !item.locked)
   const canRemove = items.length > 1
   const readOnly = writingItemId !== null
+  const round = proposalRound(proposal)
 
   return (
     <div className="space-y-4">
@@ -163,19 +175,27 @@ export function ProposalEditor({
         />
       </section>
 
+      {round > 1 && <EarlierAgreedPanel items={sorted} round={round} />}
+
       <ol className="space-y-4">
         {items.map((item, index) => {
           const save = (field: ProposalItemField) => fields[fieldKey(item.id, field)]
           const onSave = (field: ProposalItemField) => (value: string) => onSaveItem(item.id, field, value)
           const page = isPageItem(item)
+          const lockedKeys = earlierPoints(item).map((point) => point.key)
+          const locked = new Set(lockedKeys)
           const selected = pendingPoints[item.id] ?? item.point_keys ?? []
-          const points = item.points && item.points.length > 0 ? item.points : null
+          const newSelected = selected.filter((key) => !locked.has(key))
+          const current = currentPoints(item)
+          const points = current.length > 0 ? current : null
+          // Een onderdeel met eerdere punten blijft in het voorstel; alleen de nieuwe punten wijzigen.
+          const removable = canRemove && lockedKeys.length === 0
 
           if (writingItemId === item.id) {
             return (
               <li key={item.id} className="space-y-3 rounded-xl border bg-card px-5 py-4">
                 <ItemHeader item={item} index={index} canRemove={false} removing={false} />
-                <RewritingState count={page ? selected.length : null} />
+                <RewritingState count={page ? newSelected.length : null} />
               </li>
             )
           }
@@ -185,9 +205,9 @@ export function ProposalEditor({
               <ItemHeader
                 item={item}
                 index={index}
-                canRemove={canRemove && !readOnly}
+                canRemove={removable && !readOnly}
                 removing={removingItemId === item.id}
-                onRemove={() => onRemoveItem(item)}
+                onRemove={lockedKeys.length === 0 ? () => onRemoveItem(item) : undefined}
               />
               {page && (
                 <PointPicker
@@ -196,6 +216,7 @@ export function ProposalEditor({
                   disabled={readOnly}
                   save={fields[fieldKey(item.id, "points")]}
                   rewriting={rewriteBusyItemId === item.id}
+                  lockedKeys={lockedKeys}
                   onChange={(keys) => onSavePoints(item.id, keys)}
                   onRewrite={() => onRewriteItem(item.id)}
                 />
@@ -228,6 +249,9 @@ export function ProposalEditor({
                   disabled={readOnly}
                   onSavePoint={onSavePoint}
                 />
+              ) : lockedKeys.length > 0 ? (
+                // Aanvulling zonder geschreven nieuwe punten: Nu en Voorstel horen bij de eerdere ronde.
+                <p className="text-[13px] text-muted-foreground">Nog geen tekst voor de nieuwe punten.</p>
               ) : (
                 <div className="grid gap-4 md:grid-cols-2">
                   <EditableField
@@ -264,6 +288,93 @@ export function ProposalEditor({
         })}
       </ol>
     </div>
+  )
+}
+
+const OUTCOME_TONES: Record<Exclude<EarlierOutcome, null>, "green" | "red" | "amber" | "blue"> = {
+  done: "blue",
+  akkoord: "green",
+  niet_akkoord: "red",
+  vraag: "amber",
+}
+
+function OutcomePill({ outcome }: { outcome: EarlierOutcome }) {
+  if (!outcome) return <Pill tone="muted">Geen keuze</Pill>
+  return <Pill tone={OUTCOME_TONES[outcome]}>{EARLIER_OUTCOME_LABELS[outcome]}</Pill>
+}
+
+/** "ronde 1" of "ronde 1–2": de eerdere rondes bij een aanvulling in ronde `round`. */
+export function earlierRoundsText(round: number): string {
+  return round <= 2 ? "ronde 1" : `ronde 1–${round - 1}`
+}
+
+/**
+ * "Eerder afgesproken (ronde N)": per onderdeel de eerdere punten (of het onderdeel zelf) met de
+ * uitkomst (Akkoord, Niet akkoord, Doorgevoerd) en de opmerking van de klant. Ingeklapt en
+ * alleen-lezen; er valt niets meer te kiezen of te bewerken.
+ */
+export function EarlierAgreedPanel({ items, round }: { items: ProposalItem[]; round: number }) {
+  const [open, setOpen] = useState(false)
+  const Chevron = open ? ChevronDown : ChevronRight
+  const groups = items
+    .map((item) => {
+      const points = item.locked ? (item.points ?? []) : earlierPoints(item)
+      return { item, points }
+    })
+    .filter(({ item, points }) => item.locked || points.length > 0)
+  if (groups.length === 0) return null
+  const total = groups.reduce((sum, group) => sum + (group.points.length || 1), 0)
+
+  return (
+    <section className="rounded-xl border bg-muted/30 px-5 py-4">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex items-center gap-1 rounded-sm text-sm font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        Eerder afgesproken ({earlierRoundsText(round)})
+        <Chevron className="size-3.5" aria-hidden="true" />
+      </button>
+      <p className="mt-0.5 text-xs text-muted-foreground">
+        {total === 1 ? "1 punt" : `${total} punten`} uit een eerdere ronde. Alleen-lezen: de klant kiest hier niet
+        opnieuw over.
+      </p>
+      {open && (
+        <ul className="mt-3 space-y-3">
+          {groups.map(({ item, points }) => (
+            <li key={item.id} className="space-y-1.5 rounded-lg border bg-card px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 text-sm font-semibold break-words">{item.title}</p>
+                {points.length === 0 && <OutcomePill outcome={earlierOutcome(item)} />}
+              </div>
+              {points.length === 0 && item.comment?.trim() && (
+                <p className="text-xs break-words whitespace-pre-line text-muted-foreground">
+                  Klant: &ldquo;{item.comment.trim()}&rdquo;
+                </p>
+              )}
+              {points.length > 0 && (
+                <ul className="space-y-1.5">
+                  {points.map((point) => (
+                    <li key={point.key} className="border-l-2 pl-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 text-[13px] break-words">{point.label}</span>
+                        <OutcomePill outcome={earlierOutcome(point)} />
+                      </div>
+                      {point.comment?.trim() && (
+                        <p className="text-xs break-words whitespace-pre-line text-muted-foreground">
+                          Klant: &ldquo;{point.comment.trim()}&rdquo;
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 

@@ -28,11 +28,11 @@ API = "/api/proposal-share"
 
 PUBLIC_KEYS = {
     "customer_name", "form_of_address", "prepared_by", "created_on", "reply_by", "intro", "state",
-    "submitted_at", "submitted_name", "items",
+    "submitted_at", "submitted_name", "items", "round", "rounds",
 }
 PUBLIC_ITEM_KEYS = {
     "id", "position", "category", "category_label", "title", "description", "current_text", "proposed_text",
-    "impact", "choice", "comment", "points",
+    "impact", "choice", "comment", "points", "outcome", "round", "locked", "done",
 }
 
 
@@ -173,9 +173,11 @@ class ReadTests(_Base):
         body = self.client.get(f"{API}/{token}").json()
         self.assertEqual(body["items"][0]["points"], [
             {"key": "geheim-1", "label": "Titel in Google", "current_text": "Oud", "proposed_text": "Nieuw",
-             "approach": "", "choice": None, "comment": None},
+             "approach": "", "choice": None, "comment": None, "outcome": None, "round": 1, "locked": False,
+             "done": False},
             {"key": "geheim-2", "label": "FAQ", "current_text": "", "proposed_text": "",
-             "approach": "We voegen vragen toe.", "choice": "vraag", "comment": "Hoe?"},
+             "approach": "We voegen vragen toe.", "choice": "vraag", "comment": "Hoe?", "outcome": None, "round": 1,
+             "locked": False, "done": False},
         ])
         self.assertIsNone(body["items"][1]["points"])
 

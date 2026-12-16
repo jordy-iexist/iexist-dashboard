@@ -7,6 +7,8 @@
 // (optimistisch, terugzetten bij een fout), een opmerking bij het verlaten van het veld. Versturen
 // kan als alles beoordeeld is, elke Vraag een opmerking heeft en de naam is ingevuld; de backend
 // controleert hetzelfde.
+// Bij een aanvulling (ronde 2 of later) staat bovenaan "Eerder afgesproken" (alleen-lezen) en kiest
+// de klant alleen over de nieuwe onderdelen en punten; tellen en versturen gaan alleen daarover.
 
 import { useCallback, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
@@ -15,6 +17,8 @@ import {
   ProposalShareError,
   choiceUnits,
   countChoices,
+  currentRoundItems,
+  isExtension,
   saveProposalChoice,
   saveProposalPointChoice,
   submitProposal,
@@ -25,6 +29,7 @@ import {
 } from "@/lib/proposal-share"
 import { cn } from "@/lib/utils"
 
+import { EarlierAgreed, NewForApprovalHeading } from "./EarlierAgreed"
 import { BrandBand, ProposalHeader, ProposalTopBar, StepsCard } from "./ProposalHeader"
 import { choiceDomId } from "./ProposalItemCard"
 import { ProposalItemList } from "./ProposalItemList"
@@ -58,8 +63,11 @@ function confirmedValue(unit: ChoiceUnit, saved: SavedChoice): Saved {
 export function ProposalClient({ token, proposal }: { token: string; proposal: PublicProposal }) {
   const router = useRouter()
   const texts = clientTexts(proposal.form_of_address)
+  const extension = isExtension(proposal)
+  // Alleen de huidige ronde: eerdere punten en onderdelen liggen vast.
+  const items = useMemo(() => currentRoundItems(proposal.items), [proposal.items])
   // Eén keuze per onderdeel zonder punten en per punt van een onderdeel met punten.
-  const units = useMemo(() => choiceUnits(proposal.items), [proposal.items])
+  const units = useMemo(() => choiceUnits(items), [items])
   const unitsById = useMemo(() => new Map(units.map((unit) => [unit.id, unit])), [units])
 
   const [submitted, setSubmitted] = useState<PublicProposal | null>(
@@ -299,8 +307,14 @@ export function ProposalClient({ token, proposal }: { token: string; proposal: P
 
         <div className="mt-10 grid gap-10 lg:mt-12 lg:grid-cols-[minmax(0,1fr)_300px] print:mt-6">
           <div className="min-w-0">
+            {extension && (
+              <>
+                <EarlierAgreed items={proposal.items} texts={texts} className="mb-10" />
+                <NewForApprovalHeading texts={texts} className="mb-8" />
+              </>
+            )}
             <ProposalItemList
-              items={proposal.items}
+              items={items}
               texts={texts}
               mode="edit"
               choices={choices}

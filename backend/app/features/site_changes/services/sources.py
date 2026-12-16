@@ -31,6 +31,7 @@ from app.db.models import (
 )
 from app.features.launch_checklist.services.checklist_view import latest_completed_scan
 from app.features.launch_checklist.services.content_checklist import ITEMS as CONTENT_ITEMS
+from app.features.launch_checklist.services.content_rebuild import effective_value
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.geo_extract import all_types
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
@@ -170,28 +171,44 @@ def _severity(value: str | None) -> str | None:
     return value if value in SEVERITIES else None
 
 
-def _suggestion_items(
-    db: Session, scan: LaunchScan, only_key: str | None, pages: dict[str, PageInfo],
-) -> dict[str, SourceItem]:
-    content_pages = {
+@dataclass
+class KeyedSuggestion:
+    """Een AI-voorstel van een pagina met zijn sleutel (zie `suggestion_key`)."""
+
+    row: LaunchContentSuggestion
+    page: LaunchContentPage
+    url_key: str
+    key: str
+    ref: str | None
+
+
+def _content_pages(db: Session, scan: LaunchScan) -> dict[str, LaunchContentPage]:
+    return {
         p.id: p
         for p in db.query(LaunchContentPage)
         .options(load_only(LaunchContentPage.id, LaunchContentPage.url, LaunchContentPage.path,
                            LaunchContentPage.title))
         .filter(LaunchContentPage.scan_id == scan.id)
     }
+
+
+def keyed_suggestions(
+    db: Session, scan: LaunchScan, only_key: str | None = None,
+    content_pages: dict[str, LaunchContentPage] | None = None,
+) -> list[KeyedSuggestion]:
+    """De AI-voorstellen per pagina van deze scan met hun sleutel, in de volgorde van de bron.
+
+    De sleutel rekent altijd op het origineel (`proposed_value`), nooit op de aangepaste tekst.
+    Letterlijk dubbele voorstellen krijgen dezelfde sleutel (de bron neemt alleen de eerste).
+    """
+    if content_pages is None:
+        content_pages = _content_pages(db, scan)
     rows = (
         db.query(LaunchContentSuggestion)
         .filter(LaunchContentSuggestion.scan_id == scan.id, LaunchContentSuggestion.content_page_id.isnot(None))
         .order_by(LaunchContentSuggestion.created_at, LaunchContentSuggestion.id)
         .all()
     )
-    for page in content_pages.values():
-        ukey = url_key(page.url)
-        if only_key is None or ukey == only_key:
-            info = pages.setdefault(ukey, PageInfo(url=page.url, path=page.path or path_of(page.url)))
-            info.title = info.title or page.title
-
     # Basissleutels tellen: dezelfde basis op dezelfde pagina en hetzelfde punt -> voorstel meenemen.
     prepared: list[tuple[LaunchContentSuggestion, LaunchContentPage, str, str, str | None]] = []
     counts: dict[str, int] = defaultdict(int)
@@ -208,14 +225,32 @@ def _suggestion_items(
         counts[base] += 1
         prepared.append((row, page, ukey, base, ref))
 
-    items: dict[str, SourceItem] = {}
+    result: list[KeyedSuggestion] = []
     for row, page, ukey, base, ref in prepared:
-        topic = topic_for(row.item_key)
         key = base
         if counts[base] > 1 or suggestion_needs_proposal(row.current_value, ref):
-            key = suggestion_key(topic, ukey, row.item_key, row.current_value, ref, row.proposed_value)
+            key = suggestion_key(topic_for(row.item_key), ukey, row.item_key, row.current_value, ref,
+                                 row.proposed_value)
+        result.append(KeyedSuggestion(row=row, page=page, url_key=ukey, key=key, ref=ref))
+    return result
+
+
+def _suggestion_items(
+    db: Session, scan: LaunchScan, only_key: str | None, pages: dict[str, PageInfo],
+) -> dict[str, SourceItem]:
+    content_pages = _content_pages(db, scan)
+    for page in content_pages.values():
+        ukey = url_key(page.url)
+        if only_key is None or ukey == only_key:
+            info = pages.setdefault(ukey, PageInfo(url=page.url, path=page.path or path_of(page.url)))
+            info.title = info.title or page.title
+
+    items: dict[str, SourceItem] = {}
+    for keyed in keyed_suggestions(db, scan, only_key, content_pages):
+        row, page, ukey, key, ref = keyed.row, keyed.page, keyed.url_key, keyed.key, keyed.ref
         if key in items:
             continue  # letterlijk hetzelfde voorstel twee keer
+        topic = topic_for(row.item_key)
         item = CONTENT_ITEMS.get(row.item_key)
         label = item.label if item else (
             SECTION_REWRITE_LABEL if row.item_key == SECTION_REWRITE_ITEM else row.item_key)
@@ -223,7 +258,8 @@ def _suggestion_items(
             key=key, source_kind=KIND_SUGGESTION, type_key=row.item_key, topic=topic,
             page_url=page.url, url_key=ukey,
             title=row.title or label,
-            description=None, current_value=row.current_value, proposed_value=row.proposed_value,
+            # De sleutel rekent op het origineel; de geldende tekst is de aangepaste tekst.
+            description=None, current_value=row.current_value, proposed_value=effective_value(row),
             rationale=row.rationale, ref=ref, severity=None,
             item_label=label,
             status=row.status, source_ref={"suggestion_id": row.id},

@@ -11,6 +11,8 @@ from app.features.proposals.services.state import (
     CHOICE_VRAAG,
     CHOICES,
     STATUS_ANSWERED,
+    extension_pending_keys,
+    latest_items_by_card,
     open_items_by_card,
 )
 from app.features.site_changes.services.sources import path_of
@@ -98,9 +100,22 @@ def item_group(item: dict[str, Any]) -> str | None:
     return group if group in POINT_GROUPS else None
 
 
-def to_card_points(card: WorkItem, items: list[Any] | None) -> CardPoints | None:
+def card_pending_keys(card: WorkItem, items: list[Any] | None, open_item: tuple[Any, Any] | None) -> list[str]:
+    """De punten op de kaart (in de volgorde van de momentopname) die in een lopende aanvulling
+    van het open voorstel zitten en buiten de scope van de kaart vallen."""
+    if card.source != SOURCE_SITE_CHANGES or items is None or open_item is None:
+        return []
+    pending = set(extension_pending_keys(*open_item))
+    if not pending:
+        return []
+    scope = scope_of(card) or set()
+    keys = [str(item.get("key") or "") for item in items if isinstance(item, dict)]
+    return list(dict.fromkeys(key for key in keys if key in pending and key not in scope))
+
+
+def to_card_points(card: WorkItem, items: list[Any] | None, pending: list[str] | None = None) -> CardPoints | None:
     """Aantallen per groep op een paginakaart (bron site_changes); None bij andere bronnen of
-    zonder momentopname."""
+    zonder momentopname. `pending`: de punten in een lopende aanvulling (`card_pending_keys`)."""
     if card.source != SOURCE_SITE_CHANGES or items is None:
         return None
     rows = [item for item in items if isinstance(item, dict)]
@@ -111,7 +126,7 @@ def to_card_points(card: WorkItem, items: list[Any] | None) -> CardPoints | None
             counts[group] += 1
     scope = scope_of(card)
     in_scope = sum(1 for item in rows if str(item.get("key") or "") in scope) if scope else None
-    return CardPoints(**counts, in_scope=in_scope)
+    return CardPoints(**counts, in_scope=in_scope, pending=len(pending) if pending else None)
 
 
 def to_card(
@@ -120,11 +135,16 @@ def to_card(
     user_names: dict[str, str],
     proposals: dict[str, tuple[Any, Any]] | None = None,
     page_items: dict[str, list[Any]] | None = None,
+    last_proposals: dict[str, tuple[Any, Any]] | None = None,
 ) -> Card:
     """`proposals`: kaart-id → (voorstel, open onderdeel), uit `open_items_by_card`. Zonder, of
     als de kaart er niet in staat, is `proposal` null. `page_items`: kaart-id → items van de
-    paginakaarten (voor `points`); zonder blijft `points` null."""
+    paginakaarten (voor `points`); zonder blijft `points` null. `last_proposals`: kaart-id →
+    (voorstel, onderdeel) uit `latest_items_by_card`, voor `last_proposal` als de kaart niet in
+    een open onderdeel zit."""
     open_item = (proposals or {}).get(card.id)
+    page = (page_items or {}).get(card.id)
+    last_item = (last_proposals or {}).get(card.id) if open_item is None else None
     count = int(card.item_count or 0)
     severity = card.severity if card.severity in SEVERITIES else SEVERITY_MEDIUM
     effort = card.effort if card.effort in EFFORTS else EFFORT_MEDIUM
@@ -149,7 +169,8 @@ def to_card(
         done_at=as_utc(card.done_at),
         created_at=as_utc(card.created_at),
         proposal=to_card_proposal(*open_item) if open_item is not None else None,
-        points=to_card_points(card, (page_items or {}).get(card.id)),
+        last_proposal=to_card_proposal(*last_item) if last_item is not None else None,
+        points=to_card_points(card, page, card_pending_keys(card, page, open_item)),
     )
 
 
@@ -160,7 +181,8 @@ def to_board(data: BoardData) -> BoardResponse:
             status=status,
             label=COLUMN_LABELS[status],
             count=len(data.columns[status]),
-            cards=[to_card(card, data.customer_names, user_names, data.proposals, data.page_items)
+            cards=[to_card(card, data.customer_names, user_names, data.proposals, data.page_items,
+                           data.last_proposals)
                    for card in data.columns[status]],
         )
         for status in BOARD_STATUSES
@@ -252,13 +274,15 @@ def to_card_detail(db: Session, card: WorkItem) -> CardDetail:
     customer_names = {card.customer_website_id: customer.name if customer is not None else ""}
     names = user_name_map(db, {card.assignee_id, card.done_by, card.created_by})
     items = _items(card)
-    base = to_card(card, customer_names, names, open_items_by_card(db, [card.id]), {card.id: items})
+    open_items = open_items_by_card(db, [card.id])
+    base = to_card(card, customer_names, names, open_items, {card.id: items}, latest_items_by_card(db, [card.id]))
     scope = scope_of(card)
     return CardDetail(
         **base.model_dump(),
         note=card.note,
         items=[to_card_item(item) for item in items],
         scope_keys=list(dict.fromkeys(str(key) for key in card.scope_keys if key)) if scope else None,
+        pending_keys=card_pending_keys(card, items, open_items.get(card.id)),
         source_link=source_link(card, db),
         done_by_name=names.get(card.done_by) if card.done_by else None,
         created_by_name=names.get(card.created_by) if card.created_by else None,

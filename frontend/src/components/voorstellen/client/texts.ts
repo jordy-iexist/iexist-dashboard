@@ -29,6 +29,12 @@ export type ClientTexts = {
   pointsHint: string
   /** Vraag bij de keuzeknoppen van één punt. */
   pointQuestion: string
+  /** Aanvulling: samenvatting van wat eerder is afgesproken (zonder knoppen). */
+  earlierTitle: string
+  earlierIntro: string
+  /** Aanvulling: kop boven de nieuwe onderdelen en punten. */
+  newForApproval: string
+  newForApprovalIntro: string
 }
 
 export function clientTexts(address: Address): ClientTexts {
@@ -88,6 +94,14 @@ export function clientTexts(address: Address): ClientTexts {
       ? "Kies per punt. Met “Alles akkoord” zet u alle punten in één keer op akkoord."
       : "Kies per punt. Met “Alles akkoord” zet je alle punten in één keer op akkoord.",
     pointQuestion: "Mogen we dit punt doorvoeren?",
+    earlierTitle: "Eerder afgesproken",
+    earlierIntro: u
+      ? "Hierover heeft u eerder gekozen. Dat blijft zoals het is; u hoeft hier niets meer te doen."
+      : "Hierover heb je eerder gekozen. Dat blijft zoals het is; je hoeft hier niets meer te doen.",
+    newForApproval: u ? "Nieuw voor uw akkoord" : "Nieuw voor jouw akkoord",
+    newForApprovalIntro: u
+      ? "Deze punten zijn erbij gekomen. Kies per punt; daarna verstuurt u uw keuzes."
+      : "Deze punten zijn erbij gekomen. Kies per punt; daarna verstuur je je keuzes.",
   }
 }
 
@@ -113,6 +127,9 @@ export const STATUS_LABELS: Record<ProposalChoice, string> = {
 }
 
 export const PENDING_LABEL = "Nog niet beoordeeld"
+
+/** Eerder punt of onderdeel dat we al hebben doorgevoerd. */
+export const DONE_LABEL = "Doorgevoerd"
 
 /**
  * "Nog 3 onderdelen beoordelen.", "Nog 2 punten beoordelen." of "Nog 1 onderdeel en 2 punten

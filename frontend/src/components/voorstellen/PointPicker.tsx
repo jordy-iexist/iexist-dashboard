@@ -5,6 +5,8 @@
 // kans" bij een punt dat niet gekozen is. Een wijziging gaat meteen naar de server (de ouder regelt
 // de wachtrij); minstens één punt blijft aan. Wijkt de keuze af van de geschreven tekst, dan komt
 // de melding "Je keuze is gewijzigd" met de knop om dit onderdeel opnieuw te laten schrijven.
+// Bij een aanvulling (`lockedKeys`: punten uit een eerdere ronde) toont de kiezer alleen de nieuwe
+// punten; de eerdere sleutels gaan ongewijzigd mee naar de server en tellen niet mee.
 
 import { useId, useState } from "react"
 import { ChevronDown, ChevronUp, Loader2, RefreshCw } from "lucide-react"
@@ -13,7 +15,7 @@ import { checkboxClass } from "@/components/klanten/analyses/form-controls"
 import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import type { FieldSaveState } from "@/components/voorstellen/EditableField"
-import { MAX_PROPOSAL_POINTS, type ProposalItem } from "@/lib/proposals"
+import { type ProposalItem } from "@/lib/proposals"
 import { groupPoints, POINT_GROUP_LABELS } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
@@ -26,6 +28,7 @@ export function PointPicker({
   disabled,
   save,
   rewriting,
+  lockedKeys = [],
   onChange,
   onRewrite,
 }: {
@@ -38,22 +41,26 @@ export function PointPicker({
   save?: FieldSaveState
   /** "Tekst opnieuw schrijven" is net ingedrukt. */
   rewriting: boolean
+  /** Sleutels van punten uit een eerdere ronde: niet te kiezen, wel mee in elke nieuwe keuze. */
+  lockedKeys?: readonly string[]
   onChange: (keys: string[]) => void
   onRewrite: () => void
 }) {
   const id = useId()
-  const options = item.available_points ?? []
+  const locked = new Set(lockedKeys)
+  const extension = locked.size > 0
+  const options = (item.available_points ?? []).filter((option) => !locked.has(option.key))
   const chosen = new Set(selected)
   const count = options.filter((option) => chosen.has(option.key)).length
   const all = options.length > 0 && count === options.length
   const [open, setOpen] = useState(() => !all || Boolean(item.points_changed))
-  const writtenCount = item.points?.length ?? 0
+  const writtenCount = (item.points ?? []).filter((point) => !locked.has(point.key)).length
 
-  /** Nieuwe keuze in de volgorde van de kaart. */
+  /** Nieuwe keuze in de volgorde van de kaart; eerdere punten blijven vooraan staan. */
   function commit(next: Set<string>) {
     const keys = options.map((option) => option.key).filter((key) => next.has(key))
     if (keys.length === 0) return
-    onChange(keys)
+    onChange([...lockedKeys, ...keys])
   }
 
   function toggle(key: string) {
@@ -63,20 +70,28 @@ export function PointPicker({
     commit(next)
   }
 
-  const allKeys = options.slice(0, MAX_PROPOSAL_POINTS).map((option) => option.key)
-  const full = count >= MAX_PROPOSAL_POINTS
+  const allKeys = options.map((option) => option.key)
 
   return (
     <div className="space-y-2 rounded-lg border bg-muted/30 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h4 id={`${id}-kop`} className="text-sm font-semibold">
-            Punten in dit voorstel
+            {extension ? "Nieuwe punten in deze aanvulling" : "Punten in dit voorstel"}
           </h4>
           <span className="rounded-full bg-foreground px-2 py-0.5 text-[11px] font-semibold text-background tabular-nums">
             {count} van {options.length}
           </span>
-          {!open && all && <span className="text-xs text-muted-foreground">Alle punten van deze pagina</span>}
+          {!open && all && (
+            <span className="text-xs text-muted-foreground">
+              {extension ? "Alle nieuwe punten van deze pagina" : "Alle punten van deze pagina"}
+            </span>
+          )}
+          {extension && (
+            <span className="text-xs text-muted-foreground">
+              + {locked.size} eerder {locked.size === 1 ? "punt" : "punten"} (alleen-lezen)
+            </span>
+          )}
           {save?.state === "saving" && (
             <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
               <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -123,7 +138,9 @@ export function PointPicker({
       {open && (
         <div id={`${id}-lijst`} className="space-y-2">
           {options.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Er staan geen punten meer op deze kaart.</p>
+            <p className="text-sm text-muted-foreground">
+              {extension ? "Er staan geen nieuwe punten meer op deze kaart." : "Er staan geen punten meer op deze kaart."}
+            </p>
           ) : (
             groupPoints(options).map((group) => (
               <fieldset key={group.group ?? "overig"} className="space-y-1">
@@ -133,27 +150,20 @@ export function PointPicker({
                 {group.items.map((option) => {
                   const checked = chosen.has(option.key)
                   const last = checked && count <= 1
-                  const blocked = !checked && full
                   return (
                     <label
                       key={option.key}
-                      title={
-                        last
-                          ? "Minstens één punt moet aan blijven"
-                          : blocked
-                            ? `Hooguit ${MAX_PROPOSAL_POINTS} punten per onderdeel`
-                            : undefined
-                      }
+                      title={last ? "Minstens één punt moet aan blijven" : undefined}
                       className={cn(
                         "flex items-start gap-2.5 rounded-md py-0.5 text-sm",
-                        disabled || last || blocked ? "cursor-default" : "cursor-pointer"
+                        disabled || last ? "cursor-default" : "cursor-pointer"
                       )}
                     >
                       <input
                         type="checkbox"
                         className={cn(checkboxClass, "mt-0.5")}
                         checked={checked}
-                        disabled={disabled || last || blocked}
+                        disabled={disabled || last}
                         onChange={() => toggle(option.key)}
                       />
                       <span className={cn("min-w-0 flex-1 break-words", !checked && "text-muted-foreground")}>

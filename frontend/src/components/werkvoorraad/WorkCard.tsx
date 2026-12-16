@@ -209,7 +209,11 @@ export const WorkCard = memo(function WorkCard({
             </span>
             <AssigneeAvatar userId={card.assignee_id} name={card.assignee_name} />
           </div>
-          {proposal && <ProposalLink proposal={proposal} />}
+          {proposal ? (
+            <ProposalLink proposal={proposal} />
+          ) : (
+            card.last_proposal && <ProposalLink proposal={card.last_proposal} />
+          )}
         </div>
       )}
     </Draggable>

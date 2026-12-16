@@ -50,6 +50,11 @@ export function PageIssuesTab({
   const suggestions = issueSuggestions(detail)
   const openCount = suggestions.filter((s) => s.status === "open").length
   const takenCount = suggestions.filter((s) => s.status === "overgenomen").length
+  const itemApprovals = detail.item_approvals ?? {}
+  // Punten waar de klant akkoord op gaf (via een voorstel of als actiepunt).
+  const approvedCount = todo.filter(
+    (key) => !!itemApprovals[key] || suggestionsOf(key).some((s) => s.client_approval)
+  ).length
   const analysed = detail.analysis_status === "done"
 
   // Open punten: het punt uit het adres, anders het eerste.
@@ -110,7 +115,11 @@ export function PageIssuesTab({
           <h2 className="text-[15px] font-semibold">Verbeterpunten ({todo.length})</h2>
           {analysed && (
             <span className="text-[13px] text-muted-foreground">
-              {[plural(openCount, "voorstel open", "voorstellen open"), takenCount > 0 ? `${takenCount} overgenomen` : null]
+              {[
+                plural(openCount, "voorstel open", "voorstellen open"),
+                takenCount > 0 ? `${takenCount} overgenomen` : null,
+                approvedCount > 0 ? `${approvedCount} akkoord klant` : null,
+              ]
                 .filter(Boolean)
                 .join(" · ")}
             </span>
@@ -141,6 +150,9 @@ export function PageIssuesTab({
                   })
                 }
                 onSuggestionChanged={onSuggestionChanged}
+                approval={itemApprovals[key] ?? null}
+                pageUrl={detail.url}
+                customerId={customerId}
               />
             ))}
           </div>

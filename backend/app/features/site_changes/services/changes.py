@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import LaunchScan, SiteChange
 from app.features.launch_checklist.services.content_rebuild import rebuild_content_checklist
+from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM
 
 if TYPE_CHECKING:
     from app.features.site_changes.services.sources import SourceItem
@@ -272,11 +273,27 @@ DONE = "doorgevoerd"
 # Bronstatus zonder rij -> status in de weergave (None = niet tonen).
 _SUGGESTION_STATUS = {"open": OPEN, "afgewezen": REJECTED, "overgenomen": DONE}
 _ISSUE_STATUS = {"open": OPEN, "doorgezet": OPEN, "genegeerd": REJECTED, "opgelost": None}
+# Herschreven of nieuwe sectie (fase 3 › pagina › Verbeteren): pas na "Overnemen" een punt in
+# Aanpassingen, en dan open. Nog niet overgenomen of afgewezen in Verbeteren = niet tonen.
+_SECTION_STATUS = {"open": None, "overgenomen": OPEN, "afgewezen": None}
+
+# Status in de weergave -> bronstatus van het voorstel (`write_source_status`).
+_SUGGESTION_TARGET = {OPEN: "open", APPROVED: "open", REJECTED: "afgewezen", DONE: "overgenomen"}
+# Een sectie blijft overgenomen bij goedkeuren, doorvoeren en heropenen in Aanpassingen.
+_SECTION_TARGET = {OPEN: "overgenomen", APPROVED: "overgenomen", REJECTED: "afgewezen", DONE: "overgenomen"}
 
 
-def status_from_source(kind: str, source_status: str) -> str | None:
-    table = _SUGGESTION_STATUS if kind == KIND_SUGGESTION else _ISSUE_STATUS
-    return table.get(source_status, OPEN)
+def is_section(type_key: str | None) -> bool:
+    """Of een voorstel een herschreven of nieuwe sectie uit Verbeteren is."""
+    return type_key == SECTION_REWRITE_ITEM
+
+
+def status_from_source(kind: str, source_status: str, type_key: str | None = None) -> str | None:
+    if kind == KIND_SUGGESTION:
+        if is_section(type_key):
+            return _SECTION_STATUS.get(source_status)
+        return _SUGGESTION_STATUS.get(source_status, OPEN)
+    return _ISSUE_STATUS.get(source_status, OPEN)
 
 
 @dataclass
@@ -295,7 +312,7 @@ class Entry:
     def status(self) -> str | None:
         if self.row is not None:
             return self.row.status
-        return status_from_source(self.source.source_kind, self.source.status)
+        return status_from_source(self.source.source_kind, self.source.status, self.source.type_key)
 
     @property
     def url_key(self) -> str:
@@ -439,7 +456,8 @@ def write_source_status(db: Session, entry: Entry, status: str, user_id: str) ->
         suggestion = source.suggestion
         if suggestion is None:
             return None
-        target = {OPEN: "open", APPROVED: "open", REJECTED: "afgewezen", DONE: "overgenomen"}[status]
+        table = _SECTION_TARGET if is_section(source.type_key) else _SUGGESTION_TARGET
+        target = table[status]
         if suggestion.status == target:
             return None
         suggestion.status = target

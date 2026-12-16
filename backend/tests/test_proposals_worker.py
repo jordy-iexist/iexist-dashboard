@@ -133,7 +133,7 @@ class WriteTaskTest(_Base):
         kwargs = self.parse.call_args.kwargs
         self.assertIn("Spreek de klant aan met je en jouw", kwargs["system"])
         self.assertIn("- notitie: Notitie", kwargs["prompt"])
-        self.assertEqual((kwargs["max_tokens"], kwargs["effort"]), (16000, "medium"))
+        self.assertEqual((kwargs["max_tokens"], kwargs["effort"]), (32000, "medium"))
 
     def test_usage_adds_up_on_rewrite(self):
         proposal_id, _ = self.add_proposal()

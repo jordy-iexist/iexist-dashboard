@@ -16,6 +16,7 @@ from app.features.proposals.schemas import (
     ProposalItemCard,
     ProposalPointOption,
     ProposalPointText,
+    ProposalRound,
     ProposalSummary,
     PublicChoiceOut,
     PublicPointChoice,
@@ -33,7 +34,11 @@ from app.features.proposals.services.state import (
     is_overdue,
     is_page_card,
     point_choices_of,
+    point_outcome,
+    point_round,
     points_changed,
+    round_of,
+    rounds_of,
 )
 from app.features.work_queue.mappers import display_name, user_name_map
 
@@ -103,7 +108,10 @@ def _summary_fields(
         "submitted_at": as_utc(proposal.submitted_at),
         "created_by_name": user_names.get(proposal.created_by) if proposal.created_by else None,
         "created_at": as_utc(proposal.created_at),
-        "counts": ProposalCounts(**counts_of(items).as_dict()),
+        # Alleen de onderdelen van de huidige ronde tellen.
+        "counts": ProposalCounts(**counts_of(
+            [item for item in items if round_of(item.round) >= round_of(proposal.round)]).as_dict()),
+        "round": round_of(proposal.round),
     }
 
 
@@ -115,7 +123,8 @@ def to_summaries(db: Session, proposals: list[Proposal], *, now: datetime | None
     ids = [proposal.id for proposal in proposals]
     items_by_proposal: dict[str, list[Any]] = {pid: [] for pid in ids}
     for row in (
-        db.query(ProposalItemRow.proposal_id, ProposalItemRow.choice, ProposalItemRow.resolved_at)
+        db.query(ProposalItemRow.proposal_id, ProposalItemRow.choice, ProposalItemRow.resolved_at,
+                 ProposalItemRow.round)
         .filter(ProposalItemRow.proposal_id.in_(ids))
         .all()
     ):
@@ -171,7 +180,29 @@ def _stamp(value: Any) -> datetime | None:
         return None
 
 
-def _point_texts(item: ProposalItemRow, options: list[ProposalPointOption] | None) -> list[ProposalPointText] | None:
+def done_keys(db: Session, proposal: Proposal, items: list[ProposalItemRow]) -> set[str]:
+    """De punten uit een eerdere ronde die Aanpassingen als doorgevoerd heeft (één keer per
+    voorstel uit `content_entries`; alleen in ronde 2 en later)."""
+    number = round_of(proposal.round)
+    if number <= 1:
+        return set()
+    keys = {point["key"] for item in items for point in clean_points(item.points) or [] if point_round(point) < number}
+    if not keys:
+        return set()
+    # Lui geïmporteerd: zwaar en alleen nodig bij een aanvulling.
+    from app.features.site_changes.services.changes import DONE
+    from app.features.site_changes.services.sources import content_entries
+
+    _pages, entries = content_entries(db, proposal.customer_website_id)
+    return {entry.key for entry in entries if entry.key in keys and entry.status == DONE}
+
+
+def _point_texts(
+    item: ProposalItemRow,
+    options: list[ProposalPointOption] | None,
+    proposal_round: int = 1,
+    done: set[str] | None = None,
+) -> list[ProposalPointText] | None:
     points = clean_points(item.points)
     if points is None:
         return None
@@ -180,8 +211,13 @@ def _point_texts(item: ProposalItemRow, options: list[ProposalPointOption] | Non
     result: list[ProposalPointText] = []
     for point in points:
         entry = choices.get(point["key"]) or {}
+        number = point_round(point)
+        locked = number < proposal_round
         result.append(ProposalPointText(
-            **point,
+            **{name: value for name, value in point.items() if name != "round"},
+            round=number,
+            locked=locked,
+            done=locked and point["key"] in (done or set()),
             group=groups.get(point["key"]),
             choice=entry.get("choice"),
             comment=entry.get("comment"),
@@ -192,8 +228,15 @@ def _point_texts(item: ProposalItemRow, options: list[ProposalPointOption] | Non
     return result
 
 
-def to_item(item: ProposalItemRow, card: WorkItem | None, user_names: dict[str, str]) -> ProposalItem:
+def to_item(
+    item: ProposalItemRow,
+    card: WorkItem | None,
+    user_names: dict[str, str],
+    proposal_round: int = 1,
+    done: set[str] | None = None,
+) -> ProposalItem:
     options = available_points(card)
+    locked = round_of(item.round) < proposal_round
     return ProposalItem(
         id=item.id,
         position=int(item.position or 0),
@@ -214,9 +257,21 @@ def to_item(item: ProposalItemRow, card: WorkItem | None, user_names: dict[str, 
         card=_card(card, item, user_names),
         available_points=options,
         point_keys=effective_point_keys(item, card),
-        points=_point_texts(item, options),
+        points=_point_texts(item, options, proposal_round, done),
         points_changed=points_changed(item, card),
+        round=round_of(item.round),
+        locked=locked,
+        done=item_done(item, card, locked),
     )
+
+
+def item_done(item: ProposalItemRow, card: WorkItem | None, locked: bool) -> bool:
+    """Eerder onderdeel zonder punten waarvan de kaart op Klaar staat."""
+    return locked and not clean_points(item.points) and card is not None and card.status == "done"
+
+
+def to_rounds(proposal: Proposal) -> list[ProposalRound]:
+    return [ProposalRound(**entry) for entry in rounds_of(proposal)]
 
 
 def to_detail(db: Session, proposal: Proposal, *, now: datetime | None = None) -> ProposalDetail:
@@ -237,6 +292,7 @@ def to_detail(db: Session, proposal: Proposal, *, now: datetime | None = None) -
     customer_names = _customer_names(db, {proposal.customer_website_id})
     customer = db.get(CustomerWebsite, proposal.customer_website_id)
     form = customer.form_of_address if customer is not None else None
+    done = done_keys(db, proposal, items)
     return ProposalDetail(
         **_summary_fields(proposal, customer_names, user_names, items, today_local(now)),
         intro=proposal.intro or "",
@@ -246,8 +302,10 @@ def to_detail(db: Session, proposal: Proposal, *, now: datetime | None = None) -
         warning=proposal.warning,
         updated_at=as_utc(proposal.updated_at) or datetime.now(timezone.utc),
         form_of_address=form if form in ("je", "u") else "je",
-        items=[to_item(item, cards.get(item.work_item_id) if item.work_item_id else None, user_names)
+        items=[to_item(item, cards.get(item.work_item_id) if item.work_item_id else None, user_names,
+                       round_of(proposal.round), done)
                for item in items],
+        rounds=to_rounds(proposal),
     )
 
 
@@ -260,7 +318,19 @@ def prepared_by(email: str | None) -> str | None:
     return name[:1].upper() + name[1:] if name else None
 
 
-def to_public_item(item: ProposalItemRow) -> PublicProposalItem:
+def _item_outcome(item: ProposalItemRow) -> str | None:
+    if item.choice == "vraag":
+        return _resolution(item.resolution)
+    return item.choice if item.choice in RESOLUTIONS else None
+
+
+def to_public_item(
+    item: ProposalItemRow,
+    proposal_round: int = 1,
+    card_status: str | None = None,
+    done: set[str] | None = None,
+) -> PublicProposalItem:
+    locked = round_of(item.round) < proposal_round
     return PublicProposalItem(
         id=item.id,
         position=int(item.position or 0),
@@ -273,20 +343,34 @@ def to_public_item(item: ProposalItemRow) -> PublicProposalItem:
         impact=item.impact or "",
         choice=_choice(item.choice),
         comment=item.comment,
-        points=_public_points(item),
+        points=_public_points(item, proposal_round, done),
+        outcome=_item_outcome(item),
+        round=round_of(item.round),
+        locked=locked,
+        done=locked and not clean_points(item.points) and card_status == "done",
     )
 
 
-def _public_points(item: ProposalItemRow) -> list[PublicProposalPoint] | None:
+def _public_points(
+    item: ProposalItemRow, proposal_round: int = 1, done: set[str] | None = None,
+) -> list[PublicProposalPoint] | None:
     points = clean_points(item.points)
     if not points:
         return None
     choices = point_choices_of(item)
-    return [PublicProposalPoint(key=point["key"], label=point["label"], current_text=point["current_text"],
-                                proposed_text=point["proposed_text"], approach=point["approach"],
-                                choice=(choices.get(point["key"]) or {}).get("choice"),
-                                comment=(choices.get(point["key"]) or {}).get("comment"))
-            for point in points]
+    result: list[PublicProposalPoint] = []
+    for point in points:
+        entry = choices.get(point["key"])
+        number = point_round(point)
+        locked = number < proposal_round
+        result.append(PublicProposalPoint(
+            key=point["key"], label=point["label"], current_text=point["current_text"],
+            proposed_text=point["proposed_text"], approach=point["approach"],
+            choice=(entry or {}).get("choice"), comment=(entry or {}).get("comment"),
+            outcome=point_outcome(entry), round=number, locked=locked,
+            done=locked and point["key"] in (done or set()),
+        ))
+    return result
 
 
 def to_public_choice(item: ProposalItemRow) -> PublicChoiceOut:
@@ -308,6 +392,11 @@ def to_public(db: Session, proposal: Proposal) -> PublicProposal:
     customer = db.get(CustomerWebsite, proposal.customer_website_id)
     user = db.get(User, proposal.created_by) if proposal.created_by else None
     form = customer.form_of_address if customer is not None else None
+    items = load_items(db, proposal.id)
+    number = round_of(proposal.round)
+    card_ids = sorted({item.work_item_id for item in items if item.work_item_id}) if number > 1 else []
+    statuses = dict(db.query(WorkItem.id, WorkItem.status).filter(WorkItem.id.in_(card_ids)).all()) if card_ids else {}
+    done = done_keys(db, proposal, items)
     return PublicProposal(
         customer_name=(customer.name or "") if customer is not None else "",
         form_of_address=form if form in ("je", "u") else "je",
@@ -318,5 +407,7 @@ def to_public(db: Session, proposal: Proposal) -> PublicProposal:
         state="submitted" if proposal.status == STATUS_ANSWERED else "open",
         submitted_at=as_utc(proposal.submitted_at),
         submitted_name=proposal.submitted_name,
-        items=[to_public_item(item) for item in load_items(db, proposal.id)],
+        items=[to_public_item(item, number, statuses.get(item.work_item_id), done) for item in items],
+        round=number,
+        rounds=to_rounds(proposal),
     )

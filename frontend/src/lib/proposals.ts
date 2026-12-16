@@ -42,6 +42,16 @@ export type ProposalSummary = {
   created_by_name: string | null
   created_at: string
   counts: ProposalCounts
+  /** Huidige ronde: 1 = het eerste voorstel, 2 en hoger = een aanvulling. Zonder veld: 1. */
+  round?: number
+}
+
+/** Eén afgeronde eerdere ronde van het voorstel (oudste eerst in `rounds`). */
+export type ProposalRound = {
+  round: number
+  shared_at: string | null
+  submitted_at: string | null
+  submitted_name: string | null
 }
 
 export type ProposalItemCard = {
@@ -75,6 +85,12 @@ export type ProposalPointText = {
   chosen_at?: string | null
   resolution?: ProposalResolution | null
   resolved_at?: string | null
+  /** Ronde waarin het punt in het voorstel kwam (zonder veld: 1). */
+  round?: number
+  /** Uit een eerdere ronde: alleen-lezen, de klant kiest er niet meer over. */
+  locked?: boolean
+  /** Eerder punt dat Aanpassingen als doorgevoerd heeft. */
+  done?: boolean
 }
 
 export type ProposalPointField = "label" | "current_text" | "proposed_text" | "approach"
@@ -110,6 +126,15 @@ export type ProposalItem = {
   points?: ProposalPointText[] | null
   /** De keuze wijkt af van de punten in `points` ("Je keuze is gewijzigd"). */
   points_changed?: boolean
+  /** Ronde waarin het onderdeel voor het laatst iets nieuws kreeg (zonder veld: 1). */
+  round?: number
+  /**
+   * Uit een eerdere ronde, zonder nieuwe punten: alleen-lezen. Een onderdeel dat in de huidige
+   * ronde nieuwe punten kreeg is zelf niet locked; zijn eerdere punten wel.
+   */
+  locked?: boolean
+  /** Eerder onderdeel zonder punten waarvan de kaart op Klaar staat (Doorgevoerd). */
+  done?: boolean
 }
 
 export type ProposalDetail = ProposalSummary & {
@@ -122,9 +147,31 @@ export type ProposalDetail = ProposalSummary & {
   /** Aanspreekvorm van de klant, voor het voorbeeld van de klantpagina. */
   form_of_address?: "je" | "u"
   items: ProposalItem[]
+  /** Afgeronde eerdere rondes, oudste eerst (leeg bij een voorstel zonder aanvulling). */
+  rounds?: ProposalRound[]
 }
 
 export type ProposalCreate = { customer_id: string; card_ids: string[] }
+
+/** Wat er aan een beantwoord voorstel kan worden toegevoegd (`GET /extend-options`). */
+/** Een punt dat er bij een aanvulling bij kan. */
+export type ExtendPointOption = ProposalPointOption & {
+  /**
+   * Zat al in het onderdeel en de klant ging niet akkoord; het staat nog op de kaart, buiten de
+   * scope. Kiezen = opnieuw voorleggen (alleen de keuze van dit punt wordt gewist).
+   */
+  previously_rejected?: boolean
+}
+
+export type ExtendOptions = {
+  /** Per paginaonderdeel in het voorstel de punten die er nog bij kunnen. */
+  pages: { item_id: string; title: string; points: ExtendPointOption[] }[]
+  /** Kans-kaarten van dezelfde klant die nog in geen open voorstel zitten. */
+  cards: { id: string; title: string; category: string; category_label: string; is_page_card: boolean }[]
+}
+
+/** Aanvulling: per bestaand onderdeel de nieuwe punten, plus nieuwe Kans-kaarten. */
+export type ExtendBody = { points: Record<string, string[]>; card_ids: string[] }
 
 export type ProposalPatch = { intro?: string; reply_by?: string }
 
@@ -151,8 +198,6 @@ export const PROPOSAL_LIMITS = {
   point_text: 1000,
 } as const
 
-/** Hooguit zoveel punten per onderdeel (paginakaart). */
-export const MAX_PROPOSAL_POINTS = 20
 
 /** Of een onderdeel over een paginakaart gaat (punten kiezen en teksten per punt). */
 export function isPageItem(item: ProposalItem): boolean {
@@ -295,6 +340,65 @@ export function pointsAgreedText(item: ProposalItem): string | null {
   return `${agreed} van ${points.length} ${points.length === 1 ? "punt" : "punten"} akkoord`
 }
 
+// --- Rondes (aanvullen na akkoord) ----------------------------------------------------------
+
+/** Huidige ronde (1 zonder veld). */
+export function proposalRound(proposal: Pick<ProposalSummary, "round">): number {
+  return proposal.round && proposal.round > 0 ? proposal.round : 1
+}
+
+/** Ronde van een onderdeel of punt (1 zonder veld). */
+export function roundOf(entry: { round?: number }): number {
+  return entry.round && entry.round > 0 ? entry.round : 1
+}
+
+/** Een aanvulling die nog niet beantwoord is: "Aanvulling intrekken" in plaats van verwijderen. */
+export function isOpenExtension(proposal: Pick<ProposalSummary, "round" | "status">): boolean {
+  return proposalRound(proposal) > 1 && proposal.status !== "answered"
+}
+
+/** "Aanvulling 2" (de huidige ronde); null bij het eerste voorstel. */
+export function extensionLabel(proposal: Pick<ProposalSummary, "round">): string | null {
+  const round = proposalRound(proposal)
+  return round > 1 ? `Aanvulling ${round}` : null
+}
+
+/** De punten van de huidige ronde (niet locked). */
+export function currentPoints(item: ProposalItem): ProposalPointText[] {
+  return (item.points ?? []).filter((point) => !point.locked)
+}
+
+/** De punten uit eerdere rondes (locked). */
+export function earlierPoints(item: ProposalItem): ProposalPointText[] {
+  return (item.points ?? []).filter((point) => point.locked)
+}
+
+/** Onderdelen van de huidige ronde: niet locked, met alleen de nieuwe punten. */
+export function currentRoundItems(items: readonly ProposalItem[]): ProposalItem[] {
+  return items
+    .filter((item) => !item.locked)
+    .map((item) => (item.points?.some((point) => point.locked) ? { ...item, points: currentPoints(item) } : item))
+}
+
+/** Uitkomst van een eerder punt of onderdeel voor de samenvatting. */
+export type EarlierOutcome = "done" | ProposalResolution | "vraag" | null
+
+export function earlierOutcome(
+  entry: Pick<ProposalPointText, "choice" | "resolution"> & { done?: boolean }
+): EarlierOutcome {
+  if (entry.done) return "done"
+  const outcome = pointOutcome(entry)
+  if (outcome) return outcome
+  return entry.choice === "vraag" ? "vraag" : null
+}
+
+export const EARLIER_OUTCOME_LABELS: Record<Exclude<EarlierOutcome, null>, string> = {
+  done: "Doorgevoerd",
+  akkoord: "Akkoord",
+  niet_akkoord: "Niet akkoord",
+  vraag: "Vraag",
+}
+
 export function itemCountText(count: number): string {
   return plural(count, "onderdeel", "onderdelen")
 }
@@ -322,6 +426,8 @@ export function toPublicPreview(detail: ProposalDetail): PublicProposal {
     state: detail.status === "answered" ? "submitted" : "open",
     submitted_at: detail.submitted_at,
     submitted_name: detail.submitted_name,
+    round: proposalRound(detail),
+    rounds: detail.rounds ?? [],
     items: [...detail.items]
       .sort((a, b) => a.position - b.position)
       .map((item) => ({
@@ -336,6 +442,9 @@ export function toPublicPreview(detail: ProposalDetail): PublicProposal {
         impact: item.impact,
         choice: item.choice,
         comment: item.comment,
+        round: roundOf(item),
+        locked: Boolean(item.locked),
+        done: Boolean(item.done),
         points:
           item.points && item.points.length > 0
             ? item.points.map((point) => ({
@@ -346,6 +455,9 @@ export function toPublicPreview(detail: ProposalDetail): PublicProposal {
                 approach: point.approach,
                 choice: point.choice ?? null,
                 comment: point.comment ?? null,
+                round: roundOf(point),
+                locked: Boolean(point.locked),
+                done: Boolean(point.done),
               }))
             : null,
       })),
@@ -417,7 +529,6 @@ export function updateProposal(id: string, patch: ProposalPatch) {
   return apiFetch<ProposalDetail>(proposalPath(id), jsonInit("PATCH", patch))
 }
 
-/** Verwijdert het voorstel; kaarten die nog In voorstel staan gaan terug naar Kans. */
 /** Wat er bij verwijderen gebeurt, per status; voor het bevestigingsvenster. */
 export function deleteProposalWarning(status: ProposalStatus): string {
   if (status === "shared") {
@@ -429,6 +540,7 @@ export function deleteProposalWarning(status: ProposalStatus): string {
   return "Kaarten die nog In voorstel staan, gaan terug naar Kans."
 }
 
+/** Verwijdert het voorstel; kaarten die nog In voorstel staan gaan terug naar Kans. */
 export function deleteProposal(id: string) {
   return apiFetch<{ ok: true }>(proposalPath(id), { method: "DELETE" })
 }
@@ -482,3 +594,25 @@ export function resolveProposalPoint(id: string, itemId: string, pointKey: strin
     jsonInit("POST", { resolution })
   )
 }
+
+/** Wat er aan een beantwoord voorstel kan worden toegevoegd. */
+export function getExtendOptions(id: string, signal?: AbortSignal) {
+  return apiFetch<ExtendOptions>(`${proposalPath(id)}/extend-options`, { signal })
+}
+
+/**
+ * Vult een beantwoord voorstel aan (nieuwe ronde); het voorstel gaat naar `writing` en Claude
+ * schrijft alleen het nieuwe. 409/422/503 met een zin.
+ */
+export function extendProposal(id: string, body: ExtendBody) {
+  return apiFetch<ProposalDetail>(`${proposalPath(id)}/extend`, jsonInit("POST", body))
+}
+
+/** Trekt de lopende aanvulling in: terug naar de vorige ronde, status `answered`. */
+export function withdrawExtension(id: string) {
+  return apiFetch<ProposalDetail>(`${proposalPath(id)}/withdraw-extension`, { method: "POST" })
+}
+
+/** Wat er bij het intrekken van een aanvulling gebeurt; voor het bevestigingsvenster. */
+export const WITHDRAW_EXTENSION_WARNING =
+  "De nieuwe punten en onderdelen gaan uit het voorstel; nieuwe kaarten gaan terug naar Kans. Wat de klant eerder koos, blijft staan. Een gedeelde link toont daarna weer de vorige reactie."

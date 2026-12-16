@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { Loader2, RotateCcw, Trash2 } from "lucide-react"
+import { Loader2, RotateCcw, Trash2, Undo2 } from "lucide-react"
 
 import { EmptyState } from "@/components/analytics/states"
 import { selectClass } from "@/components/klanten/analyses/form-controls"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
+import { Pill } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { BackLink, ConfirmDialog, errorMessage, ProposalStatusPill } from "@/components/voorstellen/parts"
@@ -15,11 +16,15 @@ import {
   countsText,
   deleteProposal,
   deleteProposalWarning,
+  extensionLabel,
   formatProposalDate,
+  isOpenExtension,
   listProposals,
   proposalHref,
   PROPOSALS_CUSTOMER_PARAM,
   progressText,
+  withdrawExtension,
+  WITHDRAW_EXTENSION_WARNING,
   type ProposalSummary,
 } from "@/lib/proposals"
 import { writeUrlParams } from "@/lib/url-state"
@@ -62,6 +67,24 @@ function ReplyBy({ proposal }: { proposal: ProposalSummary }) {
   return <span>{day}</span>
 }
 
+/** De velden van de lijst uit een volledig voorstel (na "Aanvulling intrekken"). */
+function toSummary(detail: ProposalSummary): ProposalSummary {
+  return {
+    id: detail.id,
+    customer_id: detail.customer_id,
+    customer_name: detail.customer_name,
+    status: detail.status,
+    reply_by: detail.reply_by,
+    overdue: detail.overdue,
+    shared_at: detail.shared_at,
+    submitted_at: detail.submitted_at,
+    created_by_name: detail.created_by_name,
+    created_at: detail.created_at,
+    counts: detail.counts,
+    round: detail.round,
+  }
+}
+
 /**
  * Werkvoorraad › Voorstellen: alle voorstellen (nieuwste eerst), te filteren op klant via `?klant=`.
  * De klantenlijst komt van de server; een klant zonder voorstellen staat er ook in.
@@ -82,6 +105,22 @@ export function ProposalsList({ customers }: { customers: ProposalCustomerOption
     setDeleting(true)
     setDeleteError(null)
     try {
+      if (isOpenExtension(target)) {
+        // Een lopende aanvulling: alleen die intrekken; het voorstel blijft (weer beantwoord).
+        const next = await withdrawExtension(target.id)
+        setResult((current) =>
+          current
+            ? {
+                ...current,
+                proposals: current.proposals.map((proposal) =>
+                  proposal.id === target.id ? toSummary(next) : proposal
+                ),
+              }
+            : current
+        )
+        setDeleteTarget(null)
+        return
+      }
       await deleteProposal(target.id)
       setResult((current) =>
         current ? { ...current, proposals: current.proposals.filter((proposal) => proposal.id !== target.id) } : current
@@ -151,7 +190,7 @@ export function ProposalsList({ customers }: { customers: ProposalCustomerOption
         </div>
       </header>
 
-      {deleteError && <Notice tone="red">Het voorstel is niet verwijderd: {deleteError}</Notice>}
+      {deleteError && <Notice tone="red">Het is niet gelukt: {deleteError}</Notice>}
 
       {failed ? (
         <Notice
@@ -231,7 +270,10 @@ export function ProposalsList({ customers }: { customers: ProposalCustomerOption
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">{proposal.counts.total}</td>
                   <td className="px-4 py-3">
-                    <ProposalStatusPill status={proposal.status} />
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <ProposalStatusPill status={proposal.status} />
+                      {extensionLabel(proposal) && <Pill tone="blue">{extensionLabel(proposal)}</Pill>}
+                    </span>
                   </td>
                   <td className="px-4 py-3">
                     <ReplyText proposal={proposal} />
@@ -245,15 +287,15 @@ export function ProposalsList({ customers }: { customers: ProposalCustomerOption
                       variant="ghost"
                       size="icon"
                       className="size-8 text-muted-foreground hover:text-red-700 dark:hover:text-red-400"
-                      aria-label={`Voorstel voor ${proposal.customer_name || "onbekende klant"} van ${formatProposalDate(proposal.created_at) || "onbekende datum"} verwijderen`}
-                      title="Voorstel verwijderen"
+                      aria-label={`${isOpenExtension(proposal) ? "Aanvulling intrekken van het voorstel" : "Voorstel"} voor ${proposal.customer_name || "onbekende klant"} van ${formatProposalDate(proposal.created_at) || "onbekende datum"}${isOpenExtension(proposal) ? "" : " verwijderen"}`}
+                      title={isOpenExtension(proposal) ? "Aanvulling intrekken" : "Voorstel verwijderen"}
                       disabled={deleting}
                       onClick={() => {
                         setDeleteError(null)
                         setDeleteTarget(proposal)
                       }}
                     >
-                      <Trash2 aria-hidden="true" />
+                      {isOpenExtension(proposal) ? <Undo2 aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
                     </Button>
                   </td>
                 </tr>
@@ -265,13 +307,15 @@ export function ProposalsList({ customers }: { customers: ProposalCustomerOption
 
       <ConfirmDialog
         open={deleteTarget !== null}
-        title="Voorstel verwijderen?"
+        title={deleteTarget && isOpenExtension(deleteTarget) ? "Aanvulling intrekken?" : "Voorstel verwijderen?"}
         description={
           deleteTarget
-            ? `Het voorstel voor ${deleteTarget.customer_name || "deze klant"} van ${formatProposalDate(deleteTarget.created_at) || "onbekende datum"} wordt verwijderd. ${deleteProposalWarning(deleteTarget.status)}`
+            ? isOpenExtension(deleteTarget)
+              ? `De aanvulling op het voorstel voor ${deleteTarget.customer_name || "deze klant"} wordt ingetrokken. ${WITHDRAW_EXTENSION_WARNING}`
+              : `Het voorstel voor ${deleteTarget.customer_name || "deze klant"} van ${formatProposalDate(deleteTarget.created_at) || "onbekende datum"} wordt verwijderd. ${deleteProposalWarning(deleteTarget.status)}`
             : ""
         }
-        confirmLabel="Verwijderen"
+        confirmLabel={deleteTarget && isOpenExtension(deleteTarget) ? "Aanvulling intrekken" : "Verwijderen"}
         destructive
         busy={deleting}
         onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}

@@ -23,6 +23,7 @@ from app.db.models import (
     LaunchScanIssue,
     LaunchScanPage,
 )
+from app.features.launch_checklist.services.content_rebuild import effective_value
 from app.features.launch_checklist.services.issues import ISSUE_TYPES
 from app.features.launch_checklist.services.monday_push import issue_suggestions
 from app.services.anthropic import AnthropicServiceError
@@ -157,7 +158,7 @@ def _suggestions_block(db: Session, issue: LaunchScanIssue) -> list[str]:
         lines.append(f"{n}. {row.title or 'Voorstel'}" + (" (al overgenomen)" if row.status == "overgenomen" else ""))
         if row.current_value:
             lines.append(f"   Huidig: {_indent(row.current_value)}")
-        lines.append(f"   Voorstel: {_indent(row.proposed_value)}")
+        lines.append(f"   Voorstel: {_indent(effective_value(row))}")
         if row.rationale:
             lines.append(f"   Waarom: {_indent(row.rationale)}")
     return lines

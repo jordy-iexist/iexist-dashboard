@@ -1039,8 +1039,24 @@ export type ContentSuggestion = {
   rationale: string | null
   details: { ref?: string; length?: number; pixels?: number; trimmed_from?: string } | null
   status: SuggestionStatus
+  /** Eigen aanpassing van het voorstel; null = het AI-voorstel geldt. */
+  edited_value: string | null
+  edited_at: string | null
+  /**
+   * Akkoord van de klant via een gedeeld voorstel. Alleen gevuld in de content-page-detail en in de
+   * secties (`/content-pages/{id}/sections`); elders null of afwezig.
+   */
+  client_approval?: ClientApproval | null
   created_at: string
   updated_at: string
+}
+
+/** Akkoord van de klant op een punt uit een gedeeld voorstel. */
+export type ClientApproval = { proposal_id: string; approved_at: string | null }
+
+/** De tekst die geldt: de eigen aanpassing als die er is, anders het AI-voorstel. */
+export function effectiveValue(s: ContentSuggestion): string {
+  return s.edited_value?.trim() ? s.edited_value : s.proposed_value
 }
 
 export type ContentPage = {
@@ -1121,6 +1137,15 @@ export function updateSuggestionStatus(id: string, status: SuggestionStatus) {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),
+  })
+}
+
+/** Voorstel aanpassen vóór het naar de klant gaat; null of leeg = terug naar het AI-voorstel. */
+export function updateSuggestionValue(id: string, value: string | null) {
+  return apiFetch<ContentSuggestion>(`/suggestions/${id}/value`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value }),
   })
 }
 

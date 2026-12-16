@@ -13,9 +13,10 @@ Verwijderde kaarten en de rust na handmatig afronden onderdrukken items (zie `ty
 Scope (`WorkItem.scope_keys`, de punten die in een voorstel gekozen zijn): heeft een open kaart
 een scope en staat er binnen die scope niets meer open in de groep, dan geldt de groep voor die
 kaart als afwezig en gaat de kaart vanzelf naar Klaar. Blijven er punten buiten de scope over,
-dan komt er in dezelfde ronde een nieuwe kaart in 'kans' voor die punten. Zolang er binnen de
-scope nog iets open staat, krijgt de kaart de hele groep als momentopname (ook de punten buiten
-de scope, zodat het paneel ze kan tonen).
+dan komt er in dezelfde ronde een nieuwe kaart in 'kans' voor die punten. Punten in een lopende
+aanvulling van een voorstel (`proposals.state.pending_scope_keys`) tellen zolang mee als scope.
+Zolang er binnen de scope nog iets open staat, krijgt de kaart de hele groep als momentopname
+(ook de punten buiten de scope, zodat het paneel ze kan tonen).
 
 Gelijktijdig aanmaken (twee medewerkers openen tegelijk het bord) wordt opgevangen door de
 unieke sleutel op (klant, bron, `active_key`): de nieuwe kaart gaat in een savepoint en bij een
@@ -197,6 +198,16 @@ def scope_of(card: WorkItem) -> set[str] | None:
     return scope or None
 
 
+def _pending_scope(db: Session, card_ids: list[str]) -> dict[str, set[str]]:
+    """Kaart-id → punten in een lopende aanvulling van een voorstel (zie `proposals/state`)."""
+    if not card_ids:
+        return {}
+    # Lui geïmporteerd: `proposals.state` importeert uit `work_queue`.
+    from app.features.proposals.services.state import pending_scope_keys
+
+    return pending_scope_keys(db, card_ids)
+
+
 def _load_active(db: Session, sources: set[str], customer_ids: set[str] | None) -> dict[GroupId, WorkItem]:
     """Open kaarten per groep (zonder de zware `items`-kolom: die is deferred)."""
     cards = (
@@ -274,11 +285,16 @@ def apply_groups(
             wanted[(group.customer_id, group.source, group.group_key)] = kept
 
     # 3b. Scope: binnen de gekozen punten niets meer open → de kaart rondt af (stap 6) en de
-    # overige punten worden na stap 6 een nieuwe kaart.
+    # overige punten worden na stap 6 een nieuwe kaart. Punten in een lopende aanvulling van een
+    # voorstel tellen mee als scope, zodat de kaart niet afrondt terwijl de klant nog beslist.
     exhausted: dict[GroupId, Group] = {}
+    pending = _pending_scope(db, [card.id for group_id, card in active.items()
+                                  if group_id in wanted and scope_of(card)])
     for group_id in sorted(wanted):
         card = active.get(group_id)
         scope = scope_of(card) if card is not None else None
+        if scope:
+            scope = scope | pending.get(card.id, set())
         if scope and not any(item.key in scope for item in wanted[group_id].items):
             exhausted[group_id] = wanted.pop(group_id)
 

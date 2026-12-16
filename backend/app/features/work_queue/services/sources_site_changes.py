@@ -29,6 +29,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.db.models import LaunchContentSuggestion, LaunchScan, LaunchScanIssue, SiteChange, WorkItem
@@ -133,8 +134,10 @@ def candidate_customers(db: Session, customer_ids: set[str] | None) -> set[str]:
     """Klanten die open punten kunnen hebben (vier lichte queries voor alle klanten).
 
     Ja als de laatste voltooide fase 3-scan een voorstel op een pagina met bronstatus 'open'
-    heeft (ook een goedgekeurd voorstel staat in de bron op 'open'), of een open actiepunt
-    `c3_*` met een URL, of als er een goedgekeurde beslissing over een voorstel is.
+    heeft (ook een goedgekeurd voorstel staat in de bron op 'open') of een sectie met bronstatus
+    'overgenomen' (een overgenomen sectie is open in Aanpassingen; ook goedgekeurd blijft ze
+    'overgenomen'), of een open actiepunt `c3_*` met een URL, of als er een goedgekeurde
+    beslissing over een voorstel is.
     """
     scans = db.query(LaunchScan.id, LaunchScan.customer_website_id, LaunchScan.created_at).filter(
         LaunchScan.phase == 3, LaunchScan.status == "completed")
@@ -158,7 +161,11 @@ def candidate_customers(db: Session, customer_ids: set[str] | None) -> set[str]:
             .filter(
                 LaunchContentSuggestion.scan_id.in_(sorted(scan_owner)),
                 LaunchContentSuggestion.content_page_id.isnot(None),
-                LaunchContentSuggestion.status == "open",
+                or_(
+                    LaunchContentSuggestion.status == "open",
+                    and_(LaunchContentSuggestion.item_key == SECTION_REWRITE_ITEM,
+                         LaunchContentSuggestion.status == "overgenomen"),
+                ),
             )
             .distinct()
             .all()
@@ -231,6 +238,11 @@ class SiteChangesAdapter:
         """Weigert zolang er op de pagina (binnen de scope van de kaart) iets open staat; anders niets."""
         _pages, by_page = open_entries(db, card.customer_website_id)
         scope = set(card.scope_keys or [])
+        if scope:
+            # Punten in een lopende aanvulling van een voorstel tellen mee.
+            from app.features.proposals.services.state import pending_scope_keys
+
+            scope |= pending_scope_keys(db, [card.id]).get(card.id, set())
         count = sum(1 for entry in by_page.get(card.group_key or "", []) if not scope or entry.key in scope)
         if count == 1:
             raise WorkQueueConflict(

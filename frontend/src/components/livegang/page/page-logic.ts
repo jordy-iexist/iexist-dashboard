@@ -11,7 +11,7 @@ import type {
   Top10Row,
 } from "@/lib/content-page"
 import { rewriteDetails } from "@/lib/content-page"
-import type { ContentSuggestion } from "@/lib/launch-checklist"
+import { effectiveValue, type ContentSuggestion } from "@/lib/launch-checklist"
 
 /** Getal in Nederlandse notatie; `digits` decimalen (standaard hele getallen). */
 export function nl(value: number | null | undefined, digits = 0): string {
@@ -228,9 +228,11 @@ export function isRewritten(suggestion: ContentSuggestion | null): boolean {
 /** Woorden na overnemen van de voorstellen (afgewezen voorstellen tellen niet). */
 export function wordsAfter(section: PageSection): number {
   if (!isRewritten(section.suggestion)) return section.words
-  const details = rewriteDetails(section.suggestion)
-  if (details?.words_after != null) return details.words_after
-  return countWords(stripHeading(section.suggestion!.proposed_value, details?.heading ?? section.heading))
+  const suggestion = section.suggestion!
+  const details = rewriteDetails(suggestion)
+  // Na een eigen aanpassing telt de aangepaste tekst; anders het aantal dat Claude meegaf.
+  if (details?.words_after != null && !suggestion.edited_value?.trim()) return details.words_after
+  return countWords(stripHeading(effectiveValue(suggestion), details?.heading ?? section.heading))
 }
 
 export function countWords(text: string): number {
@@ -256,7 +258,7 @@ export function fullText(sections: PageSection[], newSections: { suggestion: Con
     if (isRewritten(section.suggestion)) {
       const details = rewriteDetails(section.suggestion)
       const heading = details?.heading ?? section.heading
-      return block(prefix, section.kind === "whole" ? null : heading, stripHeading(section.suggestion!.proposed_value, heading))
+      return block(prefix, section.kind === "whole" ? null : heading, stripHeading(effectiveValue(section.suggestion!), heading))
     }
     return block(prefix, section.kind === "whole" ? null : section.heading, stripHeading(section.text, section.heading))
   })
@@ -264,7 +266,7 @@ export function fullText(sections: PageSection[], newSections: { suggestion: Con
     if (!isRewritten(proposal.suggestion)) continue
     const details = rewriteDetails(proposal.suggestion)
     const heading = details?.heading ?? proposal.topic
-    parts.push(block("## ", heading, stripHeading(proposal.suggestion!.proposed_value, heading)))
+    parts.push(block("## ", heading, stripHeading(effectiveValue(proposal.suggestion!), heading)))
   }
   return parts.filter(Boolean).join("\n\n")
 }

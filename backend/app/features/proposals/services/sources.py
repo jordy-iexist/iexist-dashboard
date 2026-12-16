@@ -14,8 +14,8 @@ Per bron (zie hoe `work_queue/services/sources_*.py` de `ref` per item vult):
 - search_console: per voorbeeld de getallen uit `ref` (zoekopdracht, positie, vertoningen,
   klikken, gemiste klikken, advies) en title en meta description uit `LaunchScanPage` als een
   scan van de klant die pagina heeft;
-- site_changes (paginakaart): geen voorbeelden maar de gekozen punten (`points`, hooguit
-  `MAX_POINTS`; `MAX_EXAMPLES` geldt hier niet), elk met soort (actiepunt, tekstvoorstel of
+- site_changes (paginakaart): geen voorbeelden maar de gekozen punten (`points`, zonder
+  grens; `MAX_EXAMPLES` geldt hier niet), elk met soort (actiepunt, tekstvoorstel of
   sectie), huidige en voorgestelde tekst en bij een actiepunt het probleem en het advies, uit
   `content_entries`. Zonder keuze tellen alle punten op de kaart;
 - manual: titel, notitie en soort.
@@ -45,7 +45,6 @@ from app.db.models import (
 from app.features.customers.search_console_insights import ADVICE as SEARCH_CONSOLE_ADVICE
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.scan_recovery import as_utc
-from app.features.proposals.services.state import MAX_POINTS
 from app.features.site_changes.services.changes import KIND_ISSUE
 from app.features.site_changes.services.sources import content_entries, path_of
 from app.features.work_queue.services.types import (
@@ -308,13 +307,12 @@ POINT_KINDS: dict[str, str] = {
 
 
 def _site_changes(db: Session, card: WorkItem, facts: CardFacts, point_keys: list[str] | None = None) -> None:
-    """De gekozen punten van een paginakaart (`point_keys`; zonder: alle items op de kaart)."""
+    """De gekozen punten van een paginakaart (`point_keys`; None: alle items op de kaart)."""
     items = _items(card)
     if items and items[0].get("url"):
         _add(facts.facts, "pagina", path_of(str(items[0]["url"])))
     by_item = {str(item.get("key")): item for item in items if item.get("key")}
-    keys = list(dict.fromkeys(point_keys)) if point_keys else list(by_item)
-    keys = keys[:MAX_POINTS]
+    keys = list(dict.fromkeys(point_keys)) if point_keys is not None else list(by_item)
     facts.item_count = len(keys)
     if not keys:
         return

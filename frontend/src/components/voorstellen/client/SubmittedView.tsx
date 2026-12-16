@@ -9,6 +9,8 @@ import { Check } from "lucide-react"
 import {
   choiceUnits,
   countChoices,
+  currentRoundItems,
+  isExtension,
   formatLongDate,
   formatTime,
   type ProposalChoice,
@@ -16,6 +18,7 @@ import {
 } from "@/lib/proposal-share"
 import { cn } from "@/lib/utils"
 
+import { EarlierAgreed } from "./EarlierAgreed"
 import { BrandBand, ProposalTopBar } from "./ProposalHeader"
 import { ProposalItemList } from "./ProposalItemList"
 import { ChoicePill } from "./ProposalItemCard"
@@ -32,7 +35,9 @@ function submittedLine(proposal: PublicProposal): string {
 
 export function SubmittedView({ proposal, actions }: { proposal: PublicProposal; actions?: React.ReactNode }) {
   const texts = clientTexts(proposal.form_of_address)
-  const counts = countChoices(choiceUnits(proposal.items).map((unit) => unit.choice))
+  // Bij een aanvulling tellen en tonen we alleen de huidige ronde; het eerdere staat eronder.
+  const items = currentRoundItems(proposal.items)
+  const counts = countChoices(choiceUnits(items).map((unit) => unit.choice))
   const line = submittedLine(proposal)
   const rows = (["akkoord", "vraag", "niet_akkoord"] as ProposalChoice[]).filter((choice) => counts[choice] > 0)
   const link = cn("rounded-sm font-bold text-(--klant-navy) underline-offset-2 hover:underline", focusRing)
@@ -102,8 +107,9 @@ export function SubmittedView({ proposal, actions }: { proposal: PublicProposal;
       <div className="mx-auto w-full max-w-[908px] px-5 pt-12 pb-16 @2xl:px-6 @2xl:pt-14 @2xl:pb-20">
         <h2 className={cn(kop, "text-2xl leading-[30px] text-(--klant-navy)")}>{texts.choicesPerItem}</h2>
         <div className="mt-8">
-          <ProposalItemList items={proposal.items} texts={texts} mode="readonly" />
+          <ProposalItemList items={items} texts={texts} mode="readonly" />
         </div>
+        {isExtension(proposal) && <EarlierAgreed items={proposal.items} texts={texts} className="mt-12" />}
       </div>
     </div>
   )

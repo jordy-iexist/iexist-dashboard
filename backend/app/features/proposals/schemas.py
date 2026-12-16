@@ -39,7 +39,19 @@ class ProposalSummary(BaseModel):
     submitted_at: datetime | None = None
     created_by_name: str | None = None
     created_at: datetime
+    # Tellers over de onderdelen van de huidige ronde.
     counts: ProposalCounts
+    # Huidige ronde: 1 = het eerste voorstel, 2 of hoger = een aanvulling na een akkoord.
+    round: int = 1
+
+
+class ProposalRound(BaseModel):
+    """Een afgeronde eerdere ronde (de datums en naam van toen)."""
+
+    round: int
+    shared_at: datetime | None = None
+    submitted_at: datetime | None = None
+    submitted_name: str | None = None
 
 
 class ProposalItemCard(BaseModel):
@@ -76,6 +88,11 @@ class ProposalPointText(BaseModel):
     chosen_at: datetime | None = None
     resolution: ProposalResolution | None = None
     resolved_at: datetime | None = None
+    # Ronde van het punt; `locked`: uit een eerdere ronde (vast); `done`: zo'n eerder punt is in
+    # Aanpassingen doorgevoerd.
+    round: int = 1
+    locked: bool = False
+    done: bool = False
 
 
 class ProposalItem(BaseModel):
@@ -110,6 +127,12 @@ class ProposalItem(BaseModel):
     point_keys: list[str] | None = None
     points: list[ProposalPointText] | None = None
     points_changed: bool = False
+    # Ronde waarin het onderdeel voor het laatst iets nieuws kreeg. `locked`: uit een eerdere
+    # ronde (niets meer te kiezen of te bewerken); een aangevuld onderdeel is niet locked, maar
+    # zijn eerdere punten wel. `done`: eerder onderdeel zonder punten waarvan de kaart op Klaar staat.
+    round: int = 1
+    locked: bool = False
+    done: bool = False
 
 
 class ProposalDetail(ProposalSummary):
@@ -122,6 +145,8 @@ class ProposalDetail(ProposalSummary):
     # Aanspreekvorm van de klant, voor het voorbeeld van de klantpagina.
     form_of_address: Literal["je", "u"] = "je"
     items: list[ProposalItem] = Field(default_factory=list)
+    # Afgeronde eerdere rondes, oudste eerst.
+    rounds: list[ProposalRound] = Field(default_factory=list)
 
 
 class OkResponse(BaseModel):
@@ -140,6 +165,12 @@ class PublicProposalPoint(BaseModel):
     approach: str = ""
     choice: ProposalChoice | None = None
     comment: str | None = None
+    # Uitkomst na een afgehandelde vraag (anders gelijk aan de keuze akkoord/niet akkoord).
+    outcome: ProposalResolution | None = None
+    round: int = 1
+    # Uit een eerdere ronde: niets meer te kiezen. `done`: in Aanpassingen doorgevoerd.
+    locked: bool = False
+    done: bool = False
 
 
 class PublicProposalItem(BaseModel):
@@ -157,6 +188,12 @@ class PublicProposalItem(BaseModel):
     # Wat we op deze pagina aanpassen; gevuld = de klantpagina laat Nu en Voorstel weg en de klant
     # kiest per punt (`choice` en `comment` van het onderdeel zijn dan een samenvatting).
     points: list[PublicProposalPoint] | None = None
+    outcome: ProposalResolution | None = None
+    round: int = 1
+    # Uit een eerdere ronde (niets meer te kiezen); een aangevuld onderdeel is niet locked, maar
+    # zijn eerdere punten wel. `done`: eerder onderdeel zonder punten waarvan het werk klaar is.
+    locked: bool = False
+    done: bool = False
 
 
 class PublicProposal(BaseModel):
@@ -171,6 +208,10 @@ class PublicProposal(BaseModel):
     submitted_at: datetime | None = None
     submitted_name: str | None = None
     items: list[PublicProposalItem] = Field(default_factory=list)
+    # Huidige ronde en de afgeronde eerdere rondes (oudste eerst). `submitted_*` en `reply_by`
+    # horen bij de huidige ronde.
+    round: int = 1
+    rounds: list[ProposalRound] = Field(default_factory=list)
 
 
 class PublicPointChoice(BaseModel):
@@ -229,6 +270,41 @@ class PointsBody(BaseModel):
     """De gekozen punten van een onderdeel (paginakaart): minstens één itemsleutel van de kaart."""
 
     point_keys: Any = None
+
+
+class ExtendBody(BaseModel):
+    """Aanvullen: `points` = onderdeel-id → nieuwe punt-sleutels (paginakaart in Te doen of
+    Bezig), `card_ids` = Kans-kaarten van dezelfde klant."""
+
+    points: Any = None
+    card_ids: Any = None
+
+
+class ExtendPointOption(ProposalPointOption):
+    """Een punt dat er bij een aanvulling bij kan."""
+
+    # Zat al in het onderdeel en de klant ging er niet mee akkoord (na keuze of na afhandeling van
+    # een vraag); het staat nog op de kaart, buiten de scope. Kiezen = opnieuw voorleggen.
+    previously_rejected: bool = False
+
+
+class ExtendPageOption(BaseModel):
+    item_id: str
+    title: str
+    points: list[ExtendPointOption] = Field(default_factory=list)
+
+
+class ExtendCardOption(BaseModel):
+    id: str
+    title: str
+    category: WorkKind
+    category_label: str
+    is_page_card: bool
+
+
+class ExtendOptions(BaseModel):
+    pages: list[ExtendPageOption] = Field(default_factory=list)
+    cards: list[ExtendCardOption] = Field(default_factory=list)
 
 
 class ResolveBody(BaseModel):

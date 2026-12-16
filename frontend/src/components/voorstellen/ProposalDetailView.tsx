@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Eye, EyeOff, Loader2, RefreshCw, RotateCcw, Share2, Trash2 } from "lucide-react"
+import { Eye, EyeOff, Loader2, Plus, RefreshCw, RotateCcw, Share2, Trash2, Undo2 } from "lucide-react"
 
 import { formatShortDate } from "@/components/klanten/analyses/result-parts"
 import { selectClass } from "@/components/klanten/analyses/form-controls"
 import { Notice } from "@/components/klanten/zoekwoorden/Notice"
-import { PollingFailedNotice } from "@/components/livegang/shared"
+import { Pill, PollingFailedNotice } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -20,20 +20,25 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { ProposalPreview } from "@/components/voorstellen/client/ProposalPreview"
 import type { FieldSaveState } from "@/components/voorstellen/EditableField"
+import { ExtendDialog } from "@/components/voorstellen/ExtendDialog"
 import { fieldKey, ItemHeader, pointFieldKey, ProposalEditor } from "@/components/voorstellen/ProposalEditor"
 import { pointBusyId, ProposalResults } from "@/components/voorstellen/ProposalResults"
 import { BackLink, ConfirmDialog, errorMessage, ProposalStatusPill } from "@/components/voorstellen/parts"
-import { SharePanel, useCopyLink } from "@/components/voorstellen/SharePanel"
+import { ClientLinkBox, SharePanel, useCopyLink } from "@/components/voorstellen/SharePanel"
 import { usePolling } from "@/hooks/use-polling"
 import {
   amsterdamIsoDate,
+  currentRoundItems,
   deleteProposal,
   deleteProposalItem,
   deleteProposalWarning,
+  extensionLabel,
   fetchProposal,
   formatProposalDate,
+  isOpenExtension,
   itemCountText,
   ProposalError,
+  proposalRound,
   proposalsHref,
   resolveProposalItem,
   resolveProposalPoint,
@@ -44,6 +49,8 @@ import {
   updateProposal,
   updateProposalItem,
   updateProposalItemPoints,
+  withdrawExtension,
+  WITHDRAW_EXTENSION_WARNING,
   type ProposalDetail,
   type ProposalItem,
   type ProposalItemField,
@@ -56,8 +63,13 @@ const POLL_INTERVAL_MS = 3000
 const SAVED_VISIBLE_MS = 2500
 
 type LoadState = "loading" | "ready" | "not_found" | "error"
-type Busy = "rewrite" | "share" | "unshare" | "delete" | "reply_by"
-type Confirm = { kind: "rewrite" } | { kind: "delete" } | { kind: "unshare" } | { kind: "remove_item"; item: ProposalItem }
+type Busy = "rewrite" | "share" | "unshare" | "delete" | "withdraw" | "reply_by"
+type Confirm =
+  | { kind: "rewrite" }
+  | { kind: "delete" }
+  | { kind: "withdraw" }
+  | { kind: "unshare" }
+  | { kind: "remove_item"; item: ProposalItem }
 
 /**
  * Werkvoorraad › Voorstellen › één voorstel, per status:
@@ -67,7 +79,11 @@ type Confirm = { kind: "rewrite" } | { kind: "delete" } | { kind: "unshare" } | 
  *   bij een paginakaart ook punten kiezen en één onderdeel opnieuw laten schrijven (dan is het
  *   voorstel weer even `writing`, met alleen dat onderdeel in de laadstand);
  * - `shared`: het deelpaneel en het voorbeeld alleen-lezen;
- * - `answered`: het resultatenoverzicht met het afhandelen van vragen.
+ * - `answered`: het resultatenoverzicht met het afhandelen van vragen, en "Punten toevoegen"
+ *   (aanvulling: een nieuwe ronde met nieuwe punten en kansen, daarna weer schrijven en delen).
+ *
+ * Bij een aanvulling (ronde 2 of later) is alleen de huidige ronde te bewerken en heet
+ * "Verwijderen" zolang de klant nog niet gereageerd heeft "Aanvulling intrekken".
  */
 export function ProposalDetailView({ id }: { id: string }) {
   const router = useRouter()
@@ -83,6 +99,7 @@ export function ProposalDetailView({ id }: { id: string }) {
   const [shareOpen, setShareOpen] = useState(false)
   const [shareReplyBy, setShareReplyBy] = useState("")
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [extendOpen, setExtendOpen] = useState(false)
   const [replyByError, setReplyByError] = useState<string | null>(null)
   const [removingItemId, setRemovingItemId] = useState<string | null>(null)
   // Onderdeel-id, of `pointBusyId(onderdeel, punt)` bij een punt.
@@ -275,6 +292,30 @@ export function ProposalDetailView({ id }: { id: string }) {
     })
   }
 
+  /** Aanvulling intrekken: terug naar de vorige ronde (beantwoord); het eerdere blijft staan. */
+  async function withdraw() {
+    setConfirm(null)
+    await runAction("withdraw", async () => {
+      await flushSaves()
+      setProposal(await withdrawExtension(id))
+      setFields({})
+      setPendingPoints({})
+      setPreviewOpen(false)
+      setInfo("De aanvulling is ingetrokken. Het voorstel staat weer op de vorige reactie van de klant.")
+    })
+  }
+
+  /** Na "Toevoegen en laten schrijven": de nieuwe ronde staat op `writing` (de pagina ververst zelf). */
+  function extended(next: ProposalDetail) {
+    setExtendOpen(false)
+    setActionError(null)
+    setInfo(null)
+    setFields({})
+    setPendingPoints({})
+    setPreviewOpen(false)
+    setProposal(next)
+  }
+
   async function removeItem(item: ProposalItem) {
     setConfirm(null)
     setRemovingItemId(item.id)
@@ -364,7 +405,18 @@ export function ProposalDetailView({ id }: { id: string }) {
   if (!proposal) return <DetailSkeleton />
 
   const status = proposal.status
-  const items = [...proposal.items].sort((a, b) => a.position - b.position)
+  const round = proposalRound(proposal)
+  const extension = round > 1
+  const openExtension = isOpenExtension(proposal)
+  const sortedItems = [...proposal.items].sort((a, b) => a.position - b.position)
+  // Bij een aanvulling gaan schrijven, mislukken en de telling alleen over de huidige ronde.
+  const items = extension ? currentRoundItems(sortedItems) : sortedItems
+  // Onderdelen met punten uit een eerdere ronde blijven in het voorstel (niet "Uit voorstel halen").
+  const keptIds = new Set(
+    sortedItems.filter((item) => item.points?.some((point) => point.locked)).map((item) => item.id)
+  )
+  const roundLabel = extensionLabel(proposal)
+  const openQuestions = proposal.counts.open_questions
   const saving = pendingSaves > 0
   const actionsDisabled = busy !== null || removingItemId !== null || rewriteBusyItemId !== null
   const rewritingOne = status === "writing" && rewritingItemId !== null && items.some((item) => item.id === rewritingItemId)
@@ -381,6 +433,7 @@ export function ProposalDetailView({ id }: { id: string }) {
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-bold tracking-tight break-words sm:text-[28px]">
             Voorstel voor {proposal.customer_name}
             <ProposalStatusPill status={status} />
+            {roundLabel && <Pill tone="blue">{roundLabel}</Pill>}
           </h1>
           <p className="text-[13px] text-muted-foreground">
             {itemCountText(proposal.counts.total || items.length)}
@@ -399,6 +452,22 @@ export function ProposalDetailView({ id }: { id: string }) {
               {busy === "rewrite" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
               Opnieuw proberen
             </Button>
+          )}
+          {status === "answered" && (
+            <span title={openQuestions > 0 ? "Handel eerst de vragen van de klant af." : undefined}>
+              <Button
+                className="font-semibold"
+                onClick={() => {
+                  setActionError(null)
+                  setInfo(null)
+                  setExtendOpen(true)
+                }}
+                disabled={actionsDisabled || openQuestions > 0}
+              >
+                <Plus aria-hidden="true" />
+                Punten toevoegen
+              </Button>
+            </span>
           )}
           {status === "concept" && (
             <>
@@ -423,15 +492,27 @@ export function ProposalDetailView({ id }: { id: string }) {
               </Button>
             </>
           )}
-          <Button
-            variant="ghost"
-            className="text-red-700 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
-            onClick={() => setConfirm({ kind: "delete" })}
-            disabled={actionsDisabled}
-          >
-            <Trash2 aria-hidden="true" />
-            Verwijderen
-          </Button>
+          {openExtension ? (
+            <Button
+              variant="ghost"
+              className="text-red-700 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
+              onClick={() => setConfirm({ kind: "withdraw" })}
+              disabled={actionsDisabled}
+            >
+              {busy === "withdraw" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Undo2 aria-hidden="true" />}
+              Aanvulling intrekken
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              className="text-red-700 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
+              onClick={() => setConfirm({ kind: "delete" })}
+              disabled={actionsDisabled}
+            >
+              <Trash2 aria-hidden="true" />
+              Verwijderen
+            </Button>
+          )}
         </div>
       </header>
 
@@ -471,7 +552,9 @@ export function ProposalDetailView({ id }: { id: string }) {
       {status === "writing" && !rewritingOne && (
         <div className="space-y-4">
           <Notice tone="neutral" icon={<Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />}>
-            <span className="font-medium">Claude schrijft het voorstel…</span>
+            <span className="font-medium">
+              {extension ? "Claude schrijft de aanvulling…" : "Claude schrijft het voorstel…"}
+            </span>
             <span className="text-muted-foreground"> Dit duurt meestal minder dan een minuut; je kunt deze pagina open laten.</span>
           </Notice>
           <ItemTitleList items={items} dimmed />
@@ -482,6 +565,7 @@ export function ProposalDetailView({ id }: { id: string }) {
         <ItemTitleList
           items={items}
           removingItemId={removingItemId}
+          keptIds={keptIds}
           onRemove={(item) => setConfirm({ kind: "remove_item", item })}
         />
       )}
@@ -523,6 +607,19 @@ export function ProposalDetailView({ id }: { id: string }) {
         </div>
       )}
 
+      {!shared && (status === "answered" || extension) && proposal.share_token && (
+        <ClientLinkBox
+          token={proposal.share_token}
+          copied={copied}
+          onCopy={() => void copy(proposal.share_token)}
+          note={
+            status === "answered"
+              ? "De klant leest hier zijn keuzes terug. Voeg je punten toe en deel je opnieuw, dan werkt dezelfde link voor de aanvulling."
+              : "Dezelfde link als eerder. Hij werkt weer zodra je de aanvulling deelt; tot dan ziet de klant een melding dat de link niet actief is."
+          }
+        />
+      )}
+
       {status === "answered" && (
         <ProposalResults
           proposal={proposal}
@@ -544,10 +641,21 @@ export function ProposalDetailView({ id }: { id: string }) {
         onConfirm={() => void share()}
       />
 
+      <ExtendDialog
+        proposal={proposal}
+        open={extendOpen}
+        onOpenChange={setExtendOpen}
+        onExtended={extended}
+      />
+
       <ConfirmDialog
         open={confirm?.kind === "rewrite"}
-        title="Voorstel opnieuw laten schrijven?"
-        description="Claude schrijft de inleiding en alle onderdelen opnieuw uit de kaarten zoals ze nu zijn."
+        title={extension ? "Aanvulling opnieuw laten schrijven?" : "Voorstel opnieuw laten schrijven?"}
+        description={
+          extension
+            ? "Claude schrijft de nieuwe punten en onderdelen opnieuw uit de kaarten zoals ze nu zijn. Wat eerder is afgesproken, blijft staan."
+            : "Claude schrijft de inleiding en alle onderdelen opnieuw uit de kaarten zoals ze nu zijn."
+        }
         warning="Wijzigingen die je zelf hebt gemaakt, gaan verloren."
         confirmLabel="Opnieuw laten schrijven"
         busy={busy === "rewrite"}
@@ -563,6 +671,16 @@ export function ProposalDetailView({ id }: { id: string }) {
         busy={busy === "delete"}
         onOpenChange={(open) => !open && busy !== "delete" && setConfirm(null)}
         onConfirm={() => void remove()}
+      />
+      <ConfirmDialog
+        open={confirm?.kind === "withdraw"}
+        title="Aanvulling intrekken?"
+        description={WITHDRAW_EXTENSION_WARNING}
+        confirmLabel="Aanvulling intrekken"
+        destructive
+        busy={busy === "withdraw"}
+        onOpenChange={(open) => !open && busy !== "withdraw" && setConfirm(null)}
+        onConfirm={() => void withdraw()}
       />
       <ConfirmDialog
         open={confirm?.kind === "unshare"}
@@ -609,11 +727,14 @@ function ItemTitleList({
   items,
   dimmed = false,
   removingItemId = null,
+  keptIds,
   onRemove,
 }: {
   items: ProposalItem[]
   dimmed?: boolean
   removingItemId?: string | null
+  /** Onderdelen die niet uit het voorstel kunnen (met punten uit een eerdere ronde). */
+  keptIds?: ReadonlySet<string>
   onRemove?: (item: ProposalItem) => void
 }) {
   return (
@@ -625,7 +746,7 @@ function ItemTitleList({
             index={index}
             canRemove={items.length > 1}
             removing={removingItemId === item.id}
-            onRemove={onRemove ? () => onRemove(item) : undefined}
+            onRemove={onRemove && !keptIds?.has(item.id) ? () => onRemove(item) : undefined}
           />
           <p className="text-sm font-semibold break-words">{item.title}</p>
         </li>

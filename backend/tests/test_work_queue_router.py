@@ -226,7 +226,7 @@ class BoardTests(_Base):
         page_card = self.card_by_source(board, "site_changes")
         self.assertEqual((page_card["title"], page_card["unit"]), ("Content verbeteren /diensten/seo/", "punt"))
         # Aantallen per groep op de paginakaart; zonder scope geen `in_scope`.
-        self.assertEqual(page_card["points"], {"scan": 0, "suggestion": 1, "section": 0, "in_scope": None})
+        self.assertEqual(page_card["points"], {"scan": 0, "suggestion": 1, "section": 0, "in_scope": None, "pending": None})
         self.assertIsNone(scan_card["points"])
         # Standaardmoeite per bron en de score: scan on-page klein (hoog × klein = 9), Aanpassingen
         # klein (middel × klein = 6), analyse zonder moeite bij de punten middel (middel × middel = 4).
@@ -362,6 +362,38 @@ class DetailTests(_Base):
         self.add_issue(monitor, "title_too_long", "https://klant.nl/a")
         card = self.card_by_source(self.board(), "scan")
         self.assertEqual(self.client.get(f"{API}/cards/{card['id']}").json()["source_link"]["phase"], 6)
+
+    def test_page_card_shows_points_in_running_extension(self):
+        """Paginakaart in Te doen met een lopende aanvulling (ronde 2, gedeeld): het nieuwe punt staat
+        in `pending_keys` en telt als `points.pending`, niet als afgewezen; na het akkoord niet meer."""
+        items = [{"key": key, "title": key.upper(), "ref": {"group": "suggestion"}} for key in ("a", "b", "c")]
+        card_id = self.add_card(source="site_changes", group_key="klant.nl/diensten/seo", items=items,
+                                scope_keys=["a"])
+        proposal_id, item_id = str(uuid.uuid4()), str(uuid.uuid4())
+        self.add(
+            Proposal(id=proposal_id, customer_website_id=self.customer, status="shared", intro="", round=2,
+                     share_token=uuid.uuid4().hex, created_by=USER, created_at=NOW, updated_at=NOW),
+            ProposalItem(id=item_id, proposal_id=proposal_id, work_item_id=card_id, position=1, category="content",
+                         title="Pagina", description="x", round=2, point_keys=["a", "b"],
+                         points=[{"key": "a", "label": "A"}, {"key": "b", "label": "B", "round": 2}],
+                         point_choices={"a": {"choice": "akkoord", "chosen_at": NOW.isoformat()}},
+                         created_at=NOW, updated_at=NOW),
+        )
+        detail = self.client.get(f"{API}/cards/{card_id}").json()
+        self.assertEqual((detail["scope_keys"], detail["pending_keys"]), (["a"], ["b"]))
+        self.assertEqual((detail["points"]["in_scope"], detail["points"]["pending"]), (1, 1))
+        self.assertEqual(detail["proposal"]["status"], "shared")
+
+        # Beantwoord zonder open vraag: niets meer in aanvulling.
+        with self.Session() as db:
+            db.get(Proposal, proposal_id).status = "answered"
+            db.commit()
+        detail = self.client.get(f"{API}/cards/{card_id}").json()
+        self.assertEqual((detail["pending_keys"], detail["points"]["pending"]), ([], None))
+
+        # Een kaart zonder aanvulling heeft een lege lijst.
+        manual = self.create(title="Eigen").json()
+        self.assertEqual(manual["pending_keys"], [])
 
     def test_unknown_or_removed_card_is_404(self):
         response = self.client.get(f"{API}/cards/bestaat-niet")
@@ -716,7 +748,7 @@ class SiteChangesFlowTests(_Base):
             row.status = "todo"
             db.commit()
         card = self.card_by_source(self.board(), "site_changes")
-        self.assertEqual(card["points"], {"scan": 0, "suggestion": 1, "section": 0, "in_scope": 1})
+        self.assertEqual(card["points"], {"scan": 0, "suggestion": 1, "section": 0, "in_scope": 1, "pending": None})
         detail = self.client.get(f"{API}/cards/{self.card}").json()
         self.assertEqual(detail["scope_keys"], [key])
         # Naar een andere open kolom: de scope blijft; naar Kans: weg.

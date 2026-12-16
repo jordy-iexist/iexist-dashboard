@@ -50,6 +50,11 @@ export type WorkCard = {
   created_at: string
   /** Alleen bij een open onderdeel van een voorstel, anders null. */
   proposal: WorkCardProposal | null
+  /**
+   * Het nieuwste voorstel waar de kaart in zat als ze niet (meer) in een open onderdeel zit, bijv.
+   * na akkoord in Te doen. Alleen voor de snelkoppeling: telt niet als "in voorstel".
+   */
+  last_proposal?: WorkCardProposal | null
   /** Alleen bij een paginakaart (bron `site_changes`), anders null. */
   points: WorkCardPoints | null
 }
@@ -64,6 +69,8 @@ export type WorkCardPoints = {
   section: number
   /** Open punten binnen de scope; null zonder scope (dan telt alles, `item_count`). */
   in_scope: number | null
+  /** Punten in een lopende aanvulling van een voorstel (de klant beslist nog); null zonder. */
+  pending?: number | null
 }
 
 export type WorkColumn = {
@@ -125,6 +132,11 @@ export type WorkCardDetail = WorkCard & {
   items: WorkCardItem[]
   /** Gekozen itemsleutels uit een voorstel (paginakaart); null = alle punten. */
   scope_keys?: string[] | null
+  /**
+   * Punten van deze kaart in een lopende aanvulling van een voorstel (concept, gedeeld, of een
+   * open vraag), buiten de scope. Na akkoord staan ze in `scope_keys`, anders komen ze terug als kans.
+   */
+  pending_keys?: string[]
   source_link: SourceLink | null
   done_by_name: string | null
   created_by_name: string | null
@@ -531,21 +543,23 @@ export function pointsInScope(card: Pick<WorkCard, "item_count" | "points">): nu
 
 /**
  * Subregel van een paginakaart: "3 verbeterpunten · 4 tekstvoorstellen · 2 herschreven secties",
- * of met een scope (uit een voorstel) "5 van 9 punten" (In voorstel: "… in het voorstel").
- * Leeg bij een andere kaart.
+ * of met een scope (uit een voorstel) "5 van 9 punten" (In voorstel: "… in het voorstel"). Bij een
+ * lopende aanvulling komt er "+1 in aanvulling" achter. Leeg bij een andere kaart.
  */
 export function cardPointsLine(card: Pick<WorkCard, "status" | "item_count" | "points">): string {
   const points = card.points
   if (!points) return ""
+  const pending = points.pending ?? 0
+  const extra = pending > 0 ? ` · +${pending} in aanvulling` : ""
   const inScope = pointsInScope(card)
   if (inScope !== null) {
-    return `${inScope} van ${card.item_count} punten${card.status === "voorstel" ? " in het voorstel" : ""}`
+    return `${inScope} van ${card.item_count} punten${card.status === "voorstel" ? " in het voorstel" : ""}${extra}`
   }
   const parts = POINT_GROUPS.filter((group) => points[group] > 0).map((group) => {
     const [one, many] = POINT_GROUP_UNITS[group]
     return `${points[group]} ${points[group] === 1 ? one : many}`
   })
-  return parts.join(" · ")
+  return parts.join(" · ") + extra
 }
 
 // --- Weergave -------------------------------------------------------------------------------

@@ -19,6 +19,15 @@ een fout alles terug voordat hij antwoordt. Klanten zijn team-globaal: geen eige
 - `POST   /{id}/items/{item_id}/points/{point_key}/resolve` (`{resolution}`): de vraag bij één
   punt. Na de laatste open vraag van het onderdeel verschuift de kaart (akkoordpunten → Te doen
   met die punten als scope, anders Kans).
+- `GET    /{id}/extend-options`, `POST /{id}/extend` (`{points: {item_id: [key]}, card_ids}`):
+  een beantwoord voorstel aanvullen met nieuwe punten van paginakaarten die al lopen en met
+  Kans-kaarten van dezelfde klant (een nieuwe ronde; zie `services/state.py`).
+- `POST   /{id}/withdraw-extension`: de aanvulling intrekken (terug naar de vorige ronde).
+
+Rondes: in ronde 2 en later liggen onderdelen en punten uit een eerdere ronde vast. Bewerken,
+punten kiezen, opnieuw schrijven en verwijderen gaan alleen over de huidige ronde; de keuzes over
+eerdere punten blijven staan. Het hele voorstel verwijderen kan dan alleen als het beantwoord is
+(eerst de aanvulling intrekken).
 
 Paginakaart (bron `site_changes`): bij het aanmaken krijgt de kaart als scope alle punten die er
 dan op staan (`WorkItem.scope_keys`), zodat nieuwe punten er niet ongemerkt bij komen; een
@@ -43,8 +52,20 @@ from app.core.dependencies import require_user_id
 from app.db.models import CustomerWebsite, Proposal, ProposalItem as ProposalItemRow, WorkItem
 from app.db.session import get_db
 from app.features.monthly_report.services.periods import today_local
-from app.features.proposals.mappers import load_items, to_detail, to_summaries
+from app.features.proposals.mappers import (
+    available_points,
+    category_label,
+    category_of,
+    load_items,
+    to_detail,
+    to_summaries,
+)
 from app.features.proposals.schemas import (
+    ExtendBody,
+    ExtendCardOption,
+    ExtendOptions,
+    ExtendPageOption,
+    ExtendPointOption,
     ItemUpdate,
     OkResponse,
     PointsBody,
@@ -61,7 +82,6 @@ from app.features.proposals.services.state import (
     CHOICE_VRAAG,
     IMPACT_MAX,
     MAX_CARDS,
-    MAX_POINTS,
     POINT_FIELD_LIMITS,
     POINT_TEXT_FIELDS,
     RESOLUTIONS,
@@ -77,6 +97,7 @@ from app.features.proposals.services.state import (
 from app.features.work_queue.mappers import user_name_map
 from app.features.work_queue.services.actions import ActionError
 from app.features.work_queue.services.types import (
+    STATUS_DOING,
     STATUS_KANS,
     STATUS_REMOVED,
     STATUS_TODO,
@@ -125,11 +146,27 @@ MESSAGES: dict[str, str] = {
     "points_card_state": "De kaart staat niet meer In voorstel. Ververs het voorstel.",
     "points_empty": "Kies minstens één punt.",
     "points_unknown": "Een of meer punten staan niet (meer) op de kaart. Ververs het voorstel.",
-    "points_too_many": f"Een onderdeel kan hooguit {MAX_POINTS} punten bevatten.",
     "points_format": "Geef de punten op als een lijst.",
     "point_missing": "Een punt staat niet (meer) in de tekst van dit onderdeel. Ververs het voorstel.",
     "point_label_empty": "Geef het punt een naam.",
     "item_rewrite_state": "Opnieuw schrijven kan alleen bij een voorstel dat klaar is en niet gedeeld.",
+    "locked_item": "Dit onderdeel is eerder met de klant afgesproken en kan niet meer worden gewijzigd.",
+    "locked_point": "Dit punt is eerder met de klant afgesproken en kan niet meer worden gewijzigd.",
+    "delete_extension": "Trek eerst de aanvulling in.",
+    "last_new_item": "Dit is het laatste nieuwe onderdeel. Trek dan de aanvulling in.",
+    "extend_state": "Punten toevoegen kan alleen bij een voorstel waarop de klant heeft gereageerd.",
+    "extend_questions": "Handel eerst de vragen van de klant af.",
+    "extend_empty": "Kies minstens één punt of kans om toe te voegen.",
+    "extend_format": "Geef de punten op per onderdeel, als lijst.",
+    "extend_item": "Punten toevoegen kan alleen bij een pagina in het voorstel waarvan de kaart in Te doen "
+                   "of Bezig staat. Ververs het voorstel.",
+    "extend_points_unknown": "Een of meer punten staan niet (meer) op de kaart, of zitten al in het voorstel. "
+                             "Ververs het voorstel.",
+    "extend_card_in_proposal": "Een of meer kansen zaten al in dit voorstel. Maak er een nieuw voorstel voor.",
+    "extend_too_many": f"Een aanvulling kan hooguit {MAX_CARDS} onderdelen bevatten.",
+    "withdraw_state": "Er is geen aanvulling om in te trekken.",
+    "points_earlier_missing": "De punten die de klant eerder heeft afgesproken blijven in het onderdeel. "
+                              "Ververs het voorstel.",
 }
 
 POINT_FIELD_LABELS: dict[str, str] = {
@@ -232,6 +269,17 @@ def _detail(db: Session, proposal_id: str) -> ProposalDetail:
     return to_detail(db, _get_proposal(db, proposal_id))
 
 
+def _current_items(proposal: Proposal, items: list[ProposalItemRow]) -> list[ProposalItemRow]:
+    """De onderdelen van de huidige ronde (in ronde 1: alle)."""
+    return [item for item in items if not state.is_item_locked(proposal, item)]
+
+
+def _require_current(proposal: Proposal, item: ProposalItemRow) -> None:
+    """409 bij een onderdeel uit een eerdere ronde."""
+    if state.is_item_locked(proposal, item):
+        raise HTTPException(status_code=409, detail=MESSAGES["locked_item"])
+
+
 # --- controleren --------------------------------------------------------------------
 
 
@@ -301,18 +349,26 @@ def _point_text(field: str, value: Any) -> str:
     return value
 
 
-def _point_updates(item: ProposalItemRow, value: Any) -> list[dict[str, str]]:
-    """Nieuwe `points` na het bewerken: alleen bestaande sleutels, alleen meegestuurde velden."""
+def _point_updates(item: ProposalItemRow, value: Any) -> list[dict[str, Any]]:
+    """Nieuwe `points` na het bewerken: alleen bestaande sleutels, alleen meegestuurde velden.
+    Een punt uit een eerdere ronde verandert niet (409 als er iets anders voor wordt gestuurd)."""
     if not isinstance(value, list):
         raise HTTPException(status_code=422, detail=MESSAGES["points_format"])
     current = state.clean_points(item.points) or []
     by_key = {point["key"]: dict(point) for point in current}
+    earlier = set(state.earlier_point_keys(item))
     for change in value:
         if not isinstance(change, dict) or not isinstance(change.get("key"), str):
             raise HTTPException(status_code=422, detail=MESSAGES["points_format"])
         point = by_key.get(change["key"])
         if point is None:
             raise HTTPException(status_code=422, detail=MESSAGES["point_missing"])
+        if point["key"] in earlier:
+            # De frontend mag de hele lijst terugsturen; alleen een echte wijziging is een fout.
+            if any(field in change and change[field] is not None and change[field] != point[field]
+                   for field in POINT_TEXT_FIELDS):
+                raise HTTPException(status_code=409, detail=MESSAGES["locked_point"])
+            continue
         for field in POINT_TEXT_FIELDS:
             if field not in change:
                 continue
@@ -335,11 +391,29 @@ def _point_keys(value: Any, card: WorkItem) -> list[str]:
     keys = list(dict.fromkeys(key.strip() for key in value))
     if not keys:
         raise HTTPException(status_code=422, detail=MESSAGES["points_empty"])
-    if len(keys) > MAX_POINTS:
-        raise HTTPException(status_code=422, detail=MESSAGES["points_too_many"])
     on_card = set(state.card_point_keys(card))
     if any(key not in on_card for key in keys):
         raise HTTPException(status_code=422, detail=MESSAGES["points_unknown"])
+    return keys
+
+
+def _extension_point_keys(value: Any, card: WorkItem, earlier: list[str]) -> list[str]:
+    """Gekozen punten van een aangevuld onderdeel: alle eerdere punten (of geen ervan; dan vullen
+    we ze aan) plus minstens één nieuw punt dat op de kaart staat."""
+    if not isinstance(value, list) or any(not isinstance(key, str) or not key.strip() for key in value):
+        raise HTTPException(status_code=422, detail=MESSAGES["points_format"])
+    sent = list(dict.fromkeys(key.strip() for key in value))
+    earlier_set = set(earlier)
+    sent_earlier = [key for key in sent if key in earlier_set]
+    if sent_earlier and len(sent_earlier) != len(earlier_set):
+        raise HTTPException(status_code=422, detail=MESSAGES["points_earlier_missing"])
+    new_keys = [key for key in sent if key not in earlier_set]
+    if not new_keys:
+        raise HTTPException(status_code=422, detail=MESSAGES["points_empty"])
+    on_card = set(state.card_point_keys(card))
+    if any(key not in on_card for key in new_keys):
+        raise HTTPException(status_code=422, detail=MESSAGES["points_unknown"])
+    keys = [*earlier, *new_keys]
     return keys
 
 
@@ -462,14 +536,17 @@ def delete_proposal(
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    """Kan in elke status. Kaarten van open onderdelen die nog In voorstel staan gaan terug
-    naar Kans (zonder notitieregel); de rest blijft staan."""
+    """Kan in elke status (in ronde 2 en later alleen als het voorstel beantwoord is: trek
+    anders eerst de aanvulling in). Kaarten van open onderdelen die nog In voorstel staan gaan
+    terug naar Kans (zonder notitieregel); de rest blijft staan."""
     proposal = _get_proposal(db, proposal_id)
+    if state.round_of(proposal.round) > 1 and proposal.status != STATUS_ANSWERED:
+        raise HTTPException(status_code=409, detail=MESSAGES["delete_extension"])
     now = _now()
     try:
         items = load_items(db, proposal_id)
         for item in items:
-            if state.is_item_open(proposal.status, item):
+            if state.is_item_open(proposal, item):
                 state.move_from_proposal(db, item.work_item_id, STATUS_KANS, None, user_id=user_id, now=now)
         db.query(ProposalItemRow).filter(ProposalItemRow.proposal_id == proposal_id).delete(
             synchronize_session=False)
@@ -486,22 +563,36 @@ def rewrite_proposal(
     _user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    """Terug naar `writing`: keuzes gewist, de taak overschrijft alle teksten."""
-    _get_proposal(db, proposal_id)
+    """Terug naar `writing`: keuzes gewist, de taak overschrijft alle teksten. In ronde 2 en later
+    alleen de onderdelen (en bij een aangevuld onderdeel de punten) van de huidige ronde; de
+    inleiding blijft dan staan."""
+    proposal = _get_proposal(db, proposal_id)
     _require_claude()
     now = _now()
+    extension = state.round_of(proposal.round) > 1
+    item_ids: list[str] | None = None
     try:
         state.set_status(
             db, proposal_id, (STATUS_CONCEPT, STATUS_FAILED),
             {"status": STATUS_WRITING, "error_message": None, "warning": None},
             now=now, message=MESSAGES["rewrite_state"],
         )
-        db.query(ProposalItemRow).filter(ProposalItemRow.proposal_id == proposal_id).update(
-            {**state.CLEARED_CHOICE_VALUES, "updated_at": now}, synchronize_session=False)
+        if extension:
+            current = _current_items(proposal, load_items(db, proposal_id))
+            for item in current:
+                state.clear_choices(item, proposal.round, now=now)
+            item_ids = [item.id for item in current]
+            db.flush()
+        else:
+            db.query(ProposalItemRow).filter(ProposalItemRow.proposal_id == proposal_id).update(
+                {**state.CLEARED_CHOICE_VALUES, "updated_at": now}, synchronize_session=False)
         db.commit()
     except _HANDLED as exc:
         raise _fail(db, exc) from exc
-    _enqueue_or_fail(db, proposal_id)
+    if extension:
+        _enqueue_or_fail(db, proposal_id, item_ids or None)
+    else:
+        _enqueue_or_fail(db, proposal_id)
     return _detail(db, proposal_id)
 
 
@@ -531,7 +622,7 @@ def share_proposal(
     if proposal.status != STATUS_CONCEPT:
         raise HTTPException(status_code=409, detail=MESSAGES["share_state"])
     reply_by = _reply_by(payload.reply_by, today=today_local(now)) or state.default_reply_by(now)
-    items = load_items(db, proposal_id)
+    items = _current_items(proposal, load_items(db, proposal_id))
     if not items or any(not (item.title or "").strip() or not (item.description or "").strip() for item in items):
         raise HTTPException(status_code=422, detail=MESSAGES["share_incomplete"])
     try:
@@ -561,6 +652,7 @@ def update_item(
     item = _get_item(db, proposal, item_id)
     if proposal.status != STATUS_CONCEPT:
         raise HTTPException(status_code=409, detail=MESSAGES["edit_state"])
+    _require_current(proposal, item)
     new_points = _point_updates(item, payload.points) if "points" in payload.model_fields_set else None
 
     values: dict[str, str] = {}
@@ -585,11 +677,7 @@ def update_item(
             setattr(item, field, value)
         if new_points is not None:
             item.points = new_points
-        item.choice = None
-        item.comment = None
-        item.chosen_at = None
-        item.point_choices = None
-        item.updated_at = now
+        state.clear_choices(item, proposal.round, now=now)
         db.flush()
         db.commit()
     except _HANDLED as exc:
@@ -607,29 +695,35 @@ def update_item_points(
 ):
     """De gekozen punten van een onderdeel met een paginakaart; alleen bij `concept`. De kaart
     krijgt dezelfde scope en het onderdeel verliest de keuze van de klant. De teksten blijven
-    staan tot "opnieuw schrijven" (`points_changed` in het antwoord)."""
+    staan tot "opnieuw schrijven" (`points_changed` in het antwoord).
+
+    Aanvulling (het onderdeel heeft punten uit een eerdere ronde): alleen de nieuwe punten zijn te
+    kiezen. `point_keys` bevat alle eerdere punten plus de nieuwe, of alleen de nieuwe (de eerdere
+    komen er dan vanzelf bij); een deel van de eerdere weglaten geeft 422. De scope van de lopende
+    kaart verandert niet: dat gebeurt pas na het akkoord van de klant."""
     proposal = _get_proposal(db, proposal_id)
     item = _get_item(db, proposal, item_id)
     if proposal.status != STATUS_CONCEPT:
         raise HTTPException(status_code=409, detail=MESSAGES["edit_state"])
+    _require_current(proposal, item)
     card = db.get(WorkItem, item.work_item_id) if item.work_item_id else None
     if not state.is_page_card(card):
         raise HTTPException(status_code=422, detail=MESSAGES["points_card"])
-    if card.status != state.STATUS_VOORSTEL:
+    earlier = state.earlier_point_keys(item)
+    allowed_status = state.RUNNING_CARD_STATUSES if earlier else (state.STATUS_VOORSTEL,)
+    if card.status not in allowed_status:
         raise HTTPException(status_code=409, detail=MESSAGES["points_card_state"])
-    keys = _point_keys(payload.point_keys, card)
+    keys = _extension_point_keys(payload.point_keys, card, earlier) if earlier else _point_keys(
+        payload.point_keys, card)
 
     now = _now()
     try:
         state.guard_status(db, proposal_id, (STATUS_CONCEPT,), now=now, message=MESSAGES["edit_state"])
         item.point_keys = keys
-        item.choice = None
-        item.comment = None
-        item.chosen_at = None
-        item.point_choices = None
-        item.updated_at = now
-        card.scope_keys = list(keys)
-        card.updated_at = now
+        state.clear_choices(item, proposal.round, now=now)
+        if not earlier:
+            card.scope_keys = list(keys)
+            card.updated_at = now
         db.flush()
         db.commit()
     except _HANDLED as exc:
@@ -649,6 +743,7 @@ def rewrite_item(
     De inleiding en de andere onderdelen blijven staan. Alleen bij `concept`."""
     proposal = _get_proposal(db, proposal_id)
     item = _get_item(db, proposal, item_id)
+    _require_current(proposal, item)
     _require_claude()
     now = _now()
     try:
@@ -657,8 +752,8 @@ def rewrite_item(
             {"status": STATUS_WRITING, "error_message": None},
             now=now, message=MESSAGES["item_rewrite_state"],
         )
-        db.query(ProposalItemRow).filter(ProposalItemRow.id == item.id).update(
-            {**state.CLEARED_CHOICE_VALUES, "updated_at": now}, synchronize_session=False)
+        state.clear_choices(item, proposal.round, now=now)
+        db.flush()
         db.commit()
     except _HANDLED as exc:
         raise _fail(db, exc) from exc
@@ -674,19 +769,28 @@ def delete_item(
     db: Session = Depends(get_db),
 ):
     """Onderdeel eruit (bij `concept` of `failed`, niet het laatste). Staat de kaart nog In
-    voorstel, dan gaat hij terug naar Kans; anders blijft hij staan."""
+    voorstel, dan gaat hij terug naar Kans; anders blijft hij staan. In ronde 2 en later alleen
+    een onderdeel van de huidige ronde; bij een aangevuld onderdeel gaan alleen de nieuwe punten
+    eruit (het onderdeel gaat terug naar de stand van vóór de aanvulling)."""
     proposal = _get_proposal(db, proposal_id)
     item = _get_item(db, proposal, item_id)
     if proposal.status not in (STATUS_CONCEPT, STATUS_FAILED):
         raise HTTPException(status_code=409, detail=MESSAGES["remove_state"])
-    if db.query(ProposalItemRow).filter(ProposalItemRow.proposal_id == proposal_id).count() <= 1:
-        raise HTTPException(status_code=409, detail=MESSAGES["last_item"])
+    _require_current(proposal, item)
+    extension = state.round_of(proposal.round) > 1
+    if len(_current_items(proposal, load_items(db, proposal_id))) <= 1:
+        raise HTTPException(status_code=409, detail=MESSAGES["last_new_item" if extension else "last_item"])
     now = _now()
     try:
         state.guard_status(db, proposal_id, (STATUS_CONCEPT, STATUS_FAILED), now=now,
                            message=MESSAGES["remove_state"])
-        state.move_from_proposal(db, item.work_item_id, STATUS_KANS, None, user_id=user_id, now=now)
-        db.query(ProposalItemRow).filter(ProposalItemRow.id == item.id).delete(synchronize_session=False)
+        _, snapshots = state.previous_round_values(proposal) if extension else (None, {})
+        if state.earlier_point_keys(item) or item.id in snapshots:
+            state.restore_item(item, snapshots.get(item.id), now=now)
+            db.flush()
+        else:
+            state.move_from_proposal(db, item.work_item_id, STATUS_KANS, None, user_id=user_id, now=now)
+            db.query(ProposalItemRow).filter(ProposalItemRow.id == item.id).delete(synchronize_session=False)
         db.commit()
     except _HANDLED as exc:
         raise _fail(db, exc) from exc
@@ -734,7 +838,7 @@ def resolve_item(
         else:
             user_name = user_name_map(db, {user_id}).get(user_id) or "onbekend"
             state.move_from_proposal(
-                db, item.work_item_id, STATUS_KANS, state.note_line_resolved_rejected(proposal, user_name),
+                db, item.work_item_id, STATUS_KANS, state.note_line_resolved_rejected(proposal, user_name, now=now),
                 user_id=user_id, now=now,
             )
         db.query(Proposal).filter(Proposal.id == proposal_id).update({"updated_at": now}, synchronize_session=False)
@@ -799,9 +903,224 @@ def _resolve_points(
         db.flush()
         if done:
             user_name = user_name_map(db, {user_id}).get(user_id) or "onbekend"
-            state.settle_page_item(db, row, state.note_line_resolved_rejected(proposal, user_name),
+            state.settle_page_item(db, row, state.note_line_resolved_rejected(proposal, user_name, now=now),
                                    user_id=user_id, now=now)
         db.commit()
     except _HANDLED as exc:
         raise _fail(db, exc) from exc
     return _detail(db, proposal.id)
+
+
+# --- aanvullen (nieuwe ronde) -------------------------------------------------------
+
+# Een paginaonderdeel kan nieuwe punten krijgen als zijn kaart in Te doen of Bezig staat.
+EXTEND_CARD_STATUSES: tuple[str, ...] = (STATUS_TODO, STATUS_DOING)
+
+
+def _cards_of(db: Session, items: list[ProposalItemRow]) -> dict[str, WorkItem]:
+    ids = sorted({item.work_item_id for item in items if item.work_item_id})
+    return {card.id: card for card in db.query(WorkItem).filter(WorkItem.id.in_(ids)).all()} if ids else {}
+
+
+def _keys_in_item(item: ProposalItemRow, card: WorkItem | None) -> set[str]:
+    """De punten die al in het onderdeel zitten (gekozen of in de tekst)."""
+    return set(state.effective_point_keys(item, card) or []) | set(state.item_point_keys(item) or [])
+
+
+def _extendable(item: ProposalItemRow, card: WorkItem | None) -> bool:
+    return state.is_page_card(card) and card.status in EXTEND_CARD_STATUSES
+
+
+@router.get("/{proposal_id}/extend-options", response_model=ExtendOptions)
+def extend_options(
+    proposal_id: str,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Wat er bij een aanvulling kan: per pagina in het voorstel (kaart in Te doen of Bezig) de
+    punten op de kaart die nog niet in het onderdeel zitten, plus de punten waarmee de klant
+    eerder niet akkoord ging en die nog buiten de scope van de kaart vallen (`previously_rejected`,
+    opnieuw voor te leggen), en de Kans-kaarten van de klant die niet in een open voorstel (en
+    niet al in dit voorstel) zitten."""
+    proposal = _get_proposal(db, proposal_id)
+    items = load_items(db, proposal_id)
+    cards = _cards_of(db, items)
+    pages: list[ExtendPageOption] = []
+    for item in items:
+        card = cards.get(item.work_item_id) if item.work_item_id else None
+        if not _extendable(item, card):
+            continue
+        taken = _keys_in_item(item, card)
+        rejected = set(state.rejected_point_keys(item, card))
+        options = [ExtendPointOption(**option.model_dump(), previously_rejected=option.key in rejected)
+                   for option in available_points(card) or [] if option.key not in taken or option.key in rejected]
+        if options:
+            pages.append(ExtendPageOption(item_id=item.id, title=item.title or card.title or "", points=options))
+
+    in_proposal = {item.work_item_id for item in items if item.work_item_id}
+    kans = (
+        db.query(WorkItem)
+        .filter(WorkItem.customer_website_id == proposal.customer_website_id, WorkItem.status == STATUS_KANS)
+        .order_by(WorkItem.created_at.desc(), WorkItem.id)
+        .all()
+    )
+    busy = state.cards_in_open_items(db, [card.id for card in kans])
+    return ExtendOptions(
+        pages=pages,
+        cards=[ExtendCardOption(id=card.id, title=card.title or "", category=category_of(card.kind),
+                                category_label=category_label(card.kind), is_page_card=state.is_page_card(card))
+               for card in kans if card.id not in busy and card.id not in in_proposal],
+    )
+
+
+def _extend_points(value: Any) -> dict[str, list[str]]:
+    """`points` uit de body: onderdeel-id → lijst sleutels; lege lijsten vallen weg."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=422, detail=MESSAGES["extend_format"])
+    result: dict[str, list[str]] = {}
+    for item_id, keys in value.items():
+        if not isinstance(item_id, str) or not isinstance(keys, list) or any(
+                not isinstance(key, str) or not key.strip() for key in keys):
+            raise HTTPException(status_code=422, detail=MESSAGES["extend_format"])
+        cleaned = list(dict.fromkeys(key.strip() for key in keys))
+        if cleaned:
+            result[item_id] = cleaned
+    return result
+
+
+@router.post("/{proposal_id}/extend", response_model=ProposalDetail)
+def extend_proposal(
+    proposal_id: str,
+    payload: ExtendBody,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Een beantwoord voorstel aanvullen (nieuwe ronde): nieuwe punten bij pagina's in het
+    voorstel (kaart in Te doen of Bezig) en Kans-kaarten van dezelfde klant als nieuwe
+    onderdelen. De huidige ronde gaat naar `rounds`, de ronde +1, status `writing`; Claude
+    schrijft alleen de onderdelen (en punten) van de nieuwe ronde. Eerdere keuzes blijven.
+
+    Een punt waarmee de klant eerder niet akkoord ging (en dat nog buiten de scope van de kaart
+    valt) kan opnieuw mee: het gaat naar de nieuwe ronde, alleen zijn keuze wordt gewist en Claude
+    schrijft het opnieuw. Intrekken zet het terug met de oude ronde, tekst en keuze."""
+    proposal = _get_proposal(db, proposal_id)
+    _require_claude()
+    points = _extend_points(payload.points)
+    card_ids = _card_ids(payload.card_ids) if payload.card_ids not in (None, []) else []
+    if not points and not card_ids:
+        raise HTTPException(status_code=422, detail=MESSAGES["extend_empty"])
+    if proposal.status != STATUS_ANSWERED:
+        raise HTTPException(status_code=409, detail=MESSAGES["extend_state"])
+
+    items = load_items(db, proposal_id)
+    if any(state.is_item_open(proposal, item) or state.open_question_keys(item) for item in items):
+        raise HTTPException(status_code=409, detail=MESSAGES["extend_questions"])
+    by_id = {item.id: item for item in items}
+    cards = _cards_of(db, items)
+    for item_id, keys in points.items():
+        item = by_id.get(item_id)
+        if item is None:
+            raise HTTPException(status_code=422, detail=MESSAGES["item_not_found"])
+        card = cards.get(item.work_item_id) if item.work_item_id else None
+        if not _extendable(item, card):
+            raise HTTPException(status_code=409, detail=MESSAGES["extend_item"])
+        on_card = set(state.card_point_keys(card))
+        taken = _keys_in_item(item, card) - set(state.rejected_point_keys(item, card))
+        if any(key not in on_card or key in taken for key in keys):
+            raise HTTPException(status_code=422, detail=MESSAGES["extend_points_unknown"])
+    if len(points) + len(card_ids) > MAX_CARDS:
+        raise HTTPException(status_code=422, detail=MESSAGES["extend_too_many"])
+    if card_ids:
+        if any(card.id in card_ids for card in cards.values()):
+            raise HTTPException(status_code=409, detail=MESSAGES["extend_card_in_proposal"])
+        _check_cards(db, proposal.customer_website_id, card_ids)
+
+    now = _now()
+    number = state.round_of(proposal.round) + 1
+    new_item_ids: list[str] = []
+    try:
+        # Zet het voorstel vast tot de commit; alleen vanaf `answered`.
+        state.guard_status(db, proposal_id, (STATUS_ANSWERED,), now=now, message=MESSAGES["extend_state"])
+        locked = load_items(db, proposal_id)
+        if any(state.is_item_open(proposal, item) or state.open_question_keys(item) for item in locked):
+            raise ProposalError(409, MESSAGES["extend_questions"])
+        by_id = {item.id: item for item in locked}
+        # Eerder afgewezen punten die opnieuw worden voorgelegd (per onderdeel).
+        reopen: dict[str, list[str]] = {}
+        for item_id, keys in points.items():
+            rejected = set(state.rejected_point_keys(by_id[item_id], cards.get(by_id[item_id].work_item_id)))
+            reopen[item_id] = [key for key in keys if key in rejected]
+        snapshots = {item_id: state.item_snapshot(by_id[item_id], reopen[item_id]) for item_id in points}
+        rounds = [entry for entry in (proposal.rounds if isinstance(proposal.rounds, list) else [])
+                  if isinstance(entry, dict)]
+        rounds.append(state.round_entry(proposal, snapshots))
+        for item_id, keys in points.items():
+            item = by_id[item_id]
+            state.start_item_round(item, number, keys, cards.get(item.work_item_id), now=now)
+            state.reopen_points(item, reopen[item_id], number, now=now)
+            new_item_ids.append(item.id)
+        if card_ids:
+            claimed = state.claim_cards(db, proposal.customer_website_id, card_ids, now=now)
+            position = max([int(item.position or 0) for item in locked] or [0])
+            for card in claimed:
+                if state.is_page_card(card):
+                    card.scope_keys = state.card_point_keys(card) or None
+                position += 1
+                item_id = str(uuid.uuid4())
+                db.add(ProposalItemRow(
+                    id=item_id, proposal_id=proposal_id, work_item_id=card.id, position=position,
+                    category=card.kind, title=(card.title or "")[:TITLE_MAX], card_fingerprint=card.fingerprint,
+                    round=number, created_at=now, updated_at=now,
+                ))
+                new_item_ids.append(item_id)
+        state.set_status(
+            db, proposal_id, (STATUS_ANSWERED,),
+            {"status": STATUS_WRITING, "round": number, "rounds": rounds, "shared_at": None, "reply_by": None,
+             "submitted_at": None, "submitted_name": None, "error_message": None, "warning": None},
+            now=now, message=MESSAGES["extend_state"],
+        )
+        db.flush()
+        db.commit()
+    except _HANDLED as exc:
+        raise _fail(db, exc) from exc
+
+    _enqueue_or_fail(db, proposal_id, new_item_ids)
+    return _detail(db, proposal_id)
+
+
+@router.post("/{proposal_id}/withdraw-extension", response_model=ProposalDetail)
+def withdraw_extension(
+    proposal_id: str,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """De aanvulling intrekken (ronde 2 of later, status writing, concept, shared of failed):
+    nieuwe onderdelen eruit (hun kaarten terug naar Kans als ze nog In voorstel staan), nieuwe
+    punten eruit bij aangevulde onderdelen (met hun keuzes), en het voorstel terug naar de vorige
+    ronde: `answered`, met de datums en naam van toen."""
+    proposal = _get_proposal(db, proposal_id)
+    allowed = (STATUS_WRITING, STATUS_CONCEPT, STATUS_SHARED, STATUS_FAILED)
+    if state.round_of(proposal.round) <= 1 or proposal.status not in allowed:
+        raise HTTPException(status_code=409, detail=MESSAGES["withdraw_state"])
+    now = _now()
+    try:
+        # Zet het voorstel vast tot de commit, zodat de klant intussen niets meer opslaat.
+        state.guard_status(db, proposal_id, allowed, now=now, message=MESSAGES["withdraw_state"])
+        db.refresh(proposal)
+        if state.round_of(proposal.round) <= 1:
+            raise ProposalError(409, MESSAGES["withdraw_state"])
+        values, snapshots = state.previous_round_values(proposal)
+        for item in _current_items(proposal, load_items(db, proposal_id)):
+            if state.earlier_point_keys(item) or item.id in snapshots:
+                state.restore_item(item, snapshots.get(item.id), now=now)
+            else:
+                state.move_from_proposal(db, item.work_item_id, STATUS_KANS, None, user_id=user_id, now=now)
+                db.query(ProposalItemRow).filter(ProposalItemRow.id == item.id).delete(synchronize_session=False)
+        db.flush()
+        state.set_status(db, proposal_id, allowed, values, now=now, message=MESSAGES["withdraw_state"])
+        db.commit()
+    except _HANDLED as exc:
+        raise _fail(db, exc) from exc
+    return _detail(db, proposal_id)

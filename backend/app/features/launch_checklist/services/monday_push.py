@@ -61,6 +61,7 @@ from app.features.launch_checklist.services.checklist_view import (
     merged_golive_checklist,
     merged_quarterly_checklist,
 )
+from app.features.launch_checklist.services.content_rebuild import effective_value
 from app.features.launch_checklist.services.geo_checklist import ITEMS
 from app.features.launch_checklist.services.golive_checklist import MONITOR_PHASE
 from app.features.launch_checklist.services.golive_checklist import PHASE as GOLIVE_PHASE
@@ -325,7 +326,7 @@ def suggestions_html(db: Session, issue: LaunchScanIssue) -> str:
             parts.append(f"<p><u>{html.escape(row.title)}</u></p>")
         if row.current_value:
             parts.append(_p("Huidig", row.current_value))
-        parts.append(_p("Voorstel", row.proposed_value))
+        parts.append(_p("Voorstel", effective_value(row)))
         if row.rationale:
             parts.append(_p("Waarom", row.rationale))
     return "".join(parts)

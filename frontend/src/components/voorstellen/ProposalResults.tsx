@@ -5,13 +5,22 @@
 // afhandeling van een Vraag) en de specialist. Een onderdeel met punten (pagina) heeft onder zijn
 // regel een regel per punt met de keuze, de opmerking en de afhandeling van een vraag per punt.
 // Het interne scherm toont dit bij status `answered` en voert `onResolve`/`onResolvePoint` uit.
+// Bij een aanvulling (ronde 2 of later) staat er een tabel per ronde met een kop (datum en naam);
+// de huidige ronde bovenaan, de tegels tellen alleen de huidige ronde.
 
 import { Fragment } from "react"
 import { Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ChoicePill } from "@/components/voorstellen/client/ProposalItemCard"
-import { pointOutcome, pointsAgreedText, type ProposalDetail, type ProposalPointText } from "@/lib/proposals"
+import {
+  pointOutcome,
+  proposalRound,
+  roundOf,
+  type ProposalChoice,
+  type ProposalDetail,
+  type ProposalPointText,
+} from "@/lib/proposals"
 import { STATUS_LABELS } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
@@ -136,24 +145,118 @@ function hasPoints(item: Item): item is Item & { points: ProposalPointText[] } {
   return Array.isArray(item.points) && item.points.length > 0
 }
 
+/** Eén regel in de tabel van een ronde: een onderdeel, bij punten alleen die van deze ronde. */
+type Row = { item: Item; points: ProposalPointText[] | null; choice: ProposalChoice | null }
+
+type RoundSection = {
+  round: number
+  sharedAt: string | null
+  submittedAt: string | null
+  submittedName: string | null
+  rows: Row[]
+}
+
+/** Samenvatting van de keuzes per punt (zelfde regel als de backend). */
+function summaryOf(points: ProposalPointText[]): ProposalChoice | null {
+  const choices = points.map((point) => point.choice ?? null)
+  if (choices.length === 0 || choices.some((choice) => !choice)) return null
+  if (choices.includes("vraag")) return "vraag"
+  return choices.includes("akkoord") ? "akkoord" : "niet_akkoord"
+}
+
+/** De onderdelen en punten verdeeld over de rondes; de huidige ronde eerst, daarna aflopend. */
+function roundSections(proposal: ProposalDetail): RoundSection[] {
+  const current = proposalRound(proposal)
+  const items = [...proposal.items].sort((a, b) => a.position - b.position)
+  const rows = new Map<number, Row[]>()
+  const add = (round: number, row: Row) => {
+    const list = rows.get(round)
+    if (list) list.push(row)
+    else rows.set(round, [row])
+  }
+  for (const item of items) {
+    if (hasPoints(item)) {
+      const byRound = new Map<number, ProposalPointText[]>()
+      for (const point of item.points) {
+        const round = Math.min(roundOf(point), current)
+        byRound.set(round, [...(byRound.get(round) ?? []), point])
+      }
+      for (const [round, points] of byRound) add(round, { item, points, choice: summaryOf(points) })
+    } else {
+      add(item.locked ? Math.min(roundOf(item), current) : current, { item, points: null, choice: item.choice })
+    }
+  }
+  return [...rows.entries()]
+    .sort(([a], [b]) => b - a)
+    .map(([round, list]) => {
+      const earlier = round === current ? null : proposal.rounds?.find((entry) => entry.round === round)
+      return {
+        round,
+        sharedAt: earlier ? earlier.shared_at : round === current ? proposal.shared_at : null,
+        submittedAt: earlier ? earlier.submitted_at : round === current ? proposal.submitted_at : null,
+        submittedName: earlier ? earlier.submitted_name : round === current ? proposal.submitted_name : null,
+        rows: list,
+      }
+    })
+}
+
+/** "Verstuurd 25 nov · beantwoord 27 nov 14:32 door Jan" */
+function metaText(sharedAt: string | null, submittedAt: string | null, submittedName: string | null): string {
+  const shared = dayMonth(sharedAt)
+  const answered = dayMonthTime(submittedAt)
+  const name = submittedName?.trim()
+  return [shared ? `Verstuurd ${shared}` : null, answered ? `beantwoord ${answered}${name ? ` door ${name}` : ""}` : null]
+    .filter(Boolean)
+    .join(" · ")
+}
+
+/** "3 van 5 punten akkoord" over de punten van deze regel (na contact meegeteld). */
+function agreedText(points: ProposalPointText[]): string {
+  const agreed = points.filter((point) => pointOutcome(point) === "akkoord").length
+  return `${agreed} van ${points.length} ${points.length === 1 ? "punt" : "punten"} akkoord`
+}
+
 function FollowUp({
-  item,
+  row,
   busy,
   onResolve,
 }: {
-  item: Item
+  row: Row
   busy: boolean
   onResolve: (itemId: string, resolution: Resolution) => void
 }) {
-  const page = hasPoints(item)
-  if (item.choice === "vraag" && !item.resolved_at) {
-    if (page) {
+  const { item, points } = row
+  if (points) {
+    const open = points.some((point) => point.choice === "vraag" && !point.resolution)
+    if (open) {
       return (
         <p className="text-muted-foreground">
           Handel de vragen per punt af. Daarna gaat de kaart met de akkoordpunten naar Te doen.
         </p>
       )
     }
+    if (row.choice === "vraag") {
+      const by = item.resolved_by_name?.trim()
+      const at = dayMonthTime(item.resolved_at)
+      return (
+        <div className="space-y-0.5">
+          <p className="font-medium">Vragen afgehandeld</p>
+          {(by || at) && (
+            <p className="text-xs text-muted-foreground">
+              Vastgelegd{by ? ` door ${by}` : ""}
+              {at ? ` · ${at}` : ""}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">Kaart: {cardLocation(item)}</p>
+        </div>
+      )
+    }
+    return <span className={cn(!item.card && "text-muted-foreground")}>{cardLocation(item)}</span>
+  }
+
+  if (item.done) return <span className="font-medium">Doorgevoerd</span>
+
+  if (item.choice === "vraag" && !item.resolved_at) {
     return <ResolveButtons label={item.title} busy={busy} onResolve={(resolution) => onResolve(item.id, resolution)} />
   }
 
@@ -162,7 +265,7 @@ function FollowUp({
     const at = dayMonthTime(item.resolved_at)
     return (
       <div className="space-y-0.5">
-        <p className="font-medium">{page ? "Vragen afgehandeld" : RESOLUTION_LABELS[item.resolution]}</p>
+        <p className="font-medium">{RESOLUTION_LABELS[item.resolution]}</p>
         {(by || at) && (
           <p className="text-xs text-muted-foreground">
             Vastgelegd{by ? ` door ${by}` : ""}
@@ -198,6 +301,7 @@ function PointFollowUp({
       />
     )
   }
+  if (point.done) return <span className="font-medium">Doorgevoerd</span>
   const outcome = pointOutcome(point)
   if (!outcome) return dash
   const text = outcome === "akkoord" ? "Gaat mee in de opdracht" : "Komt terug als kans"
@@ -215,23 +319,18 @@ function PointFollowUp({
 }
 
 export function ProposalResults({ proposal, busyId, onResolve, onResolvePoint }: Props) {
-  const items = [...proposal.items].sort((a, b) => a.position - b.position)
+  const sections = roundSections(proposal)
+  const multiple = sections.length > 1
+  // De tegels tellen de huidige ronde (bij een voorstel zonder aanvulling: alles).
+  const currentRows = sections[0]?.rows ?? []
   const counts = { akkoord: 0, niet_akkoord: 0, vraag: 0 }
-  for (const item of items) if (item.choice) counts[item.choice] += 1
+  for (const row of currentRows) if (row.choice) counts[row.choice] += 1
 
-  const shared = dayMonth(proposal.shared_at)
-  const answered = dayMonthTime(proposal.submitted_at)
-  const name = proposal.submitted_name?.trim()
-  const meta = [
-    shared ? `Verstuurd ${shared}` : null,
-    answered ? `beantwoord ${answered}${name ? ` door ${name}` : ""}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ")
+  const meta = metaText(proposal.shared_at, proposal.submitted_at, proposal.submitted_name)
 
   return (
     <div className="flex flex-col gap-4">
-      {meta && <p className="text-[13px] text-muted-foreground">{meta}</p>}
+      {meta && !multiple && <p className="text-[13px] text-muted-foreground">{meta}</p>}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile label="Akkoord" value={String(counts.akkoord)} tone="text-green-700 dark:text-green-400" />
@@ -239,110 +338,150 @@ export function ProposalResults({ proposal, busyId, onResolve, onResolvePoint }:
         <Tile label="Niet akkoord" value={String(counts.niet_akkoord)} tone="text-red-700 dark:text-red-400" />
         <Tile label="Reactietijd" value={responseTime(proposal.shared_at, proposal.submitted_at)} />
       </div>
+      {multiple && (
+        <p className="-mt-1 text-xs text-muted-foreground">De tellers gaan over de laatste ronde.</p>
+      )}
 
-      <section
-        aria-labelledby="voorstel-reacties-titel"
-        className="flex flex-col gap-4 rounded-xl border bg-card px-6 py-5"
-      >
-        <h2 id="voorstel-reacties-titel" className="text-base font-semibold">
-          Per onderdeel: keuze en vervolg
+      {sections.map((section, sectionIndex) => (
+        <RoundTable
+          key={section.round}
+          section={section}
+          title={
+            multiple
+              ? `Ronde ${section.round}${section.round > 1 ? " (aanvulling)" : ""}: keuze en vervolg`
+              : "Per onderdeel: keuze en vervolg"
+          }
+          meta={multiple ? metaText(section.sharedAt, section.submittedAt, section.submittedName) : ""}
+          footer={sectionIndex === sections.length - 1}
+          busyId={busyId}
+          onResolve={onResolve}
+          onResolvePoint={onResolvePoint}
+        />
+      ))}
+    </div>
+  )
+}
+
+function RoundTable({
+  section,
+  title,
+  meta,
+  footer,
+  busyId,
+  onResolve,
+  onResolvePoint,
+}: {
+  section: RoundSection
+  title: string
+  meta: string
+  /** "Vastgelegd" onder de laatste tabel. */
+  footer: boolean
+  busyId: string | null
+  onResolve: (itemId: string, resolution: Resolution) => void
+  onResolvePoint: (itemId: string, pointKey: string, resolution: Resolution) => void
+}) {
+  const titleId = `voorstel-reacties-ronde-${section.round}`
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-4 rounded-xl border bg-card px-6 py-5">
+      <div className="space-y-0.5">
+        <h2 id={titleId} className="text-base font-semibold">
+          {title}
         </h2>
+        {meta && <p className="text-[13px] text-muted-foreground">{meta}</p>}
+      </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] table-fixed text-[13px]">
-            <colgroup>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[880px] table-fixed text-[13px]">
+          <colgroup>
+            {COLUMNS.map((column) => (
+              <col key={column.label} style={column.width ? { width: column.width } : undefined} />
+            ))}
+          </colgroup>
+          <thead>
+            <tr>
               {COLUMNS.map((column) => (
-                <col key={column.label} style={column.width ? { width: column.width } : undefined} />
+                <th
+                  key={column.label}
+                  scope="col"
+                  className="bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
+                >
+                  {column.label}
+                </th>
               ))}
-            </colgroup>
-            <thead>
-              <tr>
-                {COLUMNS.map((column) => (
-                  <th
-                    key={column.label}
-                    scope="col"
-                    className="bg-muted p-2 text-left text-xs font-semibold text-muted-foreground first:rounded-l-md last:rounded-r-md"
-                  >
-                    {column.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item, index) => {
-                const page = hasPoints(item)
-                const agreed = page ? pointsAgreedText(item) : null
-                return (
-                  <Fragment key={item.id}>
-                    <tr className={cn(!page && "border-b last:border-b-0")}>
-                      <td className={cn(td, "text-muted-foreground tabular-nums")}>{index + 1}</td>
-                      <td className={cn(td, "break-words")}>
-                        <p className="font-semibold">{item.title}</p>
-                        {agreed && <p className="mt-0.5 text-xs text-muted-foreground">{agreed}</p>}
-                      </td>
-                      <td className={td}>
-                        <ChoicePill choice={item.choice} />
-                      </td>
-                      <td className={cn(td, "break-words whitespace-pre-line")}>
-                        {page ? (
-                          <span className="text-muted-foreground">Per punt hieronder</span>
-                        ) : item.comment?.trim() ? (
-                          <>&ldquo;{item.comment.trim()}&rdquo;</>
-                        ) : (
-                          dash
-                        )}
-                      </td>
-                      <td className={td}>
-                        <FollowUp item={item} busy={busyId === item.id} onResolve={onResolve} />
-                      </td>
-                      <td className={cn(td, "font-medium break-words")}>
-                        {item.card?.assignee_name?.trim() || dash}
-                      </td>
-                    </tr>
-                    {page &&
-                      item.points.map((point, pointIndex) => (
-                        <tr
-                          key={point.key}
-                          className={cn(
-                            "bg-muted/40",
-                            pointIndex === item.points.length - 1 && "border-b last:border-b-0"
-                          )}
-                        >
-                          <td className={cn(td, "py-2 text-right text-xs text-muted-foreground tabular-nums")}>
-                            {index + 1}.{pointIndex + 1}
-                          </td>
-                          <td className={cn(td, "py-2 break-words")}>{point.label}</td>
-                          <td className={cn(td, "py-2")}>
-                            <ChoicePill choice={point.choice ?? null} />
-                          </td>
-                          <td className={cn(td, "py-2 break-words whitespace-pre-line")}>
-                            {point.comment?.trim() ? <>&ldquo;{point.comment.trim()}&rdquo;</> : dash}
-                          </td>
-                          <td className={cn(td, "py-2")}>
-                            <PointFollowUp
-                              item={item}
-                              point={point}
-                              busy={busyId === pointBusyId(item.id, point.key)}
-                              onResolvePoint={onResolvePoint}
-                            />
-                          </td>
-                          <td className={cn(td, "py-2")} />
-                        </tr>
-                      ))}
-                  </Fragment>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+            </tr>
+          </thead>
+          <tbody>
+            {section.rows.map((row, index) => {
+              const { item } = row
+              const points = row.points
+              const agreed = points ? agreedText(points) : null
+              return (
+                <Fragment key={item.id}>
+                  <tr className={cn(!points && "border-b last:border-b-0")}>
+                    <td className={cn(td, "text-muted-foreground tabular-nums")}>{index + 1}</td>
+                    <td className={cn(td, "break-words")}>
+                      <p className="font-semibold">{item.title}</p>
+                      {agreed && <p className="mt-0.5 text-xs text-muted-foreground">{agreed}</p>}
+                    </td>
+                    <td className={td}>
+                      <ChoicePill choice={row.choice} />
+                    </td>
+                    <td className={cn(td, "break-words whitespace-pre-line")}>
+                      {points ? (
+                        <span className="text-muted-foreground">Per punt hieronder</span>
+                      ) : item.comment?.trim() ? (
+                        <>&ldquo;{item.comment.trim()}&rdquo;</>
+                      ) : (
+                        dash
+                      )}
+                    </td>
+                    <td className={td}>
+                      <FollowUp row={row} busy={busyId === item.id} onResolve={onResolve} />
+                    </td>
+                    <td className={cn(td, "font-medium break-words")}>{item.card?.assignee_name?.trim() || dash}</td>
+                  </tr>
+                  {points &&
+                    points.map((point, pointIndex) => (
+                      <tr
+                        key={point.key}
+                        className={cn("bg-muted/40", pointIndex === points.length - 1 && "border-b last:border-b-0")}
+                      >
+                        <td className={cn(td, "py-2 text-right text-xs text-muted-foreground tabular-nums")}>
+                          {index + 1}.{pointIndex + 1}
+                        </td>
+                        <td className={cn(td, "py-2 break-words")}>{point.label}</td>
+                        <td className={cn(td, "py-2")}>
+                          <ChoicePill choice={point.choice ?? null} />
+                        </td>
+                        <td className={cn(td, "py-2 break-words whitespace-pre-line")}>
+                          {point.comment?.trim() ? <>&ldquo;{point.comment.trim()}&rdquo;</> : dash}
+                        </td>
+                        <td className={cn(td, "py-2")}>
+                          <PointFollowUp
+                            item={item}
+                            point={point}
+                            busy={busyId === pointBusyId(item.id, point.key)}
+                            onResolvePoint={onResolvePoint}
+                          />
+                        </td>
+                        <td className={cn(td, "py-2")} />
+                      </tr>
+                    ))}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
 
+      {footer && (
         <div className="rounded-lg bg-muted px-4 py-3">
           <p className="text-xs font-semibold">Vastgelegd</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Elke keuze is vastgelegd met naam, datum en tijd. Zo is altijd terug te vinden wie waarvoor akkoord gaf.
           </p>
         </div>
-      </section>
-    </div>
+      )}
+    </section>
   )
 }

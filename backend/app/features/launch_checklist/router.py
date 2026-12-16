@@ -66,6 +66,7 @@ from app.features.launch_checklist.schemas import (
     ContentSuggestionItem,
     ContentSuggestionListResponse,
     SuggestionStatusUpdate,
+    SuggestionValueUpdate,
     GeoScanCreateRequest,
     GoLiveChecklistResponse,
     GoLiveScanCreateRequest,
@@ -152,6 +153,7 @@ from app.features.launch_checklist.services.golive_checklist import (
     PHASE as GOLIVE_PHASE,
 )
 from app.features.launch_checklist.services.content_rebuild import (
+    effective_value,
     rebuild_content_checklist,
     recover_stale_analysis,
     reset_unfinished_analysis,
@@ -163,6 +165,11 @@ from app.features.launch_checklist.services.page_sections import SECTION_REWRITE
 from app.features.launch_checklist.services.scan_catalog import code_label, entry_for, types_in_group
 from app.features.launch_checklist.services.scan_changes import build_changes
 from app.features.launch_checklist.services.scan_recovery import recover_stale_scan
+from app.features.launch_checklist.services.suggestion_edit import (
+    SuggestionEditError,
+    edit_suggestion_value,
+    guard_section_status,
+)
 from app.features.launch_checklist.services.sitemap_monitor import (
     acquire_lock as acquire_monitor_lock,
     monitor_scan,
@@ -1601,6 +1608,11 @@ async def update_content_suggestion(
     row = db.get(LaunchContentSuggestion, suggestion_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Voorstel niet gevonden.")
+    try:
+        # Een overgenomen sectie is een punt in Aanpassingen; terugdraaien kan niet zomaar.
+        guard_section_status(db, row, payload.status)
+    except SuggestionEditError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     row.status = payload.status
     row.updated_by = user_id
     row.updated_at = _now()
@@ -1610,6 +1622,32 @@ async def update_content_suggestion(
     if scan is not None and scan.status == "completed":
         rebuild_content_checklist(db, scan)
     db.commit()
+    page = db.get(LaunchContentPage, row.content_page_id) if row.content_page_id else None
+    return to_suggestion_item(row, page.url if page else None)
+
+
+@router.patch("/suggestions/{suggestion_id}/value", response_model=ContentSuggestionItem)
+def update_content_suggestion_value(
+    suggestion_id: str,
+    payload: SuggestionValueUpdate,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Tekst van een AI-voorstel aanpassen vóór het voorstel naar de klant gaat (leeg of null =
+    terug naar het AI-voorstel). Regels in `services/suggestion_edit.py`."""
+    row = db.get(LaunchContentSuggestion, suggestion_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Voorstel niet gevonden.")
+    try:
+        edit_suggestion_value(db, row, payload.value, user_id=user_id, now=_now())
+        db.commit()
+    except SuggestionEditError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(row)
     page = db.get(LaunchContentPage, row.content_page_id) if row.content_page_id else None
     return to_suggestion_item(row, page.url if page else None)
 
@@ -2072,7 +2110,7 @@ async def export_launch_scan(
             item = CONTENT_ITEMS.get(row.item_key)
             writer.writerow([
                 urls.get(row.content_page_id, "Nieuwe content"), item.label if item else row.item_key,
-                row.title or "", row.current_value or "", row.proposed_value, row.rationale or "",
+                row.title or "", row.current_value or "", effective_value(row), row.rationale or "",
                 (row.details or {}).get("ref", "") if isinstance(row.details, dict) else "",
                 row.agent, row.status,
             ])

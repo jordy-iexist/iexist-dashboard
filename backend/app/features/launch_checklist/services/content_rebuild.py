@@ -34,6 +34,15 @@ from app.features.launch_checklist.services.page_sections import SECTION_REWRITE
 from app.features.launch_checklist.services.scan_recovery import is_older_than
 
 
+def effective_value(row: LaunchContentSuggestion) -> str:
+    """De geldende tekst van een AI-voorstel: de aangepaste tekst, anders het AI-voorstel.
+
+    Alleen voor weergave, doorvoeren en overnemen; sleutels rekenen op `proposed_value`.
+    """
+    edited = row.edited_value
+    return edited if isinstance(edited, str) and edited.strip() else row.proposed_value
+
+
 def content_pages(db: Session, scan_id: str) -> list[LaunchContentPage]:
     return (
         db.query(LaunchContentPage)

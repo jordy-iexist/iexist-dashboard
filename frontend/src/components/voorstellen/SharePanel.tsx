@@ -34,6 +34,44 @@ export function useCopyLink() {
 }
 
 /**
+ * De link voor de klant buiten de stand Gedeeld: na het antwoord van de klant (teruglezen) en
+ * tijdens een aanvulling (dezelfde link werkt weer zodra je deelt). Altijd te kopiëren.
+ */
+export function ClientLinkBox({
+  token,
+  note,
+  copied,
+  onCopy,
+}: {
+  token: string
+  note: string
+  copied: boolean
+  onCopy: () => void
+}) {
+  return (
+    <section aria-label="Link voor de klant" className="space-y-2 rounded-xl border bg-card px-5 py-4">
+      <div className="space-y-0.5">
+        <h2 className="text-[15px] font-semibold">Link voor de klant</h2>
+        <p className="text-[13px] text-muted-foreground">{note}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          readOnly
+          value={shareUrl(token)}
+          aria-label="Link voor de klant"
+          onFocus={(event) => event.currentTarget.select()}
+          className={cn(selectClass, "min-w-0 flex-1 basis-72 font-mono text-xs")}
+        />
+        <Button type="button" size="sm" variant="outline" onClick={onCopy}>
+          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {copied ? "Gekopieerd" : "Link kopiëren"}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+/**
  * Deelpaneel van een gedeeld voorstel: de link (alleen kopiëren, bewust geen knop om hem te openen),
  * de reactiedatum (aanpasbaar), de voortgang van de klant, "Delen stoppen" en "Voorbeeld".
  */

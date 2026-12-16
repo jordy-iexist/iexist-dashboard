@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import CustomerWebsite, Proposal, ProposalItem, User, WorkItem
 from app.features.launch_checklist.services.scan_recovery import as_utc
-from app.features.proposals.services.state import open_items_by_card
+from app.features.proposals.services.state import latest_items_by_card, open_items_by_card
 from app.features.work_queue.services.cards import week_start_utc
 from app.features.work_queue.services.sources_analysis import analysis_adapter
 from app.features.work_queue.services.sources_scan import scan_adapter
@@ -98,6 +98,8 @@ class BoardData:
     user_emails: dict[str, str] = field(default_factory=dict)
     # Kaart-id → (voorstel, open onderdeel) voor de kaarten in een open voorstel.
     proposals: dict[str, tuple[Proposal, ProposalItem]] = field(default_factory=dict)
+    # Nieuwste voorstel per kaart (ook beantwoord), voor de snelkoppeling.
+    last_proposals: dict[str, tuple[Proposal, ProposalItem]] = field(default_factory=dict)
     # Kaart-id → momentopname van de items, alleen voor de paginakaarten (bron site_changes):
     # voor de aantallen per groep op de kaart.
     page_items: dict[str, list] = field(default_factory=dict)
@@ -180,6 +182,7 @@ def build_board(
         user_emails={uid: email for uid, email, _count in users},
         # Eén query voor alle kaarten op het bord.
         proposals=open_items_by_card(db, [card.id for cards in columns.values() for card in cards]),
+        last_proposals=latest_items_by_card(db, [card.id for cards in columns.values() for card in cards]),
         page_items=_page_items(db, [card.id for cards in columns.values() for card in cards
                                     if card.source == SOURCE_SITE_CHANGES]),
     )

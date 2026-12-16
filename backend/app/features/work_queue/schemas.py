@@ -34,6 +34,9 @@ class CardPoints(BaseModel):
     section: int = 0
     # Open punten binnen de scope; null zonder scope (dan telt alles, `item_count`).
     in_scope: int | None = None
+    # Punten van deze kaart in een lopende aanvulling van een voorstel (de klant beslist nog);
+    # null zonder lopende aanvulling. Ze tellen niet mee in `in_scope`.
+    pending: int | None = None
 
 
 class Card(BaseModel):
@@ -62,6 +65,9 @@ class Card(BaseModel):
     created_at: datetime
     # Alleen voor een kaart in een open onderdeel van een voorstel; anders null.
     proposal: WorkCardProposal | None = None
+    # Het nieuwste voorstel waar de kaart in zat, als ze niet (meer) in een open onderdeel zit
+    # (bijv. na akkoord in Te doen); alleen voor de snelkoppeling, telt niet als "in voorstel".
+    last_proposal: WorkCardProposal | None = None
     # Alleen bij een paginakaart (bron site_changes); anders null.
     points: CardPoints | None = None
 
@@ -117,6 +123,10 @@ class CardDetail(Card):
     # Gekozen itemsleutels uit een voorstel (paginakaart); null = alle punten. Items buiten de
     # scope blijven open als kans en komen na Klaar terug op een nieuwe kaart.
     scope_keys: list[str] | None = None
+    # Sleutels van punten op deze kaart in een lopende aanvulling van een voorstel (open ronde 2
+    # of later: geschreven, concept, gedeeld, of beantwoord met een open vraag), buiten de scope.
+    # Na het akkoord van de klant staan ze in `scope_keys`; anders komen ze terug als kans.
+    pending_keys: list[str] = Field(default_factory=list)
     # Waar de bron staat; null bij een eigen taak.
     source_link: SourceLink | None = None
     done_by_name: str | None = None

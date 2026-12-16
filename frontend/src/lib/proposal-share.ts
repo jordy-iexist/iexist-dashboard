@@ -25,6 +25,14 @@ export type PublicProposalItem = {
    * kiest per punt.
    */
   points?: PublicProposalPoint[] | null
+  /** Ronde waarin het onderdeel voor het laatst iets nieuws kreeg (zonder veld: 1). */
+  round?: number
+  /** Uit een eerdere ronde, zonder nieuwe punten: niets meer te kiezen. */
+  locked?: boolean
+  /** Eerder onderdeel zonder punten dat klaar is (Doorgevoerd). */
+  done?: boolean
+  /** Uitkomst na keuze en afhandeling van een vraag (eerdere ronde); null = nog niet bekend. */
+  outcome?: "akkoord" | "niet_akkoord" | null
 }
 
 /** Eén punt van een onderdeel: Nu + Voorstel, of Aanpak, met de keuze van de klant. */
@@ -36,6 +44,22 @@ export type PublicProposalPoint = {
   approach: string
   choice: ProposalChoice | null
   comment: string | null
+  /** Ronde waarin het punt in het voorstel kwam (zonder veld: 1). */
+  round?: number
+  /** Uit een eerdere ronde: niets meer te kiezen. */
+  locked?: boolean
+  /** Eerder punt dat we hebben doorgevoerd. */
+  done?: boolean
+  /** Uitkomst na keuze en afhandeling van een vraag (eerdere ronde); null = nog niet bekend. */
+  outcome?: "akkoord" | "niet_akkoord" | null
+}
+
+/** Eén afgeronde eerdere ronde (oudste eerst in `rounds`). */
+export type PublicProposalRound = {
+  round: number
+  shared_at: string | null
+  submitted_at: string | null
+  submitted_name: string | null
 }
 
 export type PublicProposal = {
@@ -52,6 +76,9 @@ export type PublicProposal = {
   submitted_at: string | null
   submitted_name: string | null
   items: PublicProposalItem[]
+  /** Huidige ronde: 2 en hoger = een aanvulling op een eerder beantwoord voorstel. */
+  round?: number
+  rounds?: PublicProposalRound[]
 }
 
 export type SavedChoice = {
@@ -225,6 +252,73 @@ export function summaryChoice(choices: readonly (ProposalChoice | null)[]): Prop
   if (choices.length === 0 || choices.some((choice) => !choice)) return null
   if (choices.includes("vraag")) return "vraag"
   return choices.includes("akkoord") ? "akkoord" : "niet_akkoord"
+}
+
+// --- Rondes (aanvulling) ----------------------------------------------------------------------
+
+/**
+ * Wat de klant nu kiest: onderdelen die niet locked zijn, met alleen hun nieuwe punten. Bij een
+ * voorstel zonder aanvulling zijn dat alle onderdelen, ongewijzigd.
+ */
+export function currentRoundItems(items: readonly PublicProposalItem[]): PublicProposalItem[] {
+  return items
+    .filter((item) => !item.locked)
+    .map((item) =>
+      item.points?.some((point) => point.locked)
+        ? { ...item, points: item.points.filter((point) => !point.locked) }
+        : item
+    )
+}
+
+/** Eén eerder afgesproken punt of onderdeel, voor de samenvatting. */
+export type EarlierEntry = {
+  id: string
+  label: string
+  choice: ProposalChoice | null
+  comment: string | null
+  done: boolean
+}
+
+/** Eerder afgesproken, per onderdeel (in volgorde): de eerdere punten, of het onderdeel zelf. */
+export type EarlierGroup = { itemId: string; title: string; entries: EarlierEntry[] }
+
+export function earlierGroups(items: readonly PublicProposalItem[]): EarlierGroup[] {
+  return [...items]
+    .sort((a, b) => a.position - b.position)
+    .flatMap((item): EarlierGroup[] => {
+      const points = (item.points ?? []).filter((point) => item.locked || point.locked)
+      if (points.length > 0) {
+        return [
+          {
+            itemId: item.id,
+            title: item.title,
+            entries: points.map((point) => ({
+              id: pointUnitId(item.id, point.key),
+              label: point.label,
+              // Een vraag die we na contact hebben afgehandeld toont de uitkomst, niet "Vraag gesteld".
+              choice: point.outcome ?? point.choice,
+              comment: point.comment,
+              done: Boolean(point.done),
+            })),
+          },
+        ]
+      }
+      if (!item.locked) return []
+      return [
+        {
+          itemId: item.id,
+          title: item.title,
+          entries: [
+            { id: item.id, label: item.title, choice: item.outcome ?? item.choice, comment: item.comment, done: Boolean(item.done) },
+          ],
+        },
+      ]
+    })
+}
+
+/** Of het voorstel een aanvulling is (ronde 2 of later) met iets eerder afgesprokens. */
+export function isExtension(proposal: Pick<PublicProposal, "round">): boolean {
+  return (proposal.round ?? 1) > 1
 }
 
 export type CategoryGroup<T> = { label: string; items: T[] }

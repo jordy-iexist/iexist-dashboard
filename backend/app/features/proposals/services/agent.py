@@ -73,8 +73,9 @@ from app.services.ai_models import resolve_model
 # --- Instellingen -----------------------------------------------------------------------------
 
 PROPOSAL_EFFORT = "medium"
-# max_tokens is inclusief thinking (staat op Sonnet 5.5 altijd aan).
-MAX_TOKENS = 16000
+# max_tokens is inclusief thinking (staat op Sonnet 5.5 altijd aan). Ruim, want het aantal
+# punten per onderdeel heeft geen grens.
+MAX_TOKENS = 32000
 
 # Invoer.
 MAX_TITLE_CHARS = 200

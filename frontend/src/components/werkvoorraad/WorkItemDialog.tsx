@@ -252,7 +252,11 @@ function DialogBody({
 
           {view && <CardActions view={view} loaded={loaded} editor={editor} onPickMore={onPickMore} />}
 
-          {view?.proposal && <ProposalSection proposal={view.proposal} />}
+          {view?.proposal ? (
+            <ProposalSection proposal={view.proposal} />
+          ) : (
+            view?.last_proposal && <ProposalSection proposal={view.last_proposal} earlier />
+          )}
 
           {detail?.resolved_by_source && (
             <p className="text-sm text-muted-foreground">Vanzelf afgerond: de bron heeft niets meer open staan.</p>
@@ -960,24 +964,88 @@ function scopedHeading(status: WorkStatus): string {
   return "Punten in het akkoord"
 }
 
+/** Stand van het voorstel bij punten in een lopende aanvulling (pill naast de kop). */
+function pendingState(proposal: WorkCardProposal | null | undefined): { label: string; tone: Tone } {
+  if (!proposal) return { label: "voorstel", tone: "blue" }
+  if (proposal.open_question) return { label: "vraag", tone: "amber" }
+  switch (proposal.status) {
+    case "writing":
+      return { label: "wordt geschreven", tone: "muted" }
+    case "concept":
+      return { label: "concept", tone: "muted" }
+    case "shared":
+      return { label: "gedeeld", tone: "blue" }
+    case "failed":
+      return { label: "mislukt", tone: "red" }
+    default:
+      return { label: PROPOSAL_STATUS_LABELS[proposal.status]?.toLowerCase() ?? proposal.status, tone: "blue" }
+  }
+}
+
+/** Lijst met punten per groep (scan, tekstvoorstel, sectie). */
+function PointGroups({ items }: { items: WorkCardItem[] }) {
+  return groupPoints(items).map((group) => (
+    <div key={group.group ?? "overig"} className="space-y-1.5">
+      <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+        {group.group ? POINT_GROUP_LABELS[group.group] : "Overige punten"} · {group.items.length}
+      </p>
+      <ul className="space-y-1">
+        {group.items.map((item) => (
+          <li key={item.key} className="flex items-start gap-3 rounded-md bg-muted/60 px-3 py-2">
+            <p className="min-w-0 flex-1 text-sm break-words">{item.title}</p>
+            {isIssueSeverity(item.severity) && (
+              <span className="shrink-0">
+                <SeverityBadge severity={item.severity} />
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ))
+}
+
 /**
  * Paginakaart ("Content verbeteren /pad"): de knoppen naar de contentpagina en Aanpassingen, de
  * punten in drie groepjes en hoe de kaart afgerond wordt. Met een scope (uit een voorstel) staan
  * de overige punten grijs in "Niet in het voorstel" (In voorstel) of, na het akkoord van de klant,
  * "Niet in het akkoord" (niet gekozen of door de klant afgewezen): die komen na Klaar terug als kans.
+ * Punten in een lopende aanvulling (`pending_keys`) staan apart in "In aanvulling bij de klant", met
+ * de stand van het voorstel; na het akkoord komen ze in de scope.
  */
 function PageCardSection({ detail }: { detail: WorkCardDetail }) {
   const pageHref = contentPageHrefOf(detail.source_link)
   const changesHref = sourceHref(detail.source_link)
   const scope = detail.scope_keys && detail.scope_keys.length > 0 ? new Set(detail.scope_keys) : null
-  const inScope = scope ? detail.items.filter((item) => scope.has(item.key)) : detail.items
-  const outOfScope = scope ? detail.items.filter((item) => !scope.has(item.key)) : []
+  const pendingKeys = new Set(detail.pending_keys ?? [])
+  const pending = detail.items.filter((item) => pendingKeys.has(item.key))
+  const rest = detail.items.filter((item) => !pendingKeys.has(item.key))
+  const inScope = scope ? rest.filter((item) => scope.has(item.key)) : rest
+  const outOfScope = scope ? rest.filter((item) => !scope.has(item.key)) : []
   const scoped = outOfScope.length > 0
-  const heading = scoped ? scopedHeading(detail.status) : "Punten op deze pagina"
+  const heading = scope ? scopedHeading(detail.status) : "Punten op deze pagina"
   // Na het voorstel: punten die niet gekozen zijn of waarmee de klant niet akkoord ging.
   const outOfScopeLabel =
     detail.status === "kans" || detail.status === "voorstel" ? "Niet in het voorstel" : "Niet in het akkoord"
   const done = detail.status === "done"
+  const pendingPill = pendingState(detail.proposal)
+  const finishText = [
+    scope && inScope.length > 0
+      ? `Rond de punten af op de contentpagina of in Aanpassingen. De kaart gaat vanzelf naar Klaar zodra ${
+          inScope.length === 1 ? "dit punt af is" : `deze ${inScope.length} punten af zijn`
+        }.`
+      : "Rond de punten af op de contentpagina of in Aanpassingen. Staat er niets meer open, dan gaat de kaart vanzelf naar Klaar. Zelf naar Klaar slepen kan pas als alles af is.",
+    scoped &&
+      (outOfScope.length === 1
+        ? "Het andere punt houdt dat niet tegen."
+        : `De ${outOfScope.length} andere punten houden dat niet tegen.`),
+    pending.length > 0 &&
+      `Zolang de klant over ${
+        pending.length === 1 ? "het punt" : `de ${pending.length} punten`
+      } in de aanvulling beslist, blijft de kaart open.`,
+  ]
+    .filter(Boolean)
+    .join(" ")
 
   return (
     <>
@@ -1003,25 +1071,17 @@ function PageCardSection({ detail }: { detail: WorkCardDetail }) {
         {inScope.length === 0 ? (
           <p className="text-sm text-muted-foreground">Er staan geen punten meer open.</p>
         ) : (
-          groupPoints(inScope).map((group) => (
-            <div key={group.group ?? "overig"} className="space-y-1.5">
-              <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-                {group.group ? POINT_GROUP_LABELS[group.group] : "Overige punten"} · {group.items.length}
-              </p>
-              <ul className="space-y-1">
-                {group.items.map((item) => (
-                  <li key={item.key} className="flex items-start gap-3 rounded-md bg-muted/60 px-3 py-2">
-                    <p className="min-w-0 flex-1 text-sm break-words">{item.title}</p>
-                    {isIssueSeverity(item.severity) && (
-                      <span className="shrink-0">
-                        <SeverityBadge severity={item.severity} />
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))
+          <PointGroups items={inScope} />
+        )}
+
+        {pending.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <h4 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+              In aanvulling bij de klant ({pending.length.toLocaleString("nl-NL")})
+              <Pill tone={pendingPill.tone}>{pendingPill.label}</Pill>
+            </h4>
+            <PointGroups items={pending} />
+          </div>
         )}
 
         {scoped && (
@@ -1045,17 +1105,7 @@ function PageCardSection({ detail }: { detail: WorkCardDetail }) {
       {!done && (
         <section aria-label="Afronden" className="space-y-1 rounded-lg bg-muted/60 px-3 py-2.5">
           <h3 className="text-sm font-semibold">Afronden</h3>
-          <p className="text-[13px] text-muted-foreground">
-            {scoped
-              ? `Rond de punten af op de contentpagina of in Aanpassingen. De kaart gaat vanzelf naar Klaar zodra ${
-                  inScope.length === 1 ? "dit punt af is" : `deze ${inScope.length} punten af zijn`
-                }. ${
-                  outOfScope.length === 1
-                    ? "Het andere punt houdt dat niet tegen."
-                    : `De ${outOfScope.length} andere punten houden dat niet tegen.`
-                }`
-              : "Rond de punten af op de contentpagina of in Aanpassingen. Staat er niets meer open, dan gaat de kaart vanzelf naar Klaar. Zelf naar Klaar slepen kan pas als alles af is."}
-          </p>
+          <p className="text-[13px] text-muted-foreground">{finishText}</p>
         </section>
       )}
     </>
@@ -1064,8 +1114,11 @@ function PageCardSection({ detail }: { detail: WorkCardDetail }) {
 
 // --- Voorstel --------------------------------------------------------------------------------
 
-/** "Zit in voorstel →" met de status, en bij een open vraag de melding dat de klant iets vraagt. */
-function ProposalSection({ proposal }: { proposal: WorkCardProposal }) {
+/**
+ * "Zit in voorstel →" met de status, en bij een open vraag de melding dat de klant iets vraagt.
+ * `earlier`: de kaart zit niet meer in een open onderdeel (bijv. na akkoord): "Bekijk voorstel →".
+ */
+function ProposalSection({ proposal, earlier = false }: { proposal: WorkCardProposal; earlier?: boolean }) {
   return (
     <section className="space-y-2" aria-label="Voorstel">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
@@ -1073,7 +1126,7 @@ function ProposalSection({ proposal }: { proposal: WorkCardProposal }) {
           href={proposalHref(proposal.id)}
           className="rounded-sm font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
-          Zit in voorstel →
+          {earlier ? "Bekijk voorstel →" : "Zit in voorstel →"}
         </Link>
         <span className="text-muted-foreground">{PROPOSAL_STATUS_LABELS[proposal.status] ?? proposal.status}</span>
       </p>

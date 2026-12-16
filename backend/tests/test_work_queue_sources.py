@@ -698,7 +698,12 @@ class SiteChangesTests(_Base):
 
     def test_page_card_bundles_scan_points_suggestions_and_sections(self):
         self.add_suggestion(self.page_a, "c3_meta_title", "Oud", "Nieuw", title="Meta title herschrijven")
-        self.add_suggestion(self.page_a, "c3_section_rewrite", "## Oud", "## Nieuw", title="Sectie: Diensten")
+        # Een sectie komt pas na Overnemen op de kaart; nog niet overgenomen of afgewezen: niet.
+        self.add_suggestion(self.page_a, "c3_section_rewrite", "## Oud", "## Nieuw", title="Sectie: Diensten",
+                            status="overgenomen")
+        self.add_suggestion(self.page_a, "c3_section_rewrite", "## Intro", "## Nieuw intro", title="Sectie: Intro")
+        self.add_suggestion(self.page_a, "c3_section_rewrite", "## Over", "## Nieuw over", title="Sectie: Over",
+                            status="afgewezen")
         faq = self.content_issue("c3_faq", PAGE_A, severity="hoog")
         # AI-spiegel van het voorstel: staat al als voorstel op de kaart.
         self.content_issue("c3_meta_title", PAGE_A, details={"source": "ai", "evidence": []})

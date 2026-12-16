@@ -9,20 +9,29 @@ is in elke API-test vervangen.
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from app.db.models import SiteChange
 from app.features.launch_checklist.services.discovery import url_key
+from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM
 from app.features.launch_checklist.services.schema_markup import FetchedPage, SchemaMarkupError
 from app.features.site_changes.mappers import counts, open_high_count
 from app.features.site_changes.services import verify
 from app.features.site_changes.services.changes import (
+    APPROVED,
+    DONE,
     KIND_ISSUE,
     KIND_SUGGESTION,
+    OPEN,
+    REJECTED,
+    Entry,
     issue_source_key,
     merge_entries,
+    status_from_source,
     suggestion_key,
     topic_for,
+    write_source_status,
 )
 from app.features.site_changes.services.sources import SourceItem
 
@@ -148,6 +157,35 @@ class MergeEntriesTest(unittest.TestCase):
         entries = merge_entries({i.key: i for i in items}, [])
         self.assertEqual([e.status for e in entries],
                          ["open", "afgewezen", "doorgevoerd", "open", "open", "afgewezen"])
+
+    def test_section_shows_only_after_taking_it_over(self):
+        """Een sectie uit Verbeteren: open = nog niet overgenomen (niet tonen), overgenomen = open."""
+        items = [_source(KIND_SUGGESTION, status, type_key=SECTION_REWRITE_ITEM)
+                 for status in ("open", "overgenomen", "afgewezen")]
+        entries = merge_entries({i.key: i for i in items}, [])
+        self.assertEqual([(e.source.status, e.status) for e in entries], [("overgenomen", "open")])
+        self.assertIsNone(status_from_source(KIND_SUGGESTION, "open", SECTION_REWRITE_ITEM))
+        self.assertEqual(status_from_source(KIND_SUGGESTION, "overgenomen", "c3_meta_title"), "doorgevoerd")
+        # Een rij met een beslissing blijft zichtbaar, ook als de bron niet getoond wordt.
+        hidden = _source(KIND_SUGGESTION, "open", type_key=SECTION_REWRITE_ITEM)
+        entries = merge_entries({hidden.key: hidden}, [_row(hidden.key, "goedgekeurd")])
+        self.assertEqual([e.status for e in entries], ["goedgekeurd"])
+
+    def test_write_source_status_for_sections(self):
+        db = Mock()
+        cases = {
+            OPEN: ("overgenomen", "open"), APPROVED: ("overgenomen", "open"),
+            DONE: ("overgenomen", "overgenomen"), REJECTED: ("afgewezen", "afgewezen"),
+        }
+        for status, (section_target, suggestion_target) in cases.items():
+            for type_key, target in ((SECTION_REWRITE_ITEM, section_target), ("c3_meta_title", suggestion_target)):
+                with self.subTest(status=status, type_key=type_key):
+                    source = _source(KIND_SUGGESTION, "overgenomen" if target == "open" else "open",
+                                     type_key=type_key)
+                    source.suggestion = SimpleNamespace(status=source.status, scan_id="s", updated_by=None,
+                                                        updated_at=None)
+                    write_source_status(db, Entry(key=source.key, source=source, row=None), status, "u")
+                    self.assertEqual((source.suggestion.status, source.status), (target, target))
 
     def test_row_wins_and_survives_without_source(self):
         issue = _source(KIND_ISSUE, "opgelost")

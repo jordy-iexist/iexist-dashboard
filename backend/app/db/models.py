@@ -2012,7 +2012,14 @@ class LaunchContentSuggestion(Base):
     agent: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     current_value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Origineel van de AI; de sleutel in `site_changes` rekent hier soms mee, dus nooit overschrijven.
     proposed_value: Mapped[str] = mapped_column(Text, nullable=False)
+    # Aangepaste tekst van een medewerker (fase 3 › Bewerken); leeg = het AI-voorstel geldt.
+    edited_value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    edited_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    edited_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     rationale: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     details: Mapped[Any] = mapped_column(JSON, nullable=True)
     # open | overgenomen | afgewezen
@@ -2775,6 +2782,11 @@ class Proposal(Base):
         DateTime(timezone=True), nullable=True
     )
     submitted_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Huidige ronde (1 = het eerste voorstel; +1 per aanvulling na een akkoord). `shared_at`,
+    # `reply_by`, `submitted_at` en `submitted_name` horen bij deze ronde; de afgeronde eerdere
+    # rondes staan in `rounds` (zie `features/proposals/services/state.py`).
+    round: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    rounds: Mapped[Any] = mapped_column(JSON, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Melding bij `concept`, bijvoorbeeld een onderdeel dat Claude oversloeg.
     warning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -2856,6 +2868,9 @@ class ProposalItem(Base):
     point_keys: Mapped[Any] = mapped_column(JSON, nullable=True)
     points: Mapped[Any] = mapped_column(JSON, nullable=True)
     point_choices: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # De ronde waarin het onderdeel voor het laatst iets nieuws kreeg; per punt in `points` staat
+    # `round` (zonder: ronde 1). Een onderdeel of punt uit een eerdere ronde ligt vast.
+    round: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

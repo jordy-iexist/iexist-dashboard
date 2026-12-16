@@ -271,7 +271,7 @@ class WriteTest(unittest.TestCase):
                 patch.object(agent.claude, "parse_structured", return_value=self.reply()) as parse:
             result = write_proposal([scan_point()], customer(), previous_usage=previous)
         kwargs = parse.call_args.kwargs
-        self.assertEqual((kwargs["model"], kwargs["max_tokens"], kwargs["effort"]), ("claude-sonnet-5-5", 16000, "medium"))
+        self.assertEqual((kwargs["model"], kwargs["max_tokens"], kwargs["effort"]), ("claude-sonnet-5-5", 32000, "medium"))
         self.assertIs(kwargs["output_model"], ProposalOut)
         self.assertEqual(result.state, "ok")
         self.assertEqual(result.intro, "Dit voorstel.")

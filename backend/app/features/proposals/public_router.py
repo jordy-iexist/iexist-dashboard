@@ -15,6 +15,10 @@ geen kaart-ids, e-mailadressen, verbruik of andere interne gegevens.
   `shared → answered`, dan de controle op volledigheid (elk onderdeel, en bij een onderdeel
   met punten elk punt; anders terugdraaien en 422), dan de kaarten verplaatsen. Al verstuurd → 200 met dezelfde weergave, zonder tweede verplaatsing.
 
+Aanvulling (ronde 2 of later): onderdelen en punten uit een eerdere ronde liggen vast (keuze →
+409); controleren en versturen gaan alleen over de huidige ronde. Een aangevuld onderdeel geeft
+bij "Alles akkoord" alleen de nieuwe punten een keuze.
+
 De schrijvende verzoeken hebben een rate limit per token (`enforce_rate_limit`).
 """
 from __future__ import annotations
@@ -66,6 +70,8 @@ MESSAGES: dict[str, str] = {
     "incomplete_points": "Kies bij elk punt akkoord, niet akkoord of vraag voordat je verstuurt.",
     "question_comment": "Bij een vraag hoort een opmerking. Vul die in bij elk onderdeel met een vraag.",
     "question_comment_points": "Bij een vraag hoort een opmerking. Vul die in bij elk punt met een vraag.",
+    "locked": "Dit onderdeel is eerder afgesproken en kan niet meer worden gewijzigd.",
+    "locked_point": "Dit punt is eerder afgesproken en kan niet meer worden gewijzigd.",
 }
 
 
@@ -120,18 +126,20 @@ def _name(value: Any) -> str:
 
 
 def _incomplete(items: list[ProposalItemRow]) -> str | None:
-    """Sleutel van de melding als er nog iets ontbreekt voor versturen; anders None."""
+    """Sleutel van de melding als er nog iets ontbreekt voor versturen; anders None. `items` zijn
+    de onderdelen van de huidige ronde; bij een aangevuld onderdeel tellen alleen de nieuwe punten."""
     for item in items:
         if state.is_page_item(item):
             choices = state.point_choices_of(item)
-            if any(key not in choices for key in state.item_point_keys(item) or []):
+            if any(key not in choices for key in state.current_point_keys(item)):
                 return "incomplete_points"
         elif item.choice not in CHOICES:
             return "incomplete"
     for item in items:
         if state.is_page_item(item):
-            if any(entry["choice"] == CHOICE_VRAAG and not entry["comment"]
-                   for entry in state.point_choices_of(item).values()):
+            choices = state.point_choices_of(item)
+            if any(choices[key]["choice"] == CHOICE_VRAAG and not choices[key]["comment"]
+                   for key in state.current_point_keys(item) if key in choices):
                 return "question_comment_points"
         elif item.choice == CHOICE_VRAAG and not (item.comment or "").strip():
             return "question_comment"
@@ -157,6 +165,8 @@ def _open_item(db: Session, token: str, item_id: str) -> tuple[Proposal, Proposa
     item = db.get(ProposalItemRow, item_id)
     if item is None or item.proposal_id != proposal.id:
         raise _not_found()
+    if state.is_item_locked(proposal, item):
+        raise HTTPException(status_code=409, detail=MESSAGES["locked"])
     return proposal, item
 
 
@@ -193,13 +203,13 @@ def save_choice(
     db: Session = Depends(get_db),
 ):
     """Keuze en opmerking bij één onderdeel; `choice: null` wist de keuze. Bij een onderdeel met
-    punten geldt de keuze (en opmerking) voor elk punt."""
+    punten geldt de keuze (en opmerking) voor elk punt van de huidige ronde."""
     _limit(request, token)
     _proposal, item = _open_item(db, token, item_id)
     choice, comment = _choice(payload)
 
     now = _now()
-    keys = state.item_point_keys(item)
+    keys = state.current_point_keys(item) if state.is_page_item(item) else None
     if keys is not None:
         values = state.point_choice_values(item, keys, choice, comment, now=now)
     else:
@@ -221,6 +231,8 @@ def save_point_choice(
     _proposal, item = _open_item(db, token, item_id)
     if point_key not in (state.item_point_keys(item) or []):
         raise _not_found()
+    if point_key in state.earlier_point_keys(item):
+        raise HTTPException(status_code=409, detail=MESSAGES["locked_point"])
     choice, comment = _choice(payload)
 
     now = _now()
@@ -262,7 +274,7 @@ def submit_proposal(
                 return to_public(db, current)
             raise _not_found()
 
-        items = load_items(db, proposal.id)
+        items = [item for item in load_items(db, proposal.id) if not state.is_item_locked(proposal, item)]
         problem = _incomplete(items)
         if problem is not None:
             db.rollback()
@@ -277,14 +289,14 @@ def submit_proposal(
                 # vraag → blijft In voorstel tot elke vraag is afgehandeld.
                 state.settle_page_item(
                     db, item,
-                    state.note_line_rejected(proposal, name, state.points_comment(item, separator="; ")),
+                    state.note_line_rejected(proposal, name, state.points_comment(item, separator="; "), now=now),
                     user_id=actor, now=now,
                 )
             elif item.choice == CHOICE_AKKOORD:
                 state.move_from_proposal(db, item.work_item_id, STATUS_TODO, None, user_id=actor, now=now)
             elif item.choice == CHOICE_NIET_AKKOORD:
                 state.move_from_proposal(
-                    db, item.work_item_id, STATUS_KANS, state.note_line_rejected(proposal, name, item.comment),
+                    db, item.work_item_id, STATUS_KANS, state.note_line_rejected(proposal, name, item.comment, now=now),
                     user_id=actor, now=now,
                 )
         db.commit()

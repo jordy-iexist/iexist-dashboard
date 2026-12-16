@@ -5,11 +5,14 @@ Alle routes gaan uit van de pagina-id (`LaunchContentPage.id`); de scan wordt ui
 - `GET  /content-pages/{id}`: de pagina (zoals `GET /scans/{scan}/content-pages/{id}`) plus
   `scan_id`, `customer_id`, `is_latest`, `latest_page_id` en de open paginakaart in de
   werkvoorraad (`work_item_id`, `work_item_status`), voor de knop "Naar werkvoorraad".
+  Met het akkoord van de klant (beantwoorde voorstellen): `client_approval` per AI-voorstel en
+  `item_approvals` per actiepunt (item_key), voor het label "Akkoord klant".
 - `GET  /content-pages/{id}/performance`: Search Console + ProRankTracker live (1 uur cache).
 - `GET  /content-pages/{id}/competitors`: de vergelijking met de top 10 van het focuszoekwoord.
 - `POST /content-pages/{id}/competitors`: start de vergelijking (`run_page_insights_task`).
 - `GET  /content-pages/{id}/sections`: de secties met hun voorstel en de stand van het herschrijven
   (herhaalde blokken als `kind` "block" met `items`, zonder voorstel; die worden niet herschreven).
+  Het voorstel van een sectie heeft `client_approval` bij akkoord van de klant.
 - `POST /content-pages/{id}/rewrite` en `/new-section`: start `run_page_rewrite_task`.
 
 Herschrijven gebeurt altijd op dezelfde URL in de nieuwste voltooide fase 3-scan, want daar horen
@@ -30,6 +33,9 @@ from app.features.customers.rankings import keyword_key
 from app.features.launch_checklist.mappers import to_suggestion_item
 from app.features.launch_checklist.router import _content_page_detail
 from app.features.launch_checklist.schemas import (
+    ClientApproval,
+    ContentPageDetail,
+    ContentSuggestionItem,
     ContentPageWorkspaceDetail,
     PageCompetitorsResponse,
     PageCompetitorsStart,
@@ -44,7 +50,11 @@ from app.features.launch_checklist.schemas import (
 )
 from app.features.launch_checklist.services import page_insights, page_performance, page_rewrite
 from app.features.launch_checklist.services.page_sections import BLOCK_KIND, new_section_key, split_sections
+from app.features.launch_checklist.services.content_checklist import ITEMS as CONTENT_ITEMS
 from app.features.launch_checklist.services.discovery import url_key
+from app.features.proposals.services.approvals import Approval, client_approvals
+from app.features.site_changes.services.changes import issue_source_key
+from app.features.site_changes.services.sources import keyed_suggestions
 from app.features.work_queue.services.sources_site_changes import site_changes_adapter
 from app.features.work_queue.services.sync import apply_groups
 from app.features.work_queue.services.types import ACTIVE_STATUSES, SOURCE_SITE_CHANGES
@@ -78,6 +88,7 @@ def get_content_page_by_id(
     is_latest = latest_scan is not None and latest_scan.id == scan.id
     detail = _content_page_detail(db, page)
     card = _page_card(db, customer.id, page.url)
+    item_approvals = _attach_client_approvals(db, customer.id, scan, page, detail)
     return ContentPageWorkspaceDetail(
         **detail.model_dump(),
         scan_id=scan.id,
@@ -86,7 +97,47 @@ def get_content_page_by_id(
         latest_page_id=page.id if is_latest else (latest.id if latest is not None else None),
         work_item_id=card[0] if card else None,
         work_item_status=card[1] if card else None,
+        item_approvals=item_approvals,
     )
+
+
+def _attach_client_approvals(
+    db: Session, customer_id: str, scan: LaunchScan, page: LaunchContentPage, detail: ContentPageDetail,
+) -> dict[str, ClientApproval]:
+    """Akkoord van de klant (beantwoorde voorstellen) bij de punten van deze pagina.
+
+    Per AI-voorstel via dezelfde sleutel als Aanpassingen (`keyed_suggestions`) als
+    `client_approval` op de suggestie; per actiepunt (`issue_source_key`) in de teruggegeven
+    tabel item_key → akkoord.
+    """
+    approvals = client_approvals(db, customer_id)
+    if not approvals:
+        return {}
+    ukey = url_key(page.url)
+    _set_client_approvals(db, approvals, scan, page, detail.suggestions)
+    result: dict[str, ClientApproval] = {}
+    for item_key in CONTENT_ITEMS:
+        found = approvals.get(issue_source_key(item_key, ukey))
+        if found is not None:
+            result[item_key] = ClientApproval(proposal_id=found.proposal_id, approved_at=found.approved_at)
+    return result
+
+
+def _set_client_approvals(
+    db: Session, approvals: dict[str, Approval], scan: LaunchScan | None, page: LaunchContentPage,
+    items: list[ContentSuggestionItem],
+) -> None:
+    """Zet `client_approval` op deze AI-voorstellen van de pagina, via dezelfde sleutel als
+    Aanpassingen (`keyed_suggestions`). Gedeeld door de verbeterpunten en de secties (Verbeteren)."""
+    if not approvals or scan is None or not items:
+        return
+    keys = {keyed.row.id: keyed.key
+            for keyed in keyed_suggestions(db, scan, url_key(page.url), {page.id: page})}
+    for suggestion in items:
+        found = approvals.get(keys.get(suggestion.id, ""))
+        if found is not None:
+            suggestion.client_approval = ClientApproval(proposal_id=found.proposal_id,
+                                                        approved_at=found.approved_at)
 
 
 def _page_card(db: Session, customer_id: str, url: str) -> tuple[str, str] | None:
@@ -245,6 +296,10 @@ def get_content_page_sections(
         seen.add(key)
         new_sections.append(PageNewSection(key=key, topic=str(details.get("topic") or details.get("heading") or ""),
                                            suggestion=item(row)))
+    # Label "Akkoord klant" per sectie (zoals bij de verbeterpunten in GET /content-pages/{id}).
+    items = [s.suggestion for s in [*sections, *new_sections] if s.suggestion is not None]
+    _set_client_approvals(db, client_approvals(db, customer.id), db.get(LaunchScan, source.scan_id), source,
+                          items)
     return PageSectionsResponse(sections=sections, new_sections=new_sections, job=_job(db, customer, source.url))
 
 

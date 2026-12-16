@@ -7,7 +7,10 @@ de inleiding en de andere onderdelen blijven staan. Verloop:
 1. Levensteken (`state.touch_writing`): is het voorstel weg of niet meer `writing` (intussen
    verwijderd, mislukt verklaard na 15 minuten zonder levensteken), dan stil stoppen.
 2. De feiten per kaart verzamelen (`services/sources.py`), bij een paginakaart alleen de gekozen
-   punten (`state.effective_point_keys`); een fout bij één kaart valt terug op titel en soort.
+   punten zonder die uit een eerdere ronde (`state.keys_to_write`); een fout bij één kaart valt
+   terug op titel en soort. In een aanvulling (ronde 2 of later) plant de router altijd alleen
+   de onderdelen van de huidige ronde in; `finish_writing` zet de nieuwe punten achter de
+   eerdere en laat titel, uitleg, impact en inleiding staan.
    Het klantprofiel gaat mee via `parse_profile`.
 3. Eén aanroep van de agent (`services/agent.write_proposal`). Het verbruik telt op in
    `ai_usage` (`add_usage` met het model dat werkelijk antwoordde).
@@ -128,7 +131,8 @@ def _collect(
             card = cards.get(item.work_item_id) if item.work_item_id else None
             title = (card.title if card is not None else None) or item.title or ""
             kind = (card.kind if card is not None else None) or item.category or ""
-            rows.append((item.id, card, title, kind, state.effective_point_keys(item, card)))
+            # Aanvulling: alleen de punten van de huidige ronde (`state.keys_to_write`).
+            rows.append((item.id, card, title, kind, state.keys_to_write(item, card)))
         old_titles = [item.title or "" for item in items]
         warning = proposal.warning
         facts = collect_facts(db, rows)

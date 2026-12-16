@@ -2,7 +2,7 @@
 // Alles gaat via de catch-all proxy `/api/launch-checklist/[...path]`; URL's gaan nooit in het pad.
 // Veldnamen volgen het API-contract van het plan (zelfde namen als `schemas.py` in de backend).
 
-import { apiFetch, type ContentPageDetail, type ContentSuggestion } from "@/lib/launch-checklist"
+import { apiFetch, type ClientApproval, type ContentPageDetail, type ContentSuggestion } from "@/lib/launch-checklist"
 
 // --- Pagina -------------------------------------------------------------------------------------
 
@@ -18,6 +18,8 @@ export type ContentPageFull = ContentPageDetail & {
   work_item_id?: string | null
   /** Status van die kaart (kans, voorstel, todo, …). */
   work_item_status?: string | null
+  /** Akkoord van de klant per checklistpunt (`c3_meta_title`), voor actiepunten zonder voorstel. */
+  item_approvals?: Record<string, ClientApproval>
 }
 
 export function fetchContentPage(pageId: string) {

@@ -112,7 +112,7 @@ def to_issue_item(row: Any) -> LaunchScanIssueItem:
 
 # --- fase 3 ------------------------------------------------------------------
 
-def to_suggestion_item(row: Any, page_url: str | None = None):
+def to_suggestion_item(row: Any, page_url: str | None = None, client_approval: Any = None):
     from app.features.launch_checklist.schemas import ContentSuggestionItem
     from app.features.launch_checklist.services.content_checklist import ITEMS as CONTENT_ITEMS
     from app.features.launch_checklist.services.page_sections import SECTION_REWRITE_ITEM, SECTION_REWRITE_LABEL
@@ -130,11 +130,14 @@ def to_suggestion_item(row: Any, page_url: str | None = None):
         title=row.title,
         current_value=row.current_value,
         proposed_value=row.proposed_value,
+        edited_value=row.edited_value,
+        edited_at=row.edited_at,
         rationale=row.rationale,
         details=row.details,
         status=row.status,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        client_approval=client_approval,
     )
 
 
