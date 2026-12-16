@@ -1,8 +1,9 @@
 "use client"
 
-// Paneel rechts over het bord met de details van één kaart: velden om te wijzigen, de gebundelde
-// bevindingen, een link naar de bron en verwijderen. De kop komt direct uit de bordkaart; de rest
-// (notitie, punten, bronlink) haalt het paneel zelf op met `fetchCard`.
+// Modal in het midden van het scherm met de details van één kaart (ontwerp V10 in Figma
+// "Werkwijze – ontwerp"). Links het werk: acties, de punten of bevindingen, de bronlink en de
+// notitie; die kolom scrolt. Rechts een vaste zijkolom met de velden en verwijderen. De kop komt
+// direct uit de bordkaart; de rest (notitie, punten, bronlink) haalt de modal zelf op met `fetchCard`.
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
@@ -12,10 +13,10 @@ import { ErrorNote } from "@/components/analytics/states"
 import { fieldClassName } from "@/components/settings/SettingsSection"
 import { selectClass } from "@/components/klanten/analyses/form-controls"
 import { shortUrl } from "@/components/klanten/analyses/result-parts"
-import { Pill, SeverityBadge } from "@/components/livegang/shared"
+import { Pill, SeverityBadge, type Tone } from "@/components/livegang/shared"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AssigneeAvatar, KindBadge } from "@/components/werkvoorraad/parts"
 import type { DeleteResult } from "@/components/werkvoorraad/use-work-board"
@@ -52,7 +53,7 @@ import {
 } from "@/lib/work-queue"
 import { cn } from "@/lib/utils"
 
-type WorkItemSheetProps = {
+type WorkItemDialogProps = {
   cardId: string | null
   card: WorkCard | null
   users: WorkBoardUser[]
@@ -62,11 +63,11 @@ type WorkItemSheetProps = {
   onDelete: (id: string) => Promise<DeleteResult>
   /**
    * Maakt een voorstel van alleen deze kaart en opent het (de pagina wisselt). Geeft een
-   * foutmelding terug als het niet lukt. Zonder deze functie toont het paneel de oude stap
+   * foutmelding terug als het niet lukt. Zonder deze functie toont de modal de oude stap
    * "Naar In voorstel".
    */
   onPropose?: (card: WorkCard) => Promise<string | null>
-  /** Sluit het paneel en start op het bord het kiezen van kaarten, met deze kaart al gekozen. */
+  /** Sluit de modal en start op het bord het kiezen van kaarten, met deze kaart al gekozen. */
   onPickMore?: (card: WorkCard) => void
 }
 
@@ -87,7 +88,17 @@ const NEXT_STEPS: Partial<Record<WorkStatus, { status: WorkStatus; label: string
   ],
 }
 
-export function WorkItemSheet({
+/** Kleur van de statuspil in de kop. */
+const STATUS_TONES: Record<WorkStatus, Tone> = {
+  kans: "amber",
+  voorstel: "blue",
+  todo: "muted",
+  doing: "blue",
+  review: "blue",
+  done: "green",
+}
+
+export function WorkItemDialog({
   cardId,
   card,
   users,
@@ -97,16 +108,16 @@ export function WorkItemSheet({
   onDelete,
   onPropose,
   onPickMore,
-}: WorkItemSheetProps) {
+}: WorkItemDialogProps) {
   // Het laatst geopende id blijft staan tijdens de sluitanimatie, zodat de inhoud niet wegspringt.
   const [shownId, setShownId] = useState(cardId)
   if (cardId && cardId !== shownId) setShownId(cardId)
 
   return (
-    <Sheet open={cardId !== null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
+    <Dialog open={cardId !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="flex max-h-[90vh] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1040px] md:max-h-[85vh]">
         {shownId ? (
-          <SheetBody
+          <DialogBody
             key={shownId}
             id={shownId}
             card={card && card.id === shownId ? card : null}
@@ -119,18 +130,18 @@ export function WorkItemSheet({
             onPickMore={onPickMore}
           />
         ) : (
-          <SheetHeader>
-            <SheetTitle className="sr-only">Taak</SheetTitle>
-          </SheetHeader>
+          <DialogHeader className="sr-only">
+            <DialogTitle>Taak</DialogTitle>
+          </DialogHeader>
         )}
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   )
 }
 
 type LoadState = "loading" | "ready" | "not_found" | "error"
 
-function SheetBody({
+function DialogBody({
   id,
   card,
   users,
@@ -140,7 +151,7 @@ function SheetBody({
   onDelete,
   onPropose,
   onPickMore,
-}: Omit<WorkItemSheetProps, "cardId"> & { id: string }) {
+}: Omit<WorkItemDialogProps, "cardId"> & { id: string }) {
   const [detail, setDetail] = useState<WorkCardDetail | null>(null)
   const [loadState, setLoadState] = useState<LoadState>("loading")
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -167,313 +178,360 @@ function SheetBody({
 
   // Kop: meteen uit de bordkaart, of uit het detail als de kaart niet op het bord staat.
   const view: WorkCard | null = detail ?? card
+  const loaded = detail !== null
+  const editor = useCardEditor({
+    id,
+    view,
+    onPatch,
+    onMove,
+    onSaved: setDetail,
+    onMoved: (status) => setDetail((current) => (current ? { ...current, status } : current)),
+    onPropose,
+  })
 
   if (loadState === "not_found") {
     return (
-      <>
-        <SheetHeader>
-          <SheetTitle>{view?.title ?? "Taak"}</SheetTitle>
-          <SheetDescription>Deze taak bestaat niet meer.</SheetDescription>
-        </SheetHeader>
-        <div className="px-4">
-          <Button variant="outline" onClick={onClose}>
-            Sluiten
-          </Button>
-        </div>
-      </>
+      <div className="space-y-4 p-6 pr-14">
+        <DialogHeader>
+          <DialogTitle className="text-lg leading-snug break-words">{view?.title ?? "Taak"}</DialogTitle>
+          <DialogDescription>Deze taak bestaat niet meer.</DialogDescription>
+        </DialogHeader>
+        <Button variant="outline" onClick={onClose}>
+          Sluiten
+        </Button>
+      </div>
     )
   }
 
   return (
     <>
-      <SheetHeader className="gap-2 pr-10">
+      <DialogHeader className="shrink-0 gap-2 border-b px-6 py-5 pr-14 sm:px-7">
         {view ? (
           <>
-            <SheetTitle className="text-lg leading-snug break-words">{view.title}</SheetTitle>
-            <SheetDescription>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <KindBadge kind={view.kind} />
+              <Pill tone={STATUS_TONES[view.status]}>{STATUS_LABELS[view.status]}</Pill>
+            </div>
+            <DialogTitle className="text-xl leading-snug font-bold break-words">{view.title}</DialogTitle>
+            <DialogDescription>
               {view.customer_name} · {SOURCE_LABELS[view.source]}
-            </SheetDescription>
+            </DialogDescription>
           </>
         ) : (
           <>
-            <SheetTitle className="sr-only">Taak laden</SheetTitle>
+            <DialogTitle className="sr-only">Taak laden</DialogTitle>
+            <Skeleton className="h-4 w-28" />
             <Skeleton className="h-6 w-3/4" />
             <Skeleton className="h-4 w-1/2" />
           </>
         )}
-      </SheetHeader>
+      </DialogHeader>
 
-      <div className="flex flex-col gap-6 px-4 pb-4">
-        {loadState === "error" && (
-          <div className="space-y-2">
-            <ErrorNote>{loadError ?? "Laden mislukt."}</ErrorNote>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setLoadState("loading")
-                setReloadKey((key) => key + 1)
-              }}
-            >
-              Opnieuw proberen
-            </Button>
-          </div>
-        )}
-
-        {view && (
-          <CardFields
-            id={id}
-            view={view}
-            loaded={detail !== null}
-            users={users}
-            onPatch={onPatch}
-            onMove={onMove}
-            onSaved={setDetail}
-            onMoved={(status) => setDetail((current) => (current ? { ...current, status } : current))}
-            onPropose={onPropose}
-            onPickMore={onPickMore}
-          />
-        )}
-
-        {view?.proposal && <ProposalSection proposal={view.proposal} />}
-
-        {detail?.resolved_by_source && (
-          <p className="text-sm text-muted-foreground">Vanzelf afgerond: de bron heeft niets meer open staan.</p>
-        )}
-
-        {detail && <DoneLine detail={detail} />}
-
-        {detail ? (
-          <NoteField id={id} detail={detail} onPatch={onPatch} onSaved={setDetail} />
-        ) : (
-          loadState === "loading" && (
+      {/* Op een smal scherm scrolt alles samen; vanaf md scrolt elke kolom zelf. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col gap-6 p-6 sm:p-7 md:overflow-y-auto">
+          {loadState === "error" && (
             <div className="space-y-2">
-              <Skeleton className="h-4 w-20" />
-              <Skeleton className="h-20 w-full" />
+              <ErrorNote>{loadError ?? "Laden mislukt."}</ErrorNote>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setLoadState("loading")
+                  setReloadKey((key) => key + 1)
+                }}
+              >
+                Opnieuw proberen
+              </Button>
             </div>
-          )
-        )}
+          )}
 
-        {detail && detail.points ? (
-          <PageCardSection detail={detail} />
-        ) : detail ? (
-          <ItemsSection detail={detail} />
-        ) : (
-          loadState === "loading" && (
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
+          {view?.source === "manual" && (
+            <TitleField id={id} title={view.title} onPatch={onPatch} onSaved={setDetail} />
+          )}
+
+          {view && <CardActions view={view} loaded={loaded} editor={editor} onPickMore={onPickMore} />}
+
+          {view?.proposal && <ProposalSection proposal={view.proposal} />}
+
+          {detail?.resolved_by_source && (
+            <p className="text-sm text-muted-foreground">Vanzelf afgerond: de bron heeft niets meer open staan.</p>
+          )}
+
+          {detail && detail.points ? (
+            <PageCardSection detail={detail} />
+          ) : detail ? (
+            <ItemsSection detail={detail} />
+          ) : (
+            loadState === "loading" && (
+              <div className="space-y-2">
+                <Skeleton className="h-4 w-32" />
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+            )
+          )}
+
+          {detail && !detail.points && <SourceSection detail={detail} />}
+
+          {detail ? (
+            <NoteField id={id} detail={detail} onPatch={onPatch} onSaved={setDetail} />
+          ) : (
+            loadState === "loading" && (
+              <div className="space-y-2">
+                <Skeleton className="h-4 w-20" />
+                <Skeleton className="h-20 w-full" />
+              </div>
+            )
+          )}
+        </div>
+
+        <aside
+          aria-label="Gegevens van de taak"
+          className="flex shrink-0 flex-col gap-5 border-t bg-muted/40 p-6 md:w-80 md:overflow-y-auto md:border-t-0 md:border-l"
+        >
+          {view ? (
+            <CardFields id={id} view={view} loaded={loaded} users={users} editor={editor} />
+          ) : (
+            <div className="space-y-4">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
             </div>
-          )
-        )}
+          )}
 
-        {detail && !detail.points && <SourceSection detail={detail} />}
+          {detail && <DoneLine detail={detail} />}
+
+          {view && (
+            <DeleteFooter
+              id={id}
+              source={view.source}
+              itemCount={view.item_count}
+              inProposal={Boolean(view.proposal)}
+              onDelete={onDelete}
+              onClose={onClose}
+            />
+          )}
+        </aside>
       </div>
-
-      {view && (
-        <DeleteFooter
-          id={id}
-          source={view.source}
-          itemCount={view.item_count}
-          inProposal={Boolean(view.proposal)}
-          onDelete={onDelete}
-          onClose={onClose}
-        />
-      )}
     </>
   )
 }
 
-// --- Velden -----------------------------------------------------------------------------------
+// --- Acties en velden -------------------------------------------------------------------------
 
-function CardFields({
+type CardEditor = ReturnType<typeof useCardEditor>
+
+/**
+ * Status, medewerker, soort, moeite en impact wijzigen, plus het voorstel maken. De acties staan
+ * in de hoofdkolom en de velden in de zijkolom; daarom zit de gedeelde stand in deze hook. Een fout
+ * verschijnt bij de plek waar hij vandaan kwam.
+ */
+function useCardEditor({
   id,
   view,
-  loaded,
-  users,
   onPatch,
   onMove,
   onSaved,
   onMoved,
   onPropose,
-  onPickMore,
 }: {
   id: string
-  view: WorkCard
-  loaded: boolean
-  users: WorkBoardUser[]
-  onPatch: WorkItemSheetProps["onPatch"]
-  onMove: WorkItemSheetProps["onMove"]
+  view: WorkCard | null
+  onPatch: WorkItemDialogProps["onPatch"]
+  onMove: WorkItemDialogProps["onMove"]
   onSaved: (detail: WorkCardDetail) => void
   onMoved: (status: WorkStatus) => void
-  onPropose?: WorkItemSheetProps["onPropose"]
-  onPickMore?: WorkItemSheetProps["onPickMore"]
+  onPropose?: WorkItemDialogProps["onPropose"]
 }) {
-  const manual = view.source === "manual"
   // Tijdelijke waarden tijdens het opslaan; daarna (of bij een fout) geldt weer de kaart.
   const [pendingStatus, setPendingStatus] = useState<WorkStatus | null>(null)
   const [pendingAssignee, setPendingAssignee] = useState<string | null | undefined>(undefined)
   const [pendingKind, setPendingKind] = useState<WorkKind | null>(null)
   const [pendingEffort, setPendingEffort] = useState<WorkEffort | null>(null)
   const [pendingSeverity, setPendingSeverity] = useState<WorkSeverity | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [proposing, setProposing] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [fieldError, setFieldError] = useState<string | null>(null)
 
-  const status = pendingStatus ?? view.status
-  const assignee = pendingAssignee !== undefined ? pendingAssignee : view.assignee_id
-  const kind = pendingKind ?? view.kind
-  const effort = pendingEffort ?? view.effort
-  const severity = pendingSeverity ?? view.severity
+  const status = pendingStatus ?? view?.status ?? "kans"
   // Een kans gaat via een echt voorstel naar In voorstel; alleen verschuiven zou een kaart In
   // voorstel zetten zonder voorstel.
-  const canPropose = Boolean(onPropose) && status === "kans" && !view.proposal
+  const canPropose = Boolean(onPropose) && status === "kans" && !view?.proposal
   const nextSteps = (NEXT_STEPS[status] ?? []).filter((step) => !(canPropose && step.status === "voorstel"))
-  const [proposing, setProposing] = useState(false)
-  const assigneeKnown = !view.assignee_id || users.some((user) => user.id === view.assignee_id)
 
-  async function changeStatus(next: WorkStatus) {
-    if (next === view.status) return
-    setError(null)
+  function clearErrors() {
+    setActionError(null)
+    setFieldError(null)
+  }
+
+  async function changeStatus(next: WorkStatus, from: "action" | "field") {
+    if (!view || next === view.status) return
+    clearErrors()
     setPendingStatus(next)
     const ok = await onMove(id, next)
     setPendingStatus(null)
     if (ok) onMoved(next)
-    else setError("Verplaatsen mislukt")
+    else (from === "action" ? setActionError : setFieldError)("Verplaatsen mislukt")
   }
 
   async function propose() {
-    if (!onPropose || proposing) return
-    setError(null)
+    if (!view || !onPropose || proposing) return
+    clearErrors()
     setProposing(true)
     const message = await onPropose(view)
     // Gelukt: de pagina wisselt naar het voorstel; "bezig" blijft tot dan staan.
     if (message) {
-      setError(message)
+      setActionError(message)
       setProposing(false)
     }
   }
 
-  async function changeAssignee(value: string) {
+  async function save(patch: WorkCardPatch, clearPending: () => void) {
+    clearErrors()
+    const result = await onPatch(id, patch)
+    clearPending()
+    if (result) onSaved(result)
+    else setFieldError("Opslaan mislukt")
+  }
+
+  function changeAssignee(value: string) {
     const next = value || null
-    if (next === view.assignee_id) return
-    setError(null)
+    if (!view || next === view.assignee_id) return
     setPendingAssignee(next)
-    const result = await onPatch(id, { assignee_id: next })
-    setPendingAssignee(undefined)
-    if (result) onSaved(result)
-    else setError("Opslaan mislukt")
+    void save({ assignee_id: next }, () => setPendingAssignee(undefined))
   }
 
-  async function changeKind(next: WorkKind) {
-    if (next === view.kind) return
-    setError(null)
+  function changeKind(next: WorkKind) {
+    if (!view || next === view.kind) return
     setPendingKind(next)
-    const result = await onPatch(id, { kind: next })
-    setPendingKind(null)
-    if (result) onSaved(result)
-    else setError("Opslaan mislukt")
+    void save({ kind: next }, () => setPendingKind(null))
   }
 
-  async function changeEffort(next: WorkEffort) {
-    if (next === view.effort) return
-    setError(null)
+  function changeEffort(next: WorkEffort) {
+    if (!view || next === view.effort) return
     setPendingEffort(next)
-    const result = await onPatch(id, { effort: next })
-    setPendingEffort(null)
-    if (result) onSaved(result)
-    else setError("Opslaan mislukt")
+    void save({ effort: next }, () => setPendingEffort(null))
   }
 
-  async function changeSeverity(next: WorkSeverity) {
-    if (next === view.severity) return
-    setError(null)
+  function changeSeverity(next: WorkSeverity) {
+    if (!view || next === view.severity) return
     setPendingSeverity(next)
-    const result = await onPatch(id, { severity: next })
-    setPendingSeverity(null)
-    if (result) onSaved(result)
-    else setError("Opslaan mislukt")
+    void save({ severity: next }, () => setPendingSeverity(null))
   }
+
+  return {
+    status,
+    assignee: pendingAssignee !== undefined ? pendingAssignee : (view?.assignee_id ?? null),
+    kind: pendingKind ?? view?.kind ?? null,
+    effort: pendingEffort ?? view?.effort ?? null,
+    severity: pendingSeverity ?? view?.severity ?? null,
+    pendingStatus,
+    pendingAssignee,
+    pendingKind,
+    pendingEffort,
+    pendingSeverity,
+    proposing,
+    canPropose,
+    nextSteps,
+    actionError,
+    fieldError,
+    changeStatus,
+    propose,
+    changeAssignee,
+    changeKind,
+    changeEffort,
+    changeSeverity,
+  }
+}
+
+/** Voorstel maken en de knoppen naar de volgende stap, bovenaan de hoofdkolom. */
+function CardActions({
+  view,
+  loaded,
+  editor,
+  onPickMore,
+}: {
+  view: WorkCard
+  loaded: boolean
+  editor: CardEditor
+  onPickMore?: WorkItemDialogProps["onPickMore"]
+}) {
+  const { canPropose, nextSteps, proposing, pendingStatus } = editor
+  if (!canPropose && nextSteps.length === 0) return null
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {canPropose && (
+          <>
+            <Button
+              size="sm"
+              className="font-semibold"
+              disabled={proposing || pendingStatus !== null || !loaded}
+              onClick={() => void editor.propose()}
+            >
+              {proposing ? <Loader2 className="animate-spin" aria-hidden="true" /> : <FileText aria-hidden="true" />}
+              {proposing ? "Voorstel wordt gemaakt…" : "Voorstel maken"}
+            </Button>
+            {onPickMore && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-muted-foreground"
+                disabled={proposing}
+                title="Kies op het bord meer kansen van deze klant voor hetzelfde voorstel"
+                onClick={() => onPickMore(view)}
+              >
+                Meer kaarten kiezen
+              </Button>
+            )}
+          </>
+        )}
+        {nextSteps.map((step, index) => {
+          const primary = index === 0 && !canPropose
+          return (
+            <Button
+              key={step.status}
+              size="sm"
+              variant={primary ? "default" : "ghost"}
+              className={primary ? "font-semibold" : "text-muted-foreground"}
+              disabled={pendingStatus !== null || !loaded || proposing}
+              onClick={() => void editor.changeStatus(step.status, "action")}
+            >
+              {step.label}
+              {primary && <ArrowRight aria-hidden="true" />}
+            </Button>
+          )
+        })}
+      </div>
+      {editor.actionError && <InlineError>{editor.actionError}</InlineError>}
+    </div>
+  )
+}
+
+/** De velden onder elkaar in de zijkolom: status, medewerker, moeite, impact, klant en soort. */
+function CardFields({
+  id,
+  view,
+  loaded,
+  users,
+  editor,
+}: {
+  id: string
+  view: WorkCard
+  loaded: boolean
+  users: WorkBoardUser[]
+  editor: CardEditor
+}) {
+  const manual = view.source === "manual"
+  const { status, assignee, kind, effort, severity } = editor
+  const assigneeKnown = !view.assignee_id || users.some((user) => user.id === view.assignee_id)
 
   return (
     <div className="space-y-4">
-      {manual && <TitleField id={id} title={view.title} onPatch={onPatch} onSaved={onSaved} />}
-
-      {(canPropose || nextSteps.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {canPropose && (
-            <>
-              <Button
-                size="sm"
-                className="font-semibold"
-                disabled={proposing || pendingStatus !== null || !loaded}
-                onClick={() => void propose()}
-              >
-                {proposing ? <Loader2 className="animate-spin" aria-hidden="true" /> : <FileText aria-hidden="true" />}
-                {proposing ? "Voorstel wordt gemaakt…" : "Voorstel maken"}
-              </Button>
-              {onPickMore && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="text-muted-foreground"
-                  disabled={proposing}
-                  title="Kies op het bord meer kansen van deze klant voor hetzelfde voorstel"
-                  onClick={() => onPickMore(view)}
-                >
-                  Meer kaarten kiezen
-                </Button>
-              )}
-            </>
-          )}
-          {nextSteps.map((step, index) => {
-            const primary = index === 0 && !canPropose
-            return (
-              <Button
-                key={step.status}
-                size="sm"
-                variant={primary ? "default" : "ghost"}
-                className={primary ? "font-semibold" : "text-muted-foreground"}
-                disabled={pendingStatus !== null || !loaded || proposing}
-                onClick={() => void changeStatus(step.status)}
-              >
-                {step.label}
-                {primary && <ArrowRight aria-hidden="true" />}
-              </Button>
-            )
-          })}
-        </div>
-      )}
-
-      <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="space-y-1.5">
-          <dt className={labelClass}>Klant</dt>
-          <dd className="text-sm">{view.customer_name}</dd>
-        </div>
-        <div className="space-y-1.5">
-          <dt className={labelClass}>
-            {manual ? <label htmlFor={`${id}-kind`}>Soort</label> : "Soort"}
-          </dt>
-          <dd>
-            {manual ? (
-              <select
-                id={`${id}-kind`}
-                className={selectClass}
-                value={kind}
-                disabled={pendingKind !== null}
-                onChange={(event) => void changeKind(event.target.value as WorkKind)}
-              >
-                {KINDS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <KindBadge kind={view.kind} />
-            )}
-          </dd>
-        </div>
+      <dl className="flex flex-col gap-4">
         <div className="space-y-1.5">
           <dt className={labelClass}>
             <label htmlFor={`${id}-status`}>Status</label>
@@ -483,8 +541,8 @@ function CardFields({
               id={`${id}-status`}
               className={selectClass}
               value={status}
-              disabled={pendingStatus !== null || !loaded}
-              onChange={(event) => void changeStatus(event.target.value as WorkStatus)}
+              disabled={editor.pendingStatus !== null || !loaded}
+              onChange={(event) => void editor.changeStatus(event.target.value as WorkStatus, "field")}
             >
               {STATUS_ORDER.map((option) => (
                 <option key={option} value={option}>
@@ -508,8 +566,8 @@ function CardFields({
               id={`${id}-assignee`}
               className={selectClass}
               value={assignee ?? ""}
-              disabled={pendingAssignee !== undefined}
-              onChange={(event) => void changeAssignee(event.target.value)}
+              disabled={editor.pendingAssignee !== undefined}
+              onChange={(event) => editor.changeAssignee(event.target.value)}
             >
               <option value="">Niet toegewezen</option>
               {!assigneeKnown && view.assignee_id && (
@@ -523,7 +581,7 @@ function CardFields({
             </select>
           </dd>
         </div>
-        {status !== "done" && (
+        {status !== "done" && effort && severity && (
           <>
             <div className="space-y-1.5">
               <dt className={labelClass} id={`${id}-effort`}>
@@ -535,8 +593,8 @@ function CardFields({
                   options={EFFORTS}
                   labels={EFFORT_LABELS}
                   value={effort}
-                  disabled={pendingEffort !== null}
-                  onChange={(next) => void changeEffort(next)}
+                  disabled={editor.pendingEffort !== null}
+                  onChange={editor.changeEffort}
                 />
                 <span className="text-xs text-muted-foreground" title="Impact × gemak, van 1 tot 9">
                   Score{" "}
@@ -555,8 +613,8 @@ function CardFields({
                     options={SEVERITIES}
                     labels={SEVERITY_LABELS}
                     value={severity}
-                    disabled={pendingSeverity !== null}
-                    onChange={(next) => void changeSeverity(next)}
+                    disabled={editor.pendingSeverity !== null}
+                    onChange={editor.changeSeverity}
                   />
                 ) : (
                   <span className="inline-flex h-8 items-center gap-2 text-xs text-muted-foreground">
@@ -568,9 +626,37 @@ function CardFields({
             </div>
           </>
         )}
+        <div className="space-y-1.5">
+          <dt className={labelClass}>Klant</dt>
+          <dd className="text-sm">{view.customer_name}</dd>
+        </div>
+        <div className="space-y-1.5">
+          <dt className={labelClass}>
+            {manual ? <label htmlFor={`${id}-kind`}>Soort</label> : "Soort"}
+          </dt>
+          <dd>
+            {manual ? (
+              <select
+                id={`${id}-kind`}
+                className={selectClass}
+                value={kind ?? view.kind}
+                disabled={editor.pendingKind !== null}
+                onChange={(event) => editor.changeKind(event.target.value as WorkKind)}
+              >
+                {KINDS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <KindBadge kind={view.kind} />
+            )}
+          </dd>
+        </div>
       </dl>
 
-      {error && <InlineError>{error}</InlineError>}
+      {editor.fieldError && <InlineError>{editor.fieldError}</InlineError>}
     </div>
   )
 }
@@ -628,7 +714,7 @@ function TitleField({
 }: {
   id: string
   title: string
-  onPatch: WorkItemSheetProps["onPatch"]
+  onPatch: WorkItemDialogProps["onPatch"]
   onSaved: (detail: WorkCardDetail) => void
 }) {
   // `null` = niet aangeraakt: dan volgt het veld de kaart.
@@ -698,7 +784,7 @@ function NoteField({
 }: {
   id: string
   detail: WorkCardDetail
-  onPatch: WorkItemSheetProps["onPatch"]
+  onPatch: WorkItemDialogProps["onPatch"]
   onSaved: (detail: WorkCardDetail) => void
 }) {
   const saved = detail.note ?? ""
@@ -1036,7 +1122,7 @@ function DeleteFooter({
   source: WorkSource
   itemCount: number
   inProposal: boolean
-  onDelete: WorkItemSheetProps["onDelete"]
+  onDelete: WorkItemDialogProps["onDelete"]
   onClose: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
@@ -1054,7 +1140,7 @@ function DeleteFooter({
   }
 
   return (
-    <div className="mt-auto border-t p-4">
+    <div className="mt-auto border-t pt-4">
       {confirming ? (
         <div className="space-y-3" role="group" aria-label="Verwijderen bevestigen">
           <p className="text-sm">{deleteExplanation(source, itemCount)}</p>

@@ -1,4 +1,4 @@
-// Kleine bouwstenen van de werkvoorraad, gedeeld door het bord en het paneel. Geen hooks, dus
+// Kleine bouwstenen van de werkvoorraad, gedeeld door het bord en de kaartmodal. Geen hooks, dus
 // zonder "use client": `BoardSkeleton` kan zo ook als Suspense-fallback in de servercomponent.
 
 import { Info, TriangleAlert, X } from "lucide-react"

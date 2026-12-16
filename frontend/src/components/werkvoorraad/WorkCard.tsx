@@ -82,7 +82,7 @@ function ProposalLink({ proposal }: { proposal: WorkCardProposal }) {
       )}
       <Link
         href={proposalHref(proposal.id)}
-        // De klik en Enter horen bij de link, niet bij de kaart (die opent anders het paneel).
+        // De klik en Enter horen bij de link, niet bij de kaart (die opent anders de kaartmodal).
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
         className="inline-flex min-w-0 items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -95,10 +95,10 @@ function ProposalLink({ proposal }: { proposal: WorkCardProposal }) {
 }
 
 /**
- * Eén kaart op het bord, sleepbaar. In Kans en In voorstel staat er een regel met score en moeite bij. Klik of Enter opent het paneel; na een sleepactie blokkeert
+ * Eén kaart op het bord, sleepbaar. In Kans en In voorstel staat er een regel met score en moeite bij. Klik of Enter opent de kaartmodal; na een sleepactie blokkeert
  * de sleepbibliotheek de klik zelf. Spatie start slepen met het toetsenbord.
  *
- * In de selectiemodus (`selecting`) is slepen uit en openen klik, Enter en spatie het paneel niet:
+ * In de selectiemodus (`selecting`) is slepen uit en openen klik, Enter en spatie de kaartmodal niet:
  * een kaart met `pick` (kolom Kans) wordt aan- of uitgevinkt, de rest is gedimd.
  */
 export const WorkCard = memo(function WorkCard({

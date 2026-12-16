@@ -12,7 +12,7 @@ import { BoardNotice, BoardSkeleton } from "@/components/werkvoorraad/parts"
 import { SelectionBar } from "@/components/werkvoorraad/SelectionBar"
 import { boardKeyOf, useWorkBoard } from "@/components/werkvoorraad/use-work-board"
 import type { KansSelection } from "@/components/werkvoorraad/WorkCard"
-import { WorkItemSheet } from "@/components/werkvoorraad/WorkItemSheet"
+import { WorkItemDialog } from "@/components/werkvoorraad/WorkItemDialog"
 import { createProposal, MAX_PROPOSAL_CARDS, proposalHref, ProposalError } from "@/lib/proposals"
 import { writeUrlParams } from "@/lib/url-state"
 import {
@@ -68,9 +68,9 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
     (cardId: string, toStatus: WorkStatus, toIndex: number) => void move(cardId, toStatus, toIndex),
     [move]
   )
-  const sheetMove = useCallback((cardId: string, toStatus: WorkStatus) => move(cardId, toStatus), [move])
+  const dialogMove = useCallback((cardId: string, toStatus: WorkStatus) => move(cardId, toStatus), [move])
   const { remove } = board
-  const sheetDelete = useCallback(
+  const dialogDelete = useCallback(
     async (cardId: string) => {
       const result = await remove(cardId)
       if (result.ok) closeCard()
@@ -194,7 +194,7 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
     }
   }
 
-  // Vanuit het paneel: een voorstel van alleen deze kaart (voor meer kaarten in één voorstel:
+  // Vanuit de kaartmodal: een voorstel van alleen deze kaart (voor meer kaarten in één voorstel:
   // "Meer kaarten kiezen").
   async function proposeCard(card: WorkCard): Promise<string | null> {
     try {
@@ -207,7 +207,7 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
     }
   }
 
-  // Vanuit het paneel: het paneel sluiten en het kiezen starten met deze kaart al aangevinkt.
+  // Vanuit de kaartmodal: de modal sluiten en het kiezen starten met deze kaart al aangevinkt.
   function pickMoreFrom(card: WorkCard) {
     closeCard()
     setSelecting(true)
@@ -334,14 +334,14 @@ export function WorkBoardPage({ currentUserId }: { currentUserId: string | null 
         </div>
       )}
 
-      <WorkItemSheet
+      <WorkItemDialog
         cardId={filters.cardId}
         card={selectedCard}
         users={board.board?.users ?? []}
         onClose={closeCard}
         onPatch={board.patch}
-        onMove={sheetMove}
-        onDelete={sheetDelete}
+        onMove={dialogMove}
+        onDelete={dialogDelete}
         onPropose={proposeCard}
         onPickMore={pickMoreFrom}
       />
