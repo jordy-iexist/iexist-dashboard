@@ -333,7 +333,9 @@ class PageCardTest(_Base):
             proposal.ai_usage = {"calls": 1, "input_tokens": 5, "output_tokens": 5, "cost_usd": 0.5}
             manual = db.get(ProposalItem, manual_item)
             manual.description, manual.choice = "Handmatig bewerkt.", "akkoord"
-            db.get(ProposalItem, page_item).choice = "vraag"
+            page_row = db.get(ProposalItem, page_item)
+            page_row.choice = "vraag"
+            page_row.point_choices = {self.keys[0]: {"choice": "vraag", "comment": "?"}}
             db.commit()
 
         worker.write_proposal_task.run(proposal_id, [page_item])
@@ -346,7 +348,7 @@ class PageCardTest(_Base):
         self.assertEqual(row.ai_usage["calls"], 2)
         manual, page = self.items(proposal_id)
         self.assertEqual((manual.description, manual.choice), ("Handmatig bewerkt.", "akkoord"))
-        self.assertEqual((page.title, page.choice), ("Nieuwe titel", None))
+        self.assertEqual((page.title, page.choice, page.point_choices), ("Nieuwe titel", None, None))
         self.assertEqual([p["key"] for p in page.points], self.keys)
 
     def test_failed_item_rewrite_goes_back_to_concept(self):
