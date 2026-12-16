@@ -15,19 +15,18 @@ Alle routes gaan uit van de pagina-id (`LaunchContentPage.id`); de scan wordt ui
   Het voorstel van een sectie heeft `client_approval` bij akkoord van de klant.
 - `POST /content-pages/{id}/rewrite` en `/new-section`: start `run_page_rewrite_task`.
 
-Herschrijven gebeurt altijd op dezelfde URL in de nieuwste voltooide fase 3-scan, want daar horen
-de voorstellen bij (en zo komen ze in Aanpassingen).
+Herschrijven gebeurt altijd op dezelfde URL in de nieuwste fase 3-scan (voltooid of in
+AI-analyse), want daar horen de voorstellen bij (en zo komen ze in Aanpassingen).
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
-from app.db.models import CustomerWebsite, LaunchContentPage, LaunchScan, WorkItem
+from app.db.models import CustomerWebsite, LaunchContentPage, LaunchScan
 from app.db.session import get_db
 from app.features.customers.rankings import keyword_key
 from app.features.launch_checklist.mappers import to_suggestion_item
@@ -55,9 +54,7 @@ from app.features.launch_checklist.services.discovery import url_key
 from app.features.proposals.services.approvals import Approval, client_approvals
 from app.features.site_changes.services.changes import issue_source_key
 from app.features.site_changes.services.sources import keyed_suggestions
-from app.features.work_queue.services.sources_site_changes import site_changes_adapter
-from app.features.work_queue.services.sync import apply_groups
-from app.features.work_queue.services.types import ACTIVE_STATUSES, SOURCE_SITE_CHANGES
+from app.features.work_queue.services.page_card import find_page_card
 
 logger = logging.getLogger(__name__)
 
@@ -143,40 +140,12 @@ def _set_client_approvals(
 def _page_card(db: Session, customer_id: str, url: str) -> tuple[str, str] | None:
     """(id, status) van de open paginakaart "Content verbeteren /pad" in de werkvoorraad.
 
-    Staat er nog geen kaart (het bord is sinds de scan niet geopend), dan wordt alleen de bron
-    Aanpassingen van deze klant gesynchroniseerd, zoals `GET /work-queue/board` dat doet. Een fout
-    daarbij laat de pagina gewoon laden, zonder kaart.
+    Zie `work_queue.services.page_card.find_page_card`: zonder kaart wordt alleen de bron
+    Aanpassingen van deze klant gesynchroniseerd; een fout daarbij laat de pagina gewoon laden,
+    zonder kaart.
     """
-    ukey = url_key(url)
-
-    def find() -> tuple[str, str] | None:
-        row = (
-            db.query(WorkItem.id, WorkItem.status)
-            .filter(
-                WorkItem.customer_website_id == customer_id,
-                WorkItem.source == SOURCE_SITE_CHANGES,
-                WorkItem.group_key == ukey,
-                WorkItem.status.in_(ACTIVE_STATUSES),
-            )
-            .first()
-        )
-        return (row[0], row[1]) if row else None
-
-    found = find()
-    if found is not None:
-        return found
-    try:
-        groups = site_changes_adapter.collect(db, {customer_id})
-        if not any(group.group_key == ukey for group in groups):
-            return None
-        apply_groups(db, groups, sources={SOURCE_SITE_CHANGES}, customer_ids={customer_id},
-                     now=datetime.now(timezone.utc))
-        db.commit()
-    except Exception:
-        db.rollback()
-        logger.exception("Contentpagina: paginakaart in de werkvoorraad bijwerken mislukt")
-        return None
-    return find()
+    card = find_page_card(db, customer_id, url)
+    return (card.id, card.status) if card is not None else None
 
 
 @router.get("/content-pages/{page_id}/performance", response_model=PagePerformanceResponse)
@@ -243,7 +212,7 @@ def start_content_page_competitors(
 
 
 def _target(db: Session, customer: CustomerWebsite, page: LaunchContentPage):
-    """(scan, pagina) in de nieuwste voltooide fase 3-scan met dezelfde URL, of (None, None)."""
+    """(scan, pagina) in de nieuwste fase 3-scan (voltooid of in AI-analyse) met dezelfde URL, of (None, None)."""
     return page_insights.latest_page(db, customer.id, page.url)
 
 

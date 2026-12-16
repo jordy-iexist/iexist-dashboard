@@ -490,6 +490,17 @@ class RouterTest(_Db):
         data = self.client.get("/api/launch-checklist/content-pages/page-0").json()
         self.assertEqual((data["is_latest"], data["latest_page_id"]), (False, PAGE))
 
+    def test_detail_during_ai_analysis_stays_latest(self):
+        """Tijdens de AI-analyse staat de scan op 'analyzing'; hij blijft de nieuwste."""
+        self.add(LaunchScan(id="scan-0", customer_website_id=CID, phase=3, status="completed",
+                            base_url="https://www.klant.nl/", created_by=USER, created_at=NOW - timedelta(days=9),
+                            updated_at=NOW, completed_at=NOW - timedelta(days=9)))
+        with self.Session() as db:
+            db.get(LaunchScan, SCAN).status = "analyzing"
+            db.commit()
+        data = self.client.get(self.base).json()
+        self.assertEqual((data["is_latest"], data["latest_page_id"]), (True, PAGE))
+
     def test_competitors_start_and_get(self):
         task = Mock()
         with patch("app.worker.tasks.run_page_insights_task", task):

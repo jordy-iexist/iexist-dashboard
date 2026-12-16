@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import User
 from app.features.site_changes.schemas import (
+    AppliedInfo,
+    ApplyInfo,
     ChangeGroup,
     ChangeItem,
     PageDetail,
@@ -12,7 +14,9 @@ from app.features.site_changes.schemas import (
     SchemaSummary,
     SourceRef,
     VerifyDetail,
+    WordPressInfo,
 )
+from app.features.site_changes.services.apply import applied_view, apply_mode, detail_of, item_block_reason
 from app.features.site_changes.services.changes import (
     APPROVED,
     DONE,
@@ -25,6 +29,7 @@ from app.features.site_changes.services.changes import (
 )
 from app.features.site_changes.services.sources import PageInfo, path_of
 from app.features.site_changes.services.verify import issue_checkable, suggestion_checkable
+from app.features.site_changes.services.wp_target import WordPressTarget
 
 _SEVERITY_ORDER = {"hoog": 0, "middel": 1, "laag": 2}
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -35,7 +40,8 @@ def user_names(db: Session, entries: list[Entry]) -> dict[str, str]:
     ids: set[str] = set()
     for entry in entries:
         if entry.row is not None:
-            ids.update(i for i in (entry.row.reviewed_by, entry.row.done_by) if i)
+            ids.update(i for i in (entry.row.reviewed_by, entry.row.done_by, entry.row.applied_by,
+                                   detail_of(entry.row).get("failed_by")) if i)
         elif entry.source is not None and entry.source.updated_by:
             ids.add(entry.source.updated_by)
     if not ids:
@@ -63,9 +69,13 @@ def _source_ref(entry: Entry) -> SourceRef:
     return SourceRef(suggestion_id=ref.get("suggestion_id"), issue_id=ref.get("issue_id"))
 
 
+def wordpress_info(target: WordPressTarget | None) -> WordPressInfo | None:
+    return WordPressInfo(**target.public()) if target is not None else None
+
+
 def to_change_item(
     entry: Entry, names: dict[str, str], *, transient_detail: dict[str, Any] | None = None,
-    transient_verified: bool | None = None,
+    transient_verified: bool | None = None, target: WordPressTarget | None = None,
 ) -> ChangeItem:
     row, source = entry.row, entry.source
     status = entry.status or OPEN
@@ -113,6 +123,8 @@ def to_change_item(
         source_phase=entry.field("source_phase"),
         source_date=entry.field("source_date"),
         code=entry.field("code"),
+        apply=ApplyInfo(mode=apply_mode(entry), blocked_reason=item_block_reason(entry, target)),
+        applied=AppliedInfo(**view) if (view := applied_view(row, names)) is not None else None,
     )
 
 
@@ -167,6 +179,7 @@ def to_page_detail(
     *,
     transient: dict[str, tuple[dict[str, Any], bool | None]] | None = None,
     last_checked_at: datetime | None = None,
+    target: WordPressTarget | None = None,
 ) -> PageDetail:
     transient = transient or {}
     groups: dict[str, list[ChangeItem]] = {}
@@ -178,6 +191,7 @@ def to_page_detail(
             entry, names,
             transient_detail=extra[0] if extra else None,
             transient_verified=extra[1] if extra else None,
+            target=target,
         )
         if item.status in (OPEN, APPROVED):
             groups.setdefault(item.topic, []).append(item)
@@ -198,4 +212,5 @@ def to_page_detail(
         done=done,
         schema=SchemaSummary(**schema) if schema is not None else None,
         last_checked_at=last_checked_at or last_checked(entries),
+        wordpress=wordpress_info(target),
     )

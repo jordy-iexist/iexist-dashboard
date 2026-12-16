@@ -569,7 +569,7 @@ class SuggestionValueUpdate(BaseModel):
 class ContentPageWorkspaceDetail(ContentPageDetail):
     """`GET /content-pages/{id}`: de pagina zonder scan in het adres.
 
-    `is_latest`: de rij hoort bij de nieuwste voltooide fase 3-scan van de klant.
+    `is_latest`: de rij hoort bij de nieuwste fase 3-scan van de klant (voltooid of in AI-analyse).
     `latest_page_id`: dezelfde URL in die scan (gelijk aan `id` als `is_latest`), of None.
     `work_item_id`/`work_item_status`: de open paginakaart "Content verbeteren /pad" in de
     werkvoorraad, of None als er voor deze pagina niets open staat.

@@ -1,17 +1,16 @@
 "use client"
 
-import { ArrowLeft, ExternalLink, KanbanSquare, ListChecks, Loader2, Sparkles } from "lucide-react"
-import Link from "next/link"
+import { ArrowLeft, ExternalLink, ListChecks, Loader2, Sparkles } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { dateTime, focusSourceLabel } from "@/components/livegang/page/page-logic"
+import { PageProposalAction } from "@/components/livegang/page/PageProposalAction"
 import { KeywordEditor, textButton } from "@/components/livegang/scan/content-page-parts"
 import { ActionMenu } from "@/components/livegang/scan/ui"
 import type { ContentPageFull, PagePerformance } from "@/lib/content-page"
 import { formatCount, PAGE_TYPE_LABELS, type ContentPageDetail } from "@/lib/launch-checklist"
 import { seoGeoSectionHref } from "@/lib/seo-geo-sections"
 import { changesHref } from "@/lib/site-changes"
-import { STATUS_LABELS, workBoardHref, type WorkStatus } from "@/lib/work-queue"
 
 /** Bron van het focuszoekwoord in de paginaregel ("automatisch (AI)"). */
 export function keywordSourceText(source: string | null): string | null {
@@ -139,22 +138,7 @@ export function PageRegel({
             )}
             {analysing ? "Analyse loopt…" : detail.analysis_status === "done" ? "Opnieuw analyseren" : "Analyseer met AI"}
           </Button>
-          {detail.work_item_id && (
-            <Button variant="outline" asChild>
-              <Link
-                href={workBoardHref({ customerId, cardId: detail.work_item_id })}
-                title="Open de kaart van deze pagina in de werkvoorraad"
-              >
-                <KanbanSquare aria-hidden="true" />
-                Werkvoorraad
-                {detail.work_item_status && detail.work_item_status in STATUS_LABELS && (
-                  <span className="text-muted-foreground">
-                    · {STATUS_LABELS[detail.work_item_status as WorkStatus]}
-                  </span>
-                )}
-              </Link>
-            </Button>
-          )}
+          <PageProposalAction customerId={customerId} url={detail.url} />
           <ActionMenu
             label="Meer"
             items={[

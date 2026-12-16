@@ -377,6 +377,23 @@ export function deleteCard(cardId: string) {
   return apiFetch<{ ok: true }>(cardPath(cardId), { method: "DELETE" })
 }
 
+/** De paginakaart (bron Aanpassingen) van één pagina, kort: voor de knoppen op de pagina zelf. */
+export type PageCard = {
+  id: string
+  status: WorkStatus
+  title: string
+  /** Het open voorstel waar de kaart in zit, anders null. */
+  proposal: WorkCardProposal | null
+}
+
+export type PageCardResponse = { card: PageCard | null }
+
+/** De paginakaart van `url` bij deze klant; `card: null` als de pagina (nog) geen kaart heeft. */
+export function fetchPageCard(customerId: string, url: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ customer_id: customerId, url })
+  return apiFetch<PageCardResponse>(`/page-card?${query}`, { signal })
+}
+
 // --- Adres ----------------------------------------------------------------------------------
 
 /** Pad naar het bord met de gegeven filters; lege waarden worden weggelaten. */

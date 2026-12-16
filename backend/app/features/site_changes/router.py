@@ -1,7 +1,10 @@
-"""Aanpassingen per pagina: inzien, beoordelen, afvinken en live controleren.
+"""Aanpassingen per pagina: inzien, beoordelen, afvinken, doorvoeren en live controleren.
 
-Er wordt niets naar WordPress geschreven; de medewerker voert wijzigingen zelf door en het
-dashboard controleert het resultaat op de live pagina.
+Goedgekeurde punten kunnen via WordPress worden doorgevoerd (meta via Rank Math, koppen en tekst
+via de Elementor MCP als concept). Er wordt alleen naar WordPress geschreven na een expliciete
+bevestiging: eerst `.../prepare` (alleen lezen, geeft het plan en een `confirm_token`), daarna de
+schrijfroute met dat token (zie `services/apply.py`). Zonder koppeling voert de medewerker zelf
+door en controleert het dashboard het resultaat op de live pagina.
 """
 from __future__ import annotations
 
@@ -24,28 +27,39 @@ from app.db.session import get_db
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.site_changes.mappers import (
     open_high_count,
+    wordpress_info,
     to_change_item,
     to_page_detail,
     to_page_summary,
     user_names,
 )
 from app.features.site_changes.schemas import (
+    ApplyResponse,
+    ApprovedPage,
+    ApprovedResponse,
     ChangeItem,
     ChangeUpdate,
+    ConfirmRequest,
+    ItemsRequest,
     PageCheckRequest,
     PageCheckResponse,
     PageDetail,
     PagesResponse,
     PageTotals,
+    PageUrlRequest,
+    PrepareResponse,
+    PreviewResponse,
     SourceInfo,
 )
-from app.features.site_changes.services import verify
+from app.features.site_changes.services import apply as apply_service
+from app.features.site_changes.services import verify, wp_target
 from app.features.site_changes.services.changes import (
     APPROVED,
     DONE,
     KIND_ISSUE,
     KIND_SUGGESTION,
     OPEN,
+    TOPIC_ORDER,
     ChangeActionError,
     Entry,
     apply_action,
@@ -79,6 +93,7 @@ def _get_customer(db: Session, customer_id: str) -> CustomerWebsite:
 def _page_detail(
     db: Session, customer_id: str, ukey: str, *,
     transient: dict[str, tuple[dict[str, Any], bool | None]] | None = None, last_checked_at=None,
+    target: wp_target.WordPressTarget | None = None,
 ) -> PageDetail:
     sources, entries = collect_entries(db, customer_id, ukey)
     if not entries:
@@ -86,7 +101,7 @@ def _page_detail(
     info = sources.pages.get(ukey) or PageInfo(url=entries[0].page_url, path=path_of(entries[0].page_url))
     return to_page_detail(
         info, entries, user_names(db, entries), schema_summary(db, customer_id, ukey),
-        transient=transient, last_checked_at=last_checked_at,
+        transient=transient, last_checked_at=last_checked_at, target=target,
     )
 
 
@@ -116,18 +131,19 @@ async def list_pages(
         ),
         has_sources=sources.has_sources,
         sources=[SourceInfo(**source) for source in page_sources(db, customer_id)],
+        approved_count=apply_service.applicable_count(entries),
     )
 
 
 @router.get("/customers/{customer_id}/page", response_model=PageDetail)
-async def get_page(
+def get_page(
     customer_id: str,
     url: str = Query(min_length=1, max_length=2000),
-    _user_id: str = Depends(require_user_id),
+    user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    _get_customer(db, customer_id)
-    return _page_detail(db, customer_id, url_key(url))
+    customer = _get_customer(db, customer_id)
+    return _page_detail(db, customer_id, url_key(url), target=wp_target.resolve(db, customer, user_id))
 
 
 # --- beoordelen -------------------------------------------------------------------
@@ -190,16 +206,17 @@ def _find_entry(db: Session, customer_id: str, payload: ChangeUpdate) -> Entry:
 
 
 @router.put("/customers/{customer_id}/changes", response_model=ChangeItem)
-async def update_change(
+def update_change(
     customer_id: str,
     payload: ChangeUpdate,
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    _get_customer(db, customer_id)
+    customer = _get_customer(db, customer_id)
     entry = _find_entry(db, customer_id, payload)
     names = user_names(db, [entry])
-    before = to_change_item(entry, names)
+    target = wp_target.resolve(db, customer, user_id)
+    before = to_change_item(entry, names, target=target)
     ukey, key = entry.url_key, entry.key
     try:
         apply_action(db, customer_id, entry, action=payload.action, user_id=user_id,
@@ -212,12 +229,12 @@ async def update_change(
     _, entries = collect_entries(db, customer_id, ukey)
     current = next((e for e in entries if e.key == key), None)
     if current is not None:
-        return to_change_item(current, user_names(db, entries))
+        return to_change_item(current, user_names(db, entries), target=target)
     # Heropend en de bron bestaat niet meer: het punt is weer 'open' zonder rij.
     return before.model_copy(update={
         "change_id": None, "status": OPEN, "approved_value": None, "edited": False, "verified": None,
         "verify_detail": None, "reviewed_by": None, "reviewed_at": None, "done_by": None, "done_at": None,
-        "note": None,
+        "note": None, "applied": None,
     })
 
 
@@ -234,13 +251,14 @@ def _broken_candidates(entry: Entry) -> list[dict[str, Any]]:
 
 
 @router.post("/customers/{customer_id}/page/check", response_model=PageCheckResponse)
-async def check_page(
+def check_page(
     customer_id: str,
     payload: PageCheckRequest,
     user_id: str = Depends(require_user_id),
     db: Session = Depends(get_db),
 ):
-    _get_customer(db, customer_id)
+    customer = _get_customer(db, customer_id)
+    target = wp_target.resolve(db, customer, user_id)
     ukey = url_key(payload.url)
     sources, entries = collect_entries(db, customer_id, ukey)
     if not entries:
@@ -257,7 +275,7 @@ async def check_page(
         and verify.issue_checkable(e.source.type_key)
     ]
     if not suggestions and not issues:
-        page = _page_detail(db, customer_id, ukey)
+        page = _page_detail(db, customer_id, ukey, target=target)
         return PageCheckResponse(page=page, checked=0, verified=0, resolved_issues=0)
 
     info = sources.pages.get(ukey)
@@ -308,5 +326,138 @@ async def check_page(
 
     rebuild_scans(db, scans)
     db.commit()
-    page = _page_detail(db, customer_id, ukey, transient=transient, last_checked_at=checked_at)
+    page = _page_detail(db, customer_id, ukey, transient=transient, last_checked_at=checked_at, target=target)
     return PageCheckResponse(page=page, checked=checked, verified=verified, resolved_issues=resolved)
+
+
+# --- doorvoeren in WordPress (altijd voorbereiden + bevestigen) -------------------------------
+
+def _run(db: Session, fn, *args):
+    try:
+        return fn(*args)
+    except apply_service.ApplyError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+def _refs(payload: ItemsRequest) -> list[tuple[str, str]]:
+    if len(payload.items) > apply_service.MAX_ITEMS:
+        raise HTTPException(status_code=422, detail=f"Maximaal {apply_service.MAX_ITEMS} punten tegelijk.")
+    return [(item.source_kind, item.source_key) for item in payload.items]
+
+
+@router.get("/customers/{customer_id}/approved", response_model=ApprovedResponse)
+def list_approved(
+    customer_id: str,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Goedgekeurde punten per pagina met hun WordPress-route (venster "Doorvoeren op de site")."""
+    customer = _get_customer(db, customer_id)
+    target = wp_target.resolve(db, customer, user_id)
+    sources, entries = collect_entries(db, customer_id)
+    approved = [e for e in entries if e.status == APPROVED]
+    names = user_names(db, approved)
+    by_page: dict[str, list[Entry]] = defaultdict(list)
+    for entry in approved:
+        by_page[entry.url_key].append(entry)
+    pages = []
+    for ukey, page_entries in by_page.items():
+        info = sources.pages.get(ukey) or PageInfo(url=page_entries[0].page_url, path=path_of(page_entries[0].page_url))
+        items = sorted((to_change_item(e, names, target=target) for e in page_entries),
+                       key=lambda i: (TOPIC_ORDER.get(i.topic, 99), i.title.lower()))
+        pages.append(ApprovedPage(url=info.url, path=info.path or path_of(info.url), title=info.title, items=items))
+    pages.sort(key=lambda p: p.path)
+    return ApprovedResponse(pages=pages, wordpress=wordpress_info(target),
+                            approved_count=apply_service.applicable_count(entries))
+
+
+@router.post("/customers/{customer_id}/apply/prepare", response_model=PrepareResponse)
+def prepare_apply(
+    customer_id: str,
+    payload: ItemsRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Alleen lezen: wat er per punt gaat gebeuren, plus een bevestigingstoken (10 minuten)."""
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.prepare_apply, db, customer, user_id, _refs(payload))
+
+
+@router.post("/customers/{customer_id}/apply", response_model=ApplyResponse)
+def apply_changes(
+    customer_id: str,
+    payload: ConfirmRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Voert precies het bevestigde plan uit (synchroon, per pagina)."""
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.apply, db, customer, user_id, payload.confirm_token)
+
+
+@router.post("/customers/{customer_id}/page/preview", response_model=PreviewResponse)
+def page_preview(
+    customer_id: str,
+    payload: PageUrlRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.preview, db, customer, user_id, payload.url)
+
+
+@router.post("/customers/{customer_id}/page/publish/prepare", response_model=PrepareResponse)
+def prepare_publish(
+    customer_id: str,
+    payload: PageUrlRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.prepare_publish, db, customer, user_id, payload.url)
+
+
+@router.post("/customers/{customer_id}/page/publish", response_model=ApplyResponse)
+def publish_page(
+    customer_id: str,
+    payload: ConfirmRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.publish, db, customer, user_id, payload.confirm_token)
+
+
+@router.post("/customers/{customer_id}/page/discard", response_model=ApplyResponse)
+def discard_concept(
+    customer_id: str,
+    payload: PageUrlRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Oude teksten terug in het concept; de live pagina verandert niet (de frontend vraagt eerst bevestiging)."""
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.discard, db, customer, user_id, payload.url)
+
+
+@router.post("/customers/{customer_id}/changes/revert/prepare", response_model=PrepareResponse)
+def prepare_revert(
+    customer_id: str,
+    payload: ItemsRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.prepare_revert, db, customer, user_id, _refs(payload))
+
+
+@router.post("/customers/{customer_id}/changes/revert", response_model=ApplyResponse)
+def revert_changes(
+    customer_id: str,
+    payload: ConfirmRequest,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    customer = _get_customer(db, customer_id)
+    return _run(db, apply_service.revert, db, customer, user_id, payload.confirm_token)

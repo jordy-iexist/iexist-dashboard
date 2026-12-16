@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
-from app.db.models import CustomerWebsite, WordPressSite
+from app.db.models import CustomerWebsite, User, WordPressSite
 
 
 def normalize_host(value: str | None) -> str:
@@ -37,6 +37,34 @@ def site_for_customer(db: Session, customer: CustomerWebsite | None, user_id: st
         .all()
     )
     return next((row for row in rows if normalize_host(row.base_url) in hosts), None)
+
+
+def site_for_customer_shared(
+    db: Session, customer: CustomerWebsite | None, user_id: str,
+) -> tuple[WordPressSite | None, str | None]:
+    """(koppeling, gedeeld door) voor het domein van de klant, gedeeld binnen het bureau.
+
+    Eerst de eigen actieve koppeling (zie `site_for_customer`); anders de meest recent bijgewerkte
+    actieve koppeling van een collega met hetzelfde domein. `gedeeld door` is dan het e-mailadres
+    van die collega (None bij een eigen koppeling of als er geen is).
+    """
+    own = site_for_customer(db, customer, user_id)
+    if own is not None or customer is None:
+        return own, None
+    hosts = {h for h in (normalize_host(customer.domain), normalize_host(customer.base_url)) if h}
+    if not hosts:
+        return None, None
+    rows = (
+        db.query(WordPressSite)
+        .filter(WordPressSite.created_by != user_id, WordPressSite.is_active.is_(True))
+        .order_by(WordPressSite.updated_at.desc())
+        .all()
+    )
+    site = next((row for row in rows if normalize_host(row.base_url) in hosts), None)
+    if site is None:
+        return None, None
+    owner = db.get(User, site.created_by)
+    return site, (owner.email if owner is not None and owner.email else "een collega")
 
 
 def match_customer_ids(

@@ -608,6 +608,14 @@ export function extendProposal(id: string, body: ExtendBody) {
   return apiFetch<ProposalDetail>(`${proposalPath(id)}/extend`, jsonInit("POST", body))
 }
 
+/**
+ * Voegt Kans-kaarten toe aan een voorstel in `concept`; het voorstel gaat naar `writing` en Claude
+ * schrijft alleen de nieuwe onderdelen. Bij een andere status 409 met een zin.
+ */
+export function addCardsToProposal(id: string, cardIds: string[]) {
+  return apiFetch<ProposalDetail>(`${proposalPath(id)}/cards`, jsonInit("POST", { card_ids: cardIds }))
+}
+
 /** Trekt de lopende aanvulling in: terug naar de vorige ronde, status `answered`. */
 export function withdrawExtension(id: string) {
   return apiFetch<ProposalDetail>(`${proposalPath(id)}/withdraw-extension`, { method: "POST" })

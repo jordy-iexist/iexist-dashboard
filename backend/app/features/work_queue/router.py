@@ -1,6 +1,8 @@
 """Werkvoorraad: bureaubreed kanban-bord met kaarten uit de bronnen en eigen taken.
 
-`GET /board` synchroniseert eerst scan, analyse en aanpassingen (zie `services/board.py`). De
+`GET /board` synchroniseert eerst scan, analyse en aanpassingen (zie `services/board.py`).
+`GET /page-card?customer_id=&url=` geeft de open paginakaart van één pagina met het open voorstel
+waar hij in zit (zie `services/page_card.py`), voor "Voorstel maken" vanaf de pagina. De
 acties (`services/actions.py`) committen niet; dat doet de router, en bij een fout draait hij
 alles terug voordat hij antwoordt.
 """
@@ -13,22 +15,31 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import require_user_id
+from app.db.models import CustomerWebsite
 from app.db.session import get_db
-from app.features.work_queue.mappers import to_board, to_card_detail, to_user_options
+from app.features.proposals.services.state import open_items_by_card
+from app.features.work_queue.mappers import to_board, to_card_detail, to_card_proposal, to_user_options
 from app.features.work_queue.schemas import (
     BoardResponse,
     CardCreate,
     CardDetail,
     CardUpdate,
     OkResponse,
+    PageCard,
+    PageCardResponse,
     UserOption,
 )
 from app.features.work_queue.services import actions
 from app.features.work_queue.services.actions import ActionError, CardChanges
 from app.features.work_queue.services.board import build_board, sync_board
+from app.features.work_queue.services.page_card import find_page_card
 from app.features.work_queue.services.types import WorkQueueConflict
 
 router = APIRouter(prefix="/api/work-queue", tags=["work-queue"])
+
+CUSTOMER_NOT_FOUND = "Klant niet gevonden."
+NO_CUSTOMER = "Kies een klant."
+NO_URL = "Geef de URL van de pagina op."
 
 
 def _now() -> datetime:
@@ -65,6 +76,34 @@ def get_board(
     sync_board(db, now)
     data = build_board(db, now, customer_id=customer_id or None, assignee_id=assignee_id or None)
     return to_board(data)
+
+
+@router.get("/page-card", response_model=PageCardResponse)
+def get_page_card(
+    customer_id: str | None = Query(default=None, max_length=64),
+    url: str | None = Query(default=None, max_length=2048),
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """De open paginakaart "Content verbeteren /pad" van deze pagina, met het open voorstel waar
+    hij in zit. Zonder kaart (ook na het synchroniseren van de bron Aanpassingen) `card: null`."""
+    if not customer_id or not customer_id.strip():
+        raise HTTPException(status_code=422, detail=NO_CUSTOMER)
+    if not url or not url.strip():
+        raise HTTPException(status_code=422, detail=NO_URL)
+    customer_id = customer_id.strip()
+    if db.get(CustomerWebsite, customer_id) is None:
+        raise HTTPException(status_code=404, detail=CUSTOMER_NOT_FOUND)
+    card = find_page_card(db, customer_id, url.strip())
+    if card is None:
+        return PageCardResponse(card=None)
+    open_item = open_items_by_card(db, [card.id]).get(card.id)
+    return PageCardResponse(card=PageCard(
+        id=card.id,
+        status=card.status,
+        title=card.title or "",
+        proposal=to_card_proposal(*open_item) if open_item is not None else None,
+    ))
 
 
 @router.get("/users", response_model=list[UserOption])

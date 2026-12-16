@@ -2143,6 +2143,17 @@ class SiteChange(Base):
         DateTime(timezone=True), nullable=True
     )
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Doorvoeren via WordPress (na bevestiging): `rankmath` | `elementor`; leeg = niet via het dashboard.
+    applied_via: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    applied_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    applied_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    # De tekst die vóór het doorvoeren live stond (voor Terugdraaien).
+    previous_value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # {site_id, site_name, post_id, route, element_ids, old_texts, concept, error, confirmed_by,
+    #  confirmed_at, preview_url, edit_url, published_at, revert}
+    apply_detail: Mapped[Any] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

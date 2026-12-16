@@ -24,6 +24,33 @@ class VerifyDetail(BaseModel):
     missing: list[str] = Field(default_factory=list)
 
 
+ApplyMode = Literal["rankmath", "elementor"]
+ApplyOutcome = Literal[
+    "live_verified", "live_not_seen", "concept", "failed", "skipped", "changed", "reverted", "discarded",
+]
+
+
+class ApplyInfo(BaseModel):
+    """Welke WordPress-knop een punt krijgt; `blocked_reason` = waarom die uit staat."""
+
+    mode: ApplyMode | None = None
+    blocked_reason: str | None = None
+
+
+class AppliedInfo(BaseModel):
+    """Doorgevoerd via het dashboard (of de laatste mislukte poging, met `error`)."""
+
+    via: ApplyMode | None = None
+    at: datetime | None = None
+    by: str | None = None
+    concept: bool = False
+    can_revert: bool = False
+    previous_value: str | None = None
+    error: str | None = None
+    preview_url: str | None = None
+    edit_url: str | None = None
+
+
 class ChangeItem(BaseModel):
     key: str
     change_id: str | None = None
@@ -54,6 +81,8 @@ class ChangeItem(BaseModel):
     source_phase: int | None = None
     source_date: datetime | None = None
     code: str | None = None
+    apply: ApplyInfo = Field(default_factory=ApplyInfo)
+    applied: AppliedInfo | None = None
 
 
 class SourceInfo(BaseModel):
@@ -85,6 +114,19 @@ class PagesResponse(BaseModel):
     has_sources: bool
     # Bronnen die er zijn, in de volgorde nulmeting, content, kwartaal, monitor.
     sources: list[SourceInfo] = Field(default_factory=list)
+    # Goedgekeurde punten met een WordPress-route die nog niet als concept klaarstaan
+    # (voor de knop "Doorvoeren op de site (n)"); zonder probe van de site.
+    approved_count: int = 0
+
+
+class WordPressInfo(BaseModel):
+    connected: bool
+    site_name: str | None = None
+    # E-mailadres van de collega van wie de koppeling is (None = eigen koppeling).
+    shared_by: str | None = None
+    rank_math: bool = False
+    elementor_v4: bool | None = None
+    problem: str | None = None
 
 
 class SchemaSummary(BaseModel):
@@ -109,6 +151,7 @@ class PageDetail(BaseModel):
     done: list[ChangeItem]
     schema_: SchemaSummary | None = Field(default=None, alias="schema", serialization_alias="schema")
     last_checked_at: datetime | None = None
+    wordpress: WordPressInfo | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -131,3 +174,73 @@ class PageCheckResponse(BaseModel):
     checked: int
     verified: int
     resolved_issues: int
+
+
+# --- doorvoeren in WordPress ------------------------------------------------------------
+
+class ApprovedPage(BaseModel):
+    url: str
+    path: str
+    title: str | None = None
+    items: list[ChangeItem]
+
+
+class ApprovedResponse(BaseModel):
+    pages: list[ApprovedPage]
+    wordpress: WordPressInfo
+    approved_count: int
+
+
+class ApplyItemRef(BaseModel):
+    source_kind: SourceKind
+    source_key: str = Field(min_length=1, max_length=128)
+
+
+class ItemsRequest(BaseModel):
+    items: list[ApplyItemRef] = Field(min_length=1)
+
+
+class PlanItemOut(BaseModel):
+    source_key: str
+    source_kind: str
+    topic: str | None = None
+    title: str | None = None
+    page_url: str
+    site_name: str | None = None
+    shared_by: str | None = None
+    post_id: int | None = None
+    route: str | None = None
+    target: str | None = None
+    live_value: str | None = None
+    new_value: str | None = None
+    can_apply: bool
+    reason: str | None = None
+
+
+class PrepareResponse(BaseModel):
+    confirm_token: str
+    expires_at: datetime
+    items: list[PlanItemOut]
+
+
+class ConfirmRequest(BaseModel):
+    confirm_token: str = Field(min_length=1, max_length=50_000)
+
+
+class ApplyResult(BaseModel):
+    source_key: str
+    outcome: ApplyOutcome
+    message: str | None = None
+
+
+class ApplyResponse(BaseModel):
+    results: list[ApplyResult]
+
+
+class PageUrlRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2_000)
+
+
+class PreviewResponse(BaseModel):
+    preview_url: str | None = None
+    edit_url: str | None = None

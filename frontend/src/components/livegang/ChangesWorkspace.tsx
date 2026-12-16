@@ -7,9 +7,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { Button } from "@/components/ui/button"
 import { ChangeRow, DoneRow, RejectedRow } from "@/components/livegang/ChangeRow"
+import { ApplyDialog, type WriteSummary } from "@/components/livegang/changes/ApplyDialog"
+import { BulkBar } from "@/components/livegang/changes/BulkBar"
+import { PageActionsProvider, type PageActions, type WriteFlow } from "@/components/livegang/changes/context"
+import { WordPressLine } from "@/components/livegang/changes/WordPressLine"
+import { PageProposalAction } from "@/components/livegang/page/PageProposalAction"
 import { openScanSettings } from "@/components/livegang/scan/ScanSettingsDialog"
 import { ActionMenu, Card, Dot, HollowDot } from "@/components/livegang/scan/ui"
 import {
+  canApply,
   changesHref,
   checkPage,
   fetchPageDetail,
@@ -93,12 +99,12 @@ function checkSummary(result: PageCheckResponse) {
   const parts: string[] = []
   if (result.checked > 0) {
     parts.push(
-      `${result.verified} van ${plural(result.checked, "goedgekeurde wijziging", "goedgekeurde wijzigingen")} ${
+      `${result.verified} van ${plural(result.checked, "doorgevoerde tekst", "doorgevoerde teksten")} ${
         result.checked === 1 ? "staat" : "staan"
       } live`
     )
   } else {
-    parts.push("Geen goedgekeurde wijzigingen om te controleren")
+    parts.push("Geen doorgevoerde teksten om te controleren")
   }
   parts.push(`${plural(result.resolved_issues, "actiepunt", "actiepunten")} opgelost`)
   return parts.join(" · ")
@@ -208,19 +214,22 @@ function SchemaLine({
   )
 }
 
-/** "1 goedgekeurd · 1 voorstel · 1 actiepunt" voor de kop Open. */
+/** "1 concept · 1 door te voeren · 1 te beoordelen · 1 actiepunt" voor de kop Open. */
 function openSummary(items: ChangeItem[]) {
+  let concepts = 0
   let approved = 0
   let proposals = 0
   let issues = 0
   for (const item of items) {
-    if (item.status === "goedgekeurd") approved++
-    else if (isIssueItem(item)) issues++
+    if (isIssueItem(item)) issues++
+    else if (item.status === "goedgekeurd" && item.applied?.concept) concepts++
+    else if (item.status === "goedgekeurd") approved++
     else proposals++
   }
   return [
-    approved ? `${approved} goedgekeurd` : null,
-    proposals ? plural(proposals, "voorstel", "voorstellen") : null,
+    concepts ? plural(concepts, "concept", "concepten") : null,
+    approved ? `${approved} door te voeren` : null,
+    proposals ? `${proposals} te beoordelen` : null,
     issues ? plural(issues, "actiepunt", "actiepunten") : null,
   ]
     .filter(Boolean)
@@ -232,13 +241,23 @@ function DetailPanel({
   detail,
   onItemChanged,
   onChecked,
+  onRefresh,
+  startWrite,
+  writeSummary,
 }: {
   customerId: string
   detail: PageDetail
   onItemChanged: (next: ChangeItem) => void
   onChecked: (page: PageDetail) => void
+  /** Pagina en tellers opnieuw ophalen. */
+  onRefresh: () => void
+  /** Schrijfactie starten; opent altijd eerst het bevestigingsvenster. */
+  startWrite: (flow: WriteFlow) => void
+  /** Uitkomst van de laatste schrijfactie op deze pagina. */
+  writeSummary: WriteSummary | null
 }) {
   const [checking, setChecking] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
   const [checkResult, setCheckResult] = useState<{ text: string; at: string } | null>(null)
   const [checkError, setCheckError] = useState<string | null>(null)
   const [showOpen, setShowOpen] = useState(true)
@@ -266,161 +285,229 @@ function DetailPanel({
   const summary = openSummary(openItems)
   const lastChecked = shortDateTime(detail.last_checked_at)
   const doneShown = allDone ? detail.done : detail.done.slice(0, DONE_PREVIEW)
+  // Vinkjes alleen voor goedgekeurde punten die via WordPress kunnen; wat intussen niet meer kan, telt niet mee.
+  const selectable = openItems.filter(canApply)
+  const chosen = selectable.filter((item) => selected.has(item.key))
+  const chosenLive = chosen.filter((item) => item.apply?.mode === "rankmath").length
+  const allChosen = selectable.length > 0 && chosen.length === selectable.length
+
+  const actions: PageActions = {
+    customerId,
+    pageUrl: detail.url,
+    pagePath: detail.path,
+    wordpress: detail.wordpress ?? null,
+    checking,
+    runCheck: () => void runCheck(),
+    startWrite,
+    refresh: onRefresh,
+    selected,
+    toggle: (key) =>
+      setSelected((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      }),
+  }
+
+  function applyChosen() {
+    if (chosen.length === 0) return
+    startWrite({ kind: "apply", items: chosen, selectable: chosen.length > 1 })
+  }
 
   return (
-    <div className="space-y-4 [overflow-wrap:anywhere]">
-      {/* Pagina */}
-      <Card flush className="overflow-hidden">
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-5 py-4">
-          <div className="min-w-0 flex-1 basis-64">
-            <h3 className="text-lg font-semibold break-all">{detail.path}</h3>
-            <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{detail.title || "Geen meta titel"}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {lastChecked ? `Laatst gecontroleerd ${lastChecked}` : "Nog niet gecontroleerd"}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <a
-              href={detail.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="inline-flex items-center gap-1 text-[13px] font-medium hover:underline"
-            >
-              Open pagina <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            </a>
-            <Button variant="outline" disabled={checking} onClick={() => void runCheck()}>
-              {checking && <Loader2 className="animate-spin" aria-hidden="true" />}
-              {checking ? "Controleren…" : "Controleer pagina"}
-            </Button>
-          </div>
-        </div>
-        {checkResult && (
-          <PageLine className="items-center">
-            <Check className="size-4 shrink-0 text-[#0ca30c]" aria-hidden="true" />
-            <span className="min-w-0 flex-1">{checkResult.text}</span>
-            <span className="text-xs text-muted-foreground">gecontroleerd {shortDateTime(checkResult.at)}</span>
-          </PageLine>
-        )}
-        {checkError && (
-          <PageLine>
-            <Dot tone="red" className="mt-1.5" />
-            <div role="alert" className="min-w-0 flex-1">
-              <p className="font-medium text-[#d03b3b] dark:text-red-400">Controleren is mislukt</p>
-              <p>
-                {checkError.replace(/\s*$/, "")}
-                {/[.!?]$/.test(checkError.trim()) ? "" : "."} Wat hier staat, is niet gewijzigd.
+    <PageActionsProvider value={actions}>
+      <div className="space-y-4 [overflow-wrap:anywhere]">
+        {/* Pagina */}
+        <Card flush className="overflow-hidden">
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-5 py-4">
+            <div className="min-w-0 flex-1 basis-64">
+              <h3 className="text-lg font-semibold break-all">{detail.path}</h3>
+              <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{detail.title || "Geen meta titel"}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {lastChecked ? `Laatst gecontroleerd ${lastChecked}` : "Nog niet gecontroleerd"}
               </p>
             </div>
-            <Button size="sm" variant="ghost" className="-my-1" disabled={checking} onClick={() => void runCheck()}>
-              Opnieuw
-            </Button>
-          </PageLine>
-        )}
-        {detail.schema && <SchemaLine customerId={customerId} url={detail.url} schema={detail.schema} />}
-      </Card>
-
-      {/* Open */}
-      {openCount === 0 ? (
-        <Card flush>
-          <h3 className="border-b px-5 py-4 text-[15px] font-semibold">Open (0)</h3>
-          <p className="px-5 py-4 text-[13px] text-muted-foreground">
-            Niets open op deze pagina. Wat al gedaan is, staat onder Gedaan.
-          </p>
-        </Card>
-      ) : showOpen ? (
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 pt-1">
-            <button
-              type="button"
-              onClick={() => setShowOpen(false)}
-              aria-expanded
-              title="Inklappen"
-              className="rounded-sm text-[15px] font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-            >
-              Open ({openCount})
-            </button>
-            <span className="ml-auto text-[13px] text-muted-foreground">{summary}</span>
+            <div className="flex flex-wrap items-center gap-4">
+              <a
+                href={detail.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex items-center gap-1 text-[13px] font-medium hover:underline"
+              >
+                Open pagina <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </a>
+              <Button variant="outline" disabled={checking} onClick={() => void runCheck()}>
+                {checking && <Loader2 className="animate-spin" aria-hidden="true" />}
+                {checking ? "Controleren…" : "Controleer pagina"}
+              </Button>
+              <PageProposalAction key={detail.url} customerId={customerId} url={detail.url} />
+            </div>
           </div>
-          {detail.groups.map((group) => (
-            <Card key={group.topic} flush>
-              <div className="flex items-center gap-4 border-b px-5 py-3.5">
-                <h4 className="min-w-0 flex-1 text-[13px] font-semibold">{group.label}</h4>
-                <span className="text-xs text-muted-foreground tabular-nums">{group.items.length}</span>
+          {writeSummary && !checkResult && (
+            <PageLine className="items-center">
+              <Check className="size-4 shrink-0 text-[#0ca30c]" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                {writeSummary.kind === "publish"
+                  ? "Gepubliceerd via WordPress"
+                  : writeSummary.kind === "revert"
+                    ? "Teruggedraaid via WordPress"
+                    : "Doorgevoerd via WordPress"}
+                {writeSummary.text ? `: ${writeSummary.text}` : ""}
+              </span>
+              <span className="text-xs text-muted-foreground">{shortDateTime(writeSummary.at)}</span>
+            </PageLine>
+          )}
+          {checkResult && (
+            <PageLine className="items-center">
+              <Check className="size-4 shrink-0 text-[#0ca30c]" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{checkResult.text}</span>
+              <span className="text-xs text-muted-foreground">gecontroleerd {shortDateTime(checkResult.at)}</span>
+            </PageLine>
+          )}
+          {checkError && (
+            <PageLine>
+              <Dot tone="red" className="mt-1.5" />
+              <div role="alert" className="min-w-0 flex-1">
+                <p className="font-medium text-[#d03b3b] dark:text-red-400">Controleren is mislukt</p>
+                <p>
+                  {checkError.replace(/\s*$/, "")}
+                  {/[.!?]$/.test(checkError.trim()) ? "" : "."} Wat hier staat, is niet gewijzigd.
+                </p>
               </div>
-              <ul className="divide-y">
-                {group.items.map((item) => (
-                  <ChangeRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
+              <Button size="sm" variant="ghost" className="-my-1" disabled={checking} onClick={() => void runCheck()}>
+                Opnieuw
+              </Button>
+            </PageLine>
+          )}
+          {detail.schema && <SchemaLine customerId={customerId} url={detail.url} schema={detail.schema} />}
+          {detail.wordpress && <WordPressLine wordpress={detail.wordpress} />}
+        </Card>
+
+        {/* Open */}
+        {openCount === 0 ? (
+          <Card flush>
+            <h3 className="border-b px-5 py-4 text-[15px] font-semibold">Open (0)</h3>
+            <p className="px-5 py-4 text-[13px] text-muted-foreground">
+              Niets open op deze pagina. Wat al gedaan is, staat onder Gedaan.
+            </p>
+          </Card>
+        ) : showOpen ? (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowOpen(false)}
+                aria-expanded
+                title="Inklappen"
+                className="rounded-sm text-[15px] font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                Open ({openCount})
+              </button>
+              <span className="ml-auto text-[13px] text-muted-foreground">{summary}</span>
+              {selectable.length > 0 && (
+                <button
+                  type="button"
+                  className="rounded-sm text-[13px] font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  onClick={() => setSelected(allChosen ? new Set() : new Set(selectable.map((item) => item.key)))}
+                >
+                  {allChosen ? "Alles uitvinken" : "Alles aanvinken"}
+                </button>
+              )}
+            </div>
+            {chosen.length > 0 && (
+              <div className="sticky top-2 z-10">
+                <BulkBar
+                  count={chosen.length}
+                  live={chosenLive}
+                  concept={chosen.length - chosenLive}
+                  onClear={() => setSelected(new Set())}
+                  onApply={applyChosen}
+                />
+              </div>
+            )}
+            {detail.groups.map((group) => (
+              <Card key={group.topic} flush>
+                <div className="flex items-center gap-4 border-b px-5 py-3.5">
+                  <h4 className="min-w-0 flex-1 text-[13px] font-semibold">{group.label}</h4>
+                  <span className="text-xs text-muted-foreground tabular-nums">{group.items.length}</span>
+                </div>
+                <ul className="divide-y">
+                  {group.items.map((item) => (
+                    <ChangeRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
+                  ))}
+                </ul>
+              </Card>
+            ))}
+          </section>
+        ) : (
+          <Card flush>
+            <FoldHeader title={`Open (${openCount})`} description={summary} open={false} onToggle={() => setShowOpen(true)} />
+          </Card>
+        )}
+
+        {/* Gedaan */}
+        <Card flush className="overflow-hidden">
+          {detail.done.length > 0 ? (
+            <FoldHeader
+              title={`Gedaan (${detail.done.length})`}
+              description="Logboek: wat er is doorgevoerd en of het live is gecontroleerd, nieuwste eerst."
+              open={showDone}
+              onToggle={() => setShowDone(!showDone)}
+            />
+          ) : (
+            <div className="px-5 py-4">
+              <h3 className="text-[15px] font-semibold">Gedaan (0)</h3>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">Nog niets afgevinkt op deze pagina.</p>
+            </div>
+          )}
+          {showDone && detail.done.length > 0 && (
+            <>
+              <ul className="divide-y border-t">
+                {doneShown.map((item) => (
+                  <DoneRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
                 ))}
               </ul>
-            </Card>
-          ))}
-        </section>
-      ) : (
-        <Card flush>
-          <FoldHeader title={`Open (${openCount})`} description={summary} open={false} onToggle={() => setShowOpen(true)} />
-        </Card>
-      )}
-
-      {/* Gedaan */}
-      <Card flush className="overflow-hidden">
-        {detail.done.length > 0 ? (
-          <FoldHeader
-            title={`Gedaan (${detail.done.length})`}
-            description="Logboek van wat op deze pagina is afgevinkt, nieuwste eerst."
-            open={showDone}
-            onToggle={() => setShowDone(!showDone)}
-          />
-        ) : (
-          <div className="px-5 py-4">
-            <h3 className="text-[15px] font-semibold">Gedaan (0)</h3>
-            <p className="mt-0.5 text-[13px] text-muted-foreground">Nog niets afgevinkt op deze pagina.</p>
-          </div>
-        )}
-        {showDone && detail.done.length > 0 && (
-          <>
-            <ul className="divide-y border-t">
-              {doneShown.map((item) => (
-                <DoneRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
-              ))}
-            </ul>
-            {detail.done.length > DONE_PREVIEW && (
-              <PageLine className="items-center">
-                <span className="min-w-0 flex-1 text-muted-foreground">
-                  {doneShown.length} van {detail.done.length} getoond
-                </span>
-                <Button size="sm" variant="ghost" className="-my-1" onClick={() => setAllDone(!allDone)}>
-                  {allDone ? "Minder tonen" : `Alle ${detail.done.length} tonen`}
-                </Button>
-              </PageLine>
-            )}
-          </>
-        )}
-      </Card>
-
-      {/* Afgewezen */}
-      {detail.rejected.length > 0 && (
-        <Card flush className="overflow-hidden">
-          <FoldHeader
-            title={`Afgewezen (${detail.rejected.length})`}
-            open={showRejected}
-            onToggle={() => setShowRejected(!showRejected)}
-          />
-          {showRejected && (
-            <ul className="divide-y border-t">
-              {detail.rejected.map((item) => (
-                <RejectedRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
-              ))}
-            </ul>
+              {detail.done.length > DONE_PREVIEW && (
+                <PageLine className="items-center">
+                  <span className="min-w-0 flex-1 text-muted-foreground">
+                    {doneShown.length} van {detail.done.length} getoond
+                  </span>
+                  <Button size="sm" variant="ghost" className="-my-1" onClick={() => setAllDone(!allDone)}>
+                    {allDone ? "Minder tonen" : `Alle ${detail.done.length} tonen`}
+                  </Button>
+                </PageLine>
+              )}
+            </>
           )}
         </Card>
-      )}
-    </div>
+
+        {/* Afgewezen */}
+        {detail.rejected.length > 0 && (
+          <Card flush className="overflow-hidden">
+            <FoldHeader
+              title={`Afgewezen (${detail.rejected.length})`}
+              open={showRejected}
+              onToggle={() => setShowRejected(!showRejected)}
+            />
+            {showRejected && (
+              <ul className="divide-y border-t">
+                {detail.rejected.map((item) => (
+                  <RejectedRow key={item.key} customerId={customerId} item={item} onChanged={onItemChanged} />
+                ))}
+              </ul>
+            )}
+          </Card>
+        )}
+      </div>
+    </PageActionsProvider>
   )
 }
 
 /** Bronregel bovenaan: tellers, waar de punten vandaan komen en het menu Meer. */
-function SourceLine({ pages }: { pages: PagesResponse }) {
+function SourceLine({ pages, onApply }: { pages: PagesResponse; onApply: () => void }) {
   const { totals } = pages
+  const applyCount = pages.approved_count ?? 0
   const sources = (pages.sources ?? [])
     .map((s) => [s.label, shortDate(s.date)].filter(Boolean).join(" "))
     .filter(Boolean)
@@ -432,10 +519,11 @@ function SourceLine({ pages }: { pages: PagesResponse }) {
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3 px-5 py-4">
         <div className="min-w-0 flex-1 basis-64">
           <p className="text-[15px] font-semibold">
-            {totals.open} open · {totals.approved} goedgekeurd · {totals.done} gedaan
+            {totals.open} open · {totals.approved} door te voeren · {totals.done} gedaan
           </p>
           <p className="mt-0.5 text-[13px] text-muted-foreground">{facts}</p>
         </div>
+        {applyCount > 0 && <Button onClick={onApply}>Doorvoeren op de site ({applyCount})</Button>}
         <ActionMenu
           label="Meer"
           items={[{ label: "Instellingen", icon: <Settings aria-hidden="true" />, onSelect: openScanSettings }]}
@@ -464,7 +552,7 @@ function ErrorCard({ title, message, onRetry }: { title: string; message: string
 }
 
 const EXPLANATION =
-  "Per pagina wat er nog moet gebeuren en wat al gedaan is. Keur voorstellen goed, voer ze zelf door in WordPress en laat daarna controleren of de wijziging op de live pagina staat. Er wordt niets naar de site geschreven."
+  "Elk voorstel gaat door drie stappen: Beoordelen → Doorvoeren in WordPress → Live gecontroleerd. Doorvoeren doe je zelf in WordPress of hier met één klik als de site gekoppeld is, en er gaat niets naar de site zonder je bevestiging."
 
 export function ChangesWorkspace({ customerId }: { customerId: string }) {
   const [pages, setPages] = useState<PagesResponse | null>(null)
@@ -488,6 +576,9 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
   const [refreshError, setRefreshError] = useState<string | null>(null)
   // Alleen het antwoord op het laatste verzoek telt (snel wisselen of meerdere acties achter elkaar).
   const detailRequest = useRef(0)
+  // Open bevestigingsvenster voor een schrijfactie (doorvoeren, publiceren, terugdraaien).
+  const [writeFlow, setWriteFlow] = useState<WriteFlow | null>(null)
+  const [writeSummary, setWriteSummary] = useState<{ url: string; summary: WriteSummary } | null>(null)
 
   const loadPages = useCallback(
     () =>
@@ -580,6 +671,22 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
     [activeUrl, loadDetail, loadPages]
   )
 
+  const refreshAll = useCallback(() => {
+    if (activeUrl) void loadDetail(activeUrl, false)
+    void loadPages()
+  }, [activeUrl, loadDetail, loadPages])
+
+  const handleWritten = useCallback(
+    (summary: WriteSummary | null) => {
+      // De regel in de paginakop alleen als alles op de open pagina gebeurde.
+      if (summary && activeUrl && summary.pageUrls.length === 1 && urlKey(summary.pageUrls[0]) === urlKey(activeUrl)) {
+        setWriteSummary({ url: activeUrl, summary })
+      }
+      refreshAll()
+    },
+    [activeUrl, refreshAll]
+  )
+
   const handleChecked = useCallback(
     (page: PageDetail) => {
       if (!activeUrl) return
@@ -630,7 +737,15 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
 
   return (
     <div className="space-y-4">
-      {pages && <SourceLine pages={pages} />}
+      {pages && <SourceLine pages={pages} onApply={() => setWriteFlow({ kind: "choose" })} />}
+      {writeFlow && (
+        <ApplyDialog
+          customerId={customerId}
+          flow={writeFlow}
+          onClose={() => setWriteFlow(null)}
+          onWritten={handleWritten}
+        />
+      )}
       {pagesError && pages && (
         <ErrorCard title="De tellers konden niet worden ververst" message={pagesError} onRetry={() => void loadPages()} />
       )}
@@ -675,7 +790,7 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
                     const active = activeUrl !== null && urlKey(page.url) === urlKey(activeUrl)
                     const counts = [
                       page.open_count > 0 ? `${page.open_count} open` : null,
-                      page.approved_count > 0 ? `${page.approved_count} goedgekeurd` : null,
+                      page.approved_count > 0 ? `${page.approved_count} door te voeren` : null,
                     ].filter(Boolean)
                     if (counts.length === 0 && page.done_count > 0) counts.push(`${page.done_count} gedaan`)
                     return (
@@ -758,6 +873,9 @@ export function ChangesWorkspace({ customerId }: { customerId: string }) {
                 detail={detail}
                 onItemChanged={handleItemChanged}
                 onChecked={handleChecked}
+                onRefresh={refreshAll}
+                startWrite={setWriteFlow}
+                writeSummary={writeSummary && writeSummary.url === activeUrl ? writeSummary.summary : null}
               />
             </>
           )}

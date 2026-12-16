@@ -240,6 +240,12 @@ class ProposalCreate(BaseModel):
     card_ids: Any = None
 
 
+class AddCardsBody(BaseModel):
+    """Kans-kaarten van dezelfde klant als nieuwe onderdelen aan een voorstel in `concept`."""
+
+    card_ids: Any = None
+
+
 class ProposalUpdate(BaseModel):
     """`intro` alleen bij `concept`; `reply_by` ("YYYY-MM-DD" of null) bij `concept` of `shared`."""
 

@@ -1,7 +1,11 @@
 /**
  * Aanpassingen per pagina: voorstellen en actiepunten van een klantsite beoordelen,
- * afvinken en laten controleren op de live pagina. Alles loopt via de proxy
- * onder `/api/site-changes`.
+ * doorvoeren (zelf of via WordPress) en laten controleren op de live pagina. Alles loopt via
+ * de proxy onder `/api/site-changes`.
+ *
+ * Doorvoeren via WordPress gaat altijd in twee stappen: eerst `prepare` (alleen lezen; geeft per
+ * punt "nu live → wordt" en een `confirm_token`), daarna pas na een expliciete bevestiging de
+ * schrijfroute met dat token. Er is geen functie die zonder token schrijft.
  */
 
 import { seoGeoSectionHref } from "@/lib/seo-geo-sections"
@@ -66,6 +70,42 @@ export type ChangeItem = {
   source_date?: string | null
   /** Code uit de scanlijst ("T5.2"); alleen bij actiepunten. */
   code?: string | null
+  /** Welke WordPress-knop er kan komen. Ontbreekt bij een oudere backend. */
+  apply?: ApplyInfo | null
+  /** Wat het dashboard via WordPress heeft gedaan (live gezet of concept). */
+  applied?: AppliedInfo | null
+}
+
+export type ApplyMode = "rankmath" | "elementor"
+
+/** rankmath = direct live (meta), elementor = eerst als concept (zichtbare tekst, V4). */
+export type ApplyInfo = { mode: ApplyMode | null; blocked_reason: string | null }
+
+export type AppliedInfo = {
+  via: ApplyMode | string | null
+  at: string | null
+  /** Weergavenaam. */
+  by: string | null
+  /** true = staat als concept in WordPress, nog niet gepubliceerd. */
+  concept: boolean
+  can_revert: boolean
+  previous_value: string | null
+  error: string | null
+  /** Bij een concept: links die de backend al heeft (anders via `previewPage`). */
+  preview_url?: string | null
+  edit_url?: string | null
+}
+
+/** Koppeling van de klantsite met WordPress (gedeeld op domein). */
+export type WordPressInfo = {
+  connected: boolean
+  site_name: string | null
+  /** Collega (e-mailadres) van wie de koppeling is; null = eigen koppeling. */
+  shared_by: string | null
+  rank_math: boolean
+  /** null = niet vastgesteld. */
+  elementor_v4: boolean | null
+  problem: string | null
 }
 
 export type PageSummary = {
@@ -88,6 +128,8 @@ export type PagesResponse = {
   has_sources: boolean
   /** Ontbreekt bij een oudere backend. */
   sources?: SourceInfo[]
+  /** Goedgekeurde punten die via WordPress door te voeren zijn ("Doorvoeren op de site (n)"). */
+  approved_count?: number
 }
 
 export type SchemaSummary = {
@@ -110,6 +152,8 @@ export type PageDetail = {
   done: ChangeItem[]
   schema: SchemaSummary | null
   last_checked_at: string | null
+  /** Ontbreekt bij een oudere backend. */
+  wordpress?: WordPressInfo | null
 }
 
 export type PageCheckResponse = {
@@ -185,20 +229,20 @@ export function sourceLabel(item: ChangeItem): string | null {
 
 export const API_BASE = "/api/site-changes"
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init })
-  const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null
-  if (!response.ok) {
-    throw new Error(payload?.error?.trim() || "Er ging iets mis.")
-  }
-  return payload as T
-}
-
-/** Fout met de HTTP-status, zodat een 404 ("geen punten op deze URL") apart te tonen is. */
+/** Fout met de HTTP-status, zodat een 404 ("geen punten op deze URL") of 409 apart te tonen is. */
 export class SiteChangesError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
   }
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init })
+  const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null
+  if (!response.ok) {
+    throw new SiteChangesError(payload?.error?.trim() || "Er ging iets mis.", response.status)
+  }
+  return payload as T
 }
 
 export function fetchPages(customerId: string) {
@@ -248,4 +292,170 @@ export function checkPage(customerId: string, url: string) {
 export function changesHref(customerId: string, url?: string | null) {
   const href = seoGeoSectionHref(customerId, "aanpassingen")
   return url ? `${href}?${new URLSearchParams({ url })}` : href
+}
+
+// --- doorvoeren via WordPress ------------------------------------------------
+
+/** Verwijzing naar één punt voor de doorvoer-routes. */
+export type ApplyRef = { source_kind: ChangeSourceKind; source_key: string }
+
+export function applyRef(item: ChangeItem): ApplyRef {
+  return { source_kind: item.source_kind, source_key: item.key }
+}
+
+/** Eén punt in het antwoord van een `prepare`-route: wat er precies gaat gebeuren. */
+export type PrepareItem = {
+  source_key: string
+  page_url: string
+  site_name: string | null
+  shared_by: string | null
+  post_id: number | string | null
+  /** "Rank Math · meta title", "Elementor · kop e-heading 3d57bbe1". */
+  route: string | null
+  target: string | null
+  /** Wat er nu live staat. */
+  live_value: string | null
+  /** Wat het wordt. */
+  new_value: string | null
+  can_apply: boolean
+  /** Waarom het niet kan (bij can_apply = false). */
+  reason: string | null
+  /** Niet in de afspraak, maar handig als de backend het meestuurt. */
+  title?: string | null
+  topic?: Topic | null
+  mode?: ApplyMode | null
+}
+
+export type PrepareResponse = {
+  confirm_token: string | null
+  expires_at: string | null
+  items: PrepareItem[]
+}
+
+export type ApplyOutcome = "live_verified" | "live_not_seen" | "concept" | "failed" | "skipped" | "changed"
+
+export type ApplyResult = { source_key: string; outcome: ApplyOutcome; message: string | null; page_url?: string | null }
+
+export type ApplyResponse = { results: ApplyResult[] }
+
+/** Goedgekeurde punten van één pagina voor het venster "Doorvoeren op de site". */
+export type ApprovedPage = { url: string; path?: string | null; title?: string | null; items: ChangeItem[] }
+
+export type ApprovedResponse = { pages: ApprovedPage[]; wordpress?: WordPressInfo | null }
+
+export type PreviewResponse = { preview_url: string | null; edit_url: string | null }
+
+function customerPath(customerId: string, path: string) {
+  return `/customers/${encodeURIComponent(customerId)}${path}`
+}
+
+function postJson<T>(path: string, body: unknown) {
+  return apiFetch<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+}
+
+/** Goedgekeurde punten per pagina (met `apply`). Alleen lezen. */
+export function fetchApproved(customerId: string) {
+  return apiFetch<ApprovedResponse>(customerPath(customerId, "/approved"))
+}
+
+/** Stap 1 van doorvoeren: alleen lezen, geeft het plan en een `confirm_token` (10 min geldig, max. 60 punten). */
+export function prepareApply(customerId: string, items: ApplyRef[]) {
+  return postJson<PrepareResponse>(customerPath(customerId, "/apply/prepare"), { items })
+}
+
+/** Stap 2: voert precies het bevestigde plan uit. Alleen aanroepen na de knop "Ja, doorvoeren". */
+export function confirmApply(customerId: string, confirmToken: string) {
+  return postJson<ApplyResponse>(customerPath(customerId, "/apply"), { confirm_token: confirmToken })
+}
+
+/** Previewlink en Elementor-link van het concept. Alleen lezen. */
+export function previewPage(customerId: string, url: string) {
+  return postJson<PreviewResponse>(customerPath(customerId, "/page/preview"), { url })
+}
+
+/** Publiceren voorbereiden: de concepten op de pagina (nu → wordt) en een `confirm_token`. Alleen lezen. */
+export function preparePublish(customerId: string, url: string) {
+  return postJson<PrepareResponse>(customerPath(customerId, "/page/publish/prepare"), { url })
+}
+
+/** Publiceren na bevestiging; daarna controleert de backend de live pagina. */
+export function confirmPublish(customerId: string, confirmToken: string) {
+  return postJson<ApplyResponse>(customerPath(customerId, "/page/publish"), { confirm_token: confirmToken })
+}
+
+/** Concept weggooien: de oude teksten terug in het concept; de live pagina verandert niet. Alleen na bevestiging. */
+export function discardConcept(customerId: string, url: string) {
+  return postJson<unknown>(customerPath(customerId, "/page/discard"), { url })
+}
+
+/** Terugdraaien voorbereiden (alleen lezen). */
+export function prepareRevert(customerId: string, item: ChangeItem) {
+  return postJson<PrepareResponse>(customerPath(customerId, "/changes/revert/prepare"), { items: [applyRef(item)] })
+}
+
+/** Terugdraaien na bevestiging: de oude tekst terug op de site; het punt gaat terug naar door te voeren. */
+export function confirmRevert(customerId: string, confirmToken: string) {
+  return postJson<ApplyResponse>(customerPath(customerId, "/changes/revert"), { confirm_token: confirmToken })
+}
+
+/** Kan dit punt (nu) met een vinkje / knop via WordPress worden doorgevoerd? */
+export function canApply(item: ChangeItem) {
+  return (
+    item.status === "goedgekeurd" &&
+    !isIssueItem(item) &&
+    !!item.apply?.mode &&
+    !item.apply.blocked_reason &&
+    !item.applied?.concept
+  )
+}
+
+export const APPLY_VIA_LABELS: Record<string, string> = {
+  rankmath: "WordPress (Rank Math)",
+  elementor: "WordPress (Elementor)",
+}
+
+const PHASE_SOURCES: Record<number, string> = {
+  1: "de nulmeting (fase 1)",
+  2: "de GEO-checklist (fase 2)",
+  3: "de content-scan (fase 3)",
+  4: "de kwartaalscan (fase 4)",
+  6: "Monitor",
+}
+
+/** "Akkoord klant via voorstel van 12 dec" staat in `note` als het punt via het klantvoorstel is goedgekeurd. */
+export function clientApproval(item: ChangeItem): string | null {
+  const note = item.note?.trim()
+  return note && /^akkoord klant/i.test(note) ? note : null
+}
+
+/**
+ * Herkomstregel van een voorstel: "Voorstel uit de content-scan (fase 3) · 9 dec", of
+ * "Akkoord klant via voorstel van 12 dec", met daarachter wie het goedkeurde of als concept zette.
+ */
+export function originLine(item: ChangeItem): string | null {
+  const parts: string[] = []
+  const client = clientApproval(item)
+  if (item.applied?.concept) {
+    const at = shortDateTime(item.applied.at)
+    const engine = item.applied.via === "elementor" ? " · Elementor V4" : ""
+    return `Als concept gezet via het dashboard${item.applied.by ? ` door ${item.applied.by}` : ""}${at ? ` op ${at}` : ""}${engine}`
+  }
+  if (client) parts.push(client)
+  else {
+    const phase = item.source_phase ?? null
+    const date = shortDate(item.source_date)
+    const where = phase === null ? null : PHASE_SOURCES[phase] ?? `fase ${phase}`
+    if (where || date) parts.push(`Voorstel${where ? ` uit ${where}` : ""}${date ? ` · ${date}` : ""}`)
+  }
+  if (item.status === "goedgekeurd") {
+    const at = shortDateTime(item.reviewed_at)
+    if (client && !item.edited) parts.push("goedgekeurd met de tekst die de klant zag")
+    else if (item.reviewed_by) parts.push(`goedgekeurd door ${item.reviewed_by}${at ? ` op ${at}` : ""}`)
+    if (item.edited) parts.push("tekst aangepast")
+  }
+  return parts.length ? parts.join(" · ") : null
 }

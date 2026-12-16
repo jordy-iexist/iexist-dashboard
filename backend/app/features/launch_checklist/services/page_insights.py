@@ -48,7 +48,6 @@ from app.features.competitor_monitor.services.exclusions import monitor_excluded
 from app.features.competitor_monitor.services.runner import Step
 from app.features.customers.rankings import keyword_key
 from app.features.keywords.mappers import customer_domain
-from app.features.launch_checklist.services.checklist_view import latest_completed_scan
 from app.features.launch_checklist.services.content_checks import FIRST_PARAGRAPH_MAX_WORDS
 from app.features.launch_checklist.services.discovery import url_key
 from app.features.launch_checklist.services.page_sections import count_words, first_paragraph
@@ -118,8 +117,17 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def latest_page(db: Session, customer_id: str, page_url: str) -> tuple[LaunchScan | None, LaunchContentPage | None]:
-    """De nieuwste voltooide fase 3-scan van de klant en daarin de pagina met dezelfde URL."""
-    scan = latest_completed_scan(db, customer_id, 3)
+    """De nieuwste fase 3-scan van de klant (voltooid of in AI-analyse) en daarin de pagina met
+    dezelfde URL. Een scan in AI-analyse telt mee: de analyse draait op die scan en de pagina's
+    erin blijven de nieuwste, ook voor Concurrenten en Verbeteren."""
+    scan = (
+        db.query(LaunchScan)
+        .filter(LaunchScan.customer_website_id == customer_id,
+                LaunchScan.phase == 3,
+                LaunchScan.status.in_(("completed", "analyzing")))
+        .order_by(LaunchScan.created_at.desc())
+        .first()
+    )
     if scan is None:
         return None, None
     exact = (

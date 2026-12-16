@@ -196,7 +196,12 @@ export function ContentScanRegel({
   let tone: DotTone = "muted"
   let title: string = STATUS_LABELS[latest.status]
   let facts: string
-  if (analysing) {
+  // Geen pagina's meer bezig: de worker werkt nog de contentgap en het rapport bij.
+  const pagesDone = analysis.pending === 0 && (analysis.total === 0 || analysis.done >= analysis.total)
+  if (analysing && pagesDone) {
+    title = "Pagina's geanalyseerd · contentgap en rapport worden bijgewerkt"
+    facts = "Dit duurt meestal een à twee minuten · de voorstellen per pagina staan al klaar"
+  } else if (analysing) {
     title =
       analysis.total > 0
         ? `AI-analyse loopt: ${analysis.done} van ${plural(analysis.total, "pagina", "pagina's")} klaar`
@@ -253,7 +258,7 @@ export function ContentScanRegel({
     }
   )
 
-  const analysisPct = analysis.total > 0 ? (analysis.done / analysis.total) * 100 : 4
+  const analysisPct = pagesDone ? 100 : analysis.total > 0 ? (analysis.done / analysis.total) * 100 : 4
 
   return (
     <div className="space-y-3">

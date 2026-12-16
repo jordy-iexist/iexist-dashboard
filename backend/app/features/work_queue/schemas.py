@@ -178,6 +178,23 @@ class UserOption(BaseModel):
     email: str
 
 
+class PageCard(BaseModel):
+    """De open paginakaart van één pagina (`GET /page-card`), voor "Voorstel maken" vanaf de
+    pagina (Aanpassingen en de contentpagina)."""
+
+    id: str
+    status: WorkStatus
+    # Zonder aantal, zoals op het bord ("Content verbeteren /pad").
+    title: str
+    # Alleen als de kaart in een open onderdeel van een voorstel zit; anders null.
+    proposal: WorkCardProposal | None = None
+
+
+class PageCardResponse(BaseModel):
+    # Null als er voor deze pagina geen open paginakaart is.
+    card: PageCard | None = None
+
+
 # --- verzoeken ----------------------------------------------------------------------
 # Bewust ruime types: de router controleert soort, status, ernst, moeite en titel zelf, zodat
 # een fout een platte Nederlandse zin geeft in plaats van de standaard validatielijst.

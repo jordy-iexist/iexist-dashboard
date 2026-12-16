@@ -4,9 +4,17 @@ import { ArrowUpRight, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { ActionMenu, Dot, HollowDot, SeverityDot } from "@/components/livegang/scan/ui"
+import { Checkbox } from "@/components/livegang/changes/Checkbox"
+import { applyButtonLabel, usePageActions, usePreview } from "@/components/livegang/changes/context"
+import { StepLine } from "@/components/livegang/changes/StepLine"
+import { ActionMenu, Dot, HollowDot, SeverityDot, type ActionMenuItem } from "@/components/livegang/scan/ui"
 import {
+  APPLY_VIA_LABELS,
+  canApply,
+  clientApproval,
+  discardConcept,
   isIssueItem,
+  originLine,
   shortDate,
   shortDateTime,
   sourceLabel,
@@ -107,15 +115,18 @@ function Spinner({ show }: { show: boolean }) {
   return show ? <Loader2 className="animate-spin" aria-hidden="true" /> : null
 }
 
-/** Inline editor van de voorgestelde tekst; opslaan = goedkeuren met deze waarde. */
+/** Inline editor van de tekst; opslaan = goedkeuren met deze tekst ("Aanpassen en goedkeuren"). */
 function ValueEditor({
   topic,
   initial,
+  approved,
   onSave,
   onDone,
 }: {
   topic: Topic
   initial: string
+  /** Al goedgekeurd: opslaan houdt het goedgekeurd, met de nieuwe tekst. */
+  approved: boolean
   onSave: (value: string) => Promise<boolean>
   onDone: () => void
 }) {
@@ -165,19 +176,23 @@ function ValueEditor({
         }}
         readOnly={saving}
         rows={Math.min(12, Math.max(2, draft.split("\n").length + 1))}
-        aria-label="Voorstel bewerken"
+        aria-label="Tekst aanpassen"
         className={cn(
           "block w-full resize-y rounded-lg border border-foreground bg-card px-3 py-2.5 text-[13px] leading-relaxed outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
           saving && "opacity-70"
         )}
       />
       <p className="text-xs text-muted-foreground">
-        {size ? `${size} · ` : ""}Opslaan keurt het voorstel goed met deze tekst. Esc annuleert, ⌘ + Enter slaat op.
+        {size ? `${size} · ` : ""}
+        {approved
+          ? "Blijft goedgekeurd, met jouw tekst. Er gaat nog niets naar de site."
+          : "Je tekst wordt goedgekeurd; daarna voer je hem door. Er gaat nog niets naar de site."}{" "}
+        Esc annuleert, ⌘ + Enter slaat op.
       </p>
       {confirmCancel ? (
         <div className={cn(GREY_BOX, "space-y-1 px-4 py-3.5")}>
           <p className="text-[13px] font-semibold">Wijzigingen weggooien?</p>
-          <p className="text-[13px] text-muted-foreground">Je aanpassing aan het voorstel gaat verloren.</p>
+          <p className="text-[13px] text-muted-foreground">Je aanpassing aan de tekst gaat verloren.</p>
           <div className="flex flex-wrap gap-2 pt-2">
             <Button size="sm" variant="outline" onClick={() => setConfirmCancel(false)}>
               Verder bewerken
@@ -189,11 +204,11 @@ function ValueEditor({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={saving || !draft.trim()} onClick={() => void save()}>
+            <Spinner show={saving} /> {approved ? "Tekst opslaan" : "Aanpassen en goedkeuren"}
+          </Button>
           <Button size="sm" variant="outline" disabled={saving} onClick={cancel}>
             Annuleren
-          </Button>
-          <Button size="sm" disabled={saving || !draft.trim()} onClick={() => void save()}>
-            <Spinner show={saving} /> Opslaan
           </Button>
         </div>
       )}
@@ -201,30 +216,50 @@ function ValueEditor({
   )
 }
 
-type ConfirmKind = "done" | "reject"
+type ConfirmKind = "done" | "reject" | "discard"
 
 const CONFIRM_TEXT: Record<
-  "done" | "reject-proposal" | "reject-issue",
-  { title: string; text: string; button: string }
+  "done-proposal" | "done-issue" | "reject-proposal" | "reject-issue" | "discard",
+  { title: string; text: string; button: string; note: string | null }
 > = {
-  done: {
-    title: "Markeren als gedaan zonder controle?",
-    text: "Het punt gaat naar Gedaan met de status “Zonder controle”. Dat is niet live teruggezien.",
-    button: "Markeer als gedaan",
+  "done-proposal": {
+    title: "Doorgevoerd zonder te controleren?",
+    text: "Het punt gaat naar Gedaan als “Doorgevoerd, niet gecontroleerd”. Het dashboard kijkt niet of de tekst live staat.",
+    button: "Ja, markeer als doorgevoerd",
+    note: "Notitie (optioneel)",
+  },
+  "done-issue": {
+    title: "Opgelost zonder te controleren?",
+    text: "Het actiepunt gaat naar Gedaan als “Doorgevoerd, niet gecontroleerd”. Het dashboard kijkt niet op de live pagina.",
+    button: "Ja, markeer als opgelost",
+    note: "Notitie (optioneel)",
   },
   "reject-proposal": {
     title: "Voorstel afwijzen?",
-    text: "Het voorstel gaat naar Afgewezen. Je kunt het daar heropenen.",
+    text: "Het voorstel gaat naar Afgewezen en wordt niet doorgevoerd. Je kunt het daar heropenen.",
     button: "Afwijzen",
+    note: "Reden (optioneel)",
   },
   "reject-issue": {
     title: "Actiepunt negeren?",
     text: "Het actiepunt gaat naar Afgewezen. Je kunt het daar heropenen.",
     button: "Negeren",
+    note: "Reden (optioneel)",
+  },
+  discard: {
+    title: "Concept weggooien?",
+    text: "Het dashboard zet de oude teksten terug in het concept van deze pagina. De live pagina verandert niet.",
+    button: "Ja, concept weggooien",
+    note: null,
   },
 }
 
-/** Grijze bevestiging in de rij met optionele notitie ("Gedaan zonder controle", "Afwijzen", "Negeren"). */
+function confirmCopy(kind: ConfirmKind, issue: boolean) {
+  if (kind === "discard") return CONFIRM_TEXT.discard
+  return CONFIRM_TEXT[`${kind}-${issue ? "issue" : "proposal"}`]
+}
+
+/** Grijze bevestiging in de rij, met optionele notitie (Doorgevoerd, niet controleren / Afwijzen / Negeren / Concept weggooien). */
 function ConfirmBox({
   kind,
   issue,
@@ -239,7 +274,7 @@ function ConfirmBox({
   onCancel: () => void
 }) {
   const [note, setNote] = useState("")
-  const copy = CONFIRM_TEXT[kind === "done" ? "done" : issue ? "reject-issue" : "reject-proposal"]
+  const copy = confirmCopy(kind, issue)
   return (
     <form
       className={cn(GREY_BOX, "space-y-1 px-4 py-3.5")}
@@ -256,20 +291,22 @@ function ConfirmBox({
     >
       <p className="text-[13px] font-semibold">{copy.title}</p>
       <p className="text-[13px] text-muted-foreground">{copy.text}</p>
-      <input
-        autoFocus
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        maxLength={500}
-        placeholder={kind === "done" ? "Notitie (optioneel)" : "Reden (optioneel)"}
-        aria-label={kind === "done" ? "Notitie (optioneel)" : "Reden (optioneel)"}
-        className="mt-2 h-9 w-full rounded-lg border bg-card px-3 text-[13px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-      />
+      {copy.note && (
+        <input
+          autoFocus
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          maxLength={500}
+          placeholder={copy.note}
+          aria-label={copy.note}
+          className="mt-2 h-9 w-full rounded-lg border bg-card px-3 text-[13px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        />
+      )}
       <div className="flex flex-wrap gap-2 pt-2">
         <Button size="sm" type="button" variant="outline" disabled={busy} onClick={onCancel}>
           Annuleren
         </Button>
-        <Button size="sm" type="submit" disabled={busy}>
+        <Button size="sm" type="submit" disabled={busy} autoFocus={!copy.note}>
           <Spinner show={busy} /> {copy.button}
         </Button>
       </div>
@@ -300,27 +337,85 @@ function NotLiveBox({ item }: { item: ChangeItem }) {
   )
 }
 
+/** "Volgende stap: …" onder de knoppen. */
+function NextStep({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      <span className="font-medium text-foreground">Volgende stap:</span> {children}
+    </p>
+  )
+}
+
+/** Wat er na deze toestand moet gebeuren, in één zin. */
+function proposalNextStep(item: ChangeItem, wordpressReady: boolean): string {
+  const mode = item.apply?.mode ?? null
+  const blocked = !!item.apply?.blocked_reason
+  if (item.status === "open") {
+    return mode && !blocked && wordpressReady
+      ? "na goedkeuren zet je de tekst vanuit hier in WordPress (na je bevestiging) of zelf."
+      : "na goedkeuren zet je de tekst zelf in WordPress. Er wordt niets naar de site geschreven."
+  }
+  if (item.applied?.concept) {
+    return "bekijk de preview. Met Publiceren gaat de pagina live, met alle concepten erop tegelijk."
+  }
+  if (item.applied?.error) {
+    return "probeer het opnieuw, of zet de tekst zelf in WordPress (Kopieer) en controleer daarna live."
+  }
+  if (item.verified === false) {
+    return mode === "rankmath" && !blocked
+      ? "staat de tekst al in WordPress? Leeg de cache en controleer opnieuw. Anders: zet hem live met ‘Zet live in WordPress’."
+      : "staat de tekst al in WordPress? Leeg de cache en controleer opnieuw. Anders: plak de tekst (Kopieer) in WordPress."
+  }
+  if (mode === "rankmath" && !blocked) {
+    const field = item.topic === "meta_description" ? "description" : "title"
+    return `met ‘Zet live in WordPress’ schrijft het dashboard na je bevestiging de ${field} in Rank Math en controleert daarna de live pagina. Terugdraaien kan vanuit Gedaan.`
+  }
+  if (mode === "elementor" && !blocked) {
+    return "het dashboard zet de tekst na je bevestiging als concept op de pagina (Elementor V4). Je bekijkt de preview en publiceert daarna."
+  }
+  return item.checkable
+    ? "zet de tekst in WordPress (Kopieer) en klik daarna op ‘Zelf doorgevoerd – controleer live’."
+    : "zet de tekst in WordPress en klik daarna op ‘Zelf doorgevoerd’."
+}
+
+function issueNextStep(item: ChangeItem): string {
+  if (item.verified === false) {
+    return "nog niet opgelost op de live pagina. Los het op in WordPress en kies opnieuw in ⋯ ‘Opgelost – controleer live’."
+  }
+  return item.checkable
+    ? "los het op in WordPress en kies in ⋯ ‘Opgelost – controleer live’."
+    : "los het op in WordPress en kies in ⋯ ‘Opgelost, niet controleren’."
+}
+
 type RowProps = { customerId: string; item: ChangeItem; onChanged: OnChanged }
 
 /**
- * Eén open of goedgekeurd punt: een voorstel (Huidig / Voorstel / Waarom) of een actiepunt uit
- * een scan (ernst, code, titel, aanpak). Gebruik binnen een `<ul>`.
+ * Eén open of goedgekeurd punt: een voorstel (Huidig / Voorstel / Waarom, met stappenlijn) of een
+ * actiepunt uit een scan (ernst, code, titel, aanpak). Gebruik binnen een `<ul>`.
  */
 export function ChangeRow(props: RowProps) {
   return isIssueItem(props.item) ? <IssueRow {...props} /> : <ProposalRow {...props} />
 }
 
-/** Voorstel, open of goedgekeurd: labels Huidig / Voorstel (of Goedgekeurd) / Waarom met knoppen eronder. */
+/** Voorstel, open of goedgekeurd: stappenlijn, herkomst, Huidig / Voorstel (of Goedgekeurd) / Waarom en knoppen. */
 export function ProposalRow({ customerId, item, onChanged }: RowProps) {
   const { busy, error, setError, run } = useChangeAction(customerId, item, onChanged)
+  const page = usePageActions()
   const [editing, setEditing] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null)
+  const [discarding, setDiscarding] = useState(false)
   const approved = item.status === "goedgekeurd"
+  const concept = approved && !!item.applied?.concept
   const shownValue = approved ? item.approved_value ?? item.proposed_value : item.proposed_value
-  const disabled = busy !== null
-  const origin = sourceLabel(item)
-  const status = editing ? "Bewerken" : approved ? `Goedgekeurd${item.edited ? " · bewerkt" : ""}` : origin
-  const reviewedAt = shortDateTime(item.reviewed_at)
+  const checking = page?.checking ?? false
+  const disabled = busy !== null || discarding
+  const origin = originLine(item)
+  const mode = item.apply?.mode ?? null
+  const blockedReason = item.apply?.blocked_reason ?? null
+  const showApply = approved && !concept && (!!mode || !!blockedReason)
+  const applyReady = showApply && !!mode && !blockedReason && !!page
+  const selectable = approved && canApply(item) && !!page
+  const wordpressReady = !!page?.wordpress?.connected && !page.wordpress.problem
 
   const valueRow = (label: string, value: string | null, strong: boolean) => (
     <>
@@ -332,12 +427,119 @@ export function ProposalRow({ customerId, item, onChanged }: RowProps) {
     </>
   )
 
+  async function discard() {
+    if (!page) return
+    setDiscarding(true)
+    setError(null)
+    try {
+      await discardConcept(customerId, page.pageUrl)
+      setConfirm(null)
+      page.refresh()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setDiscarding(false)
+    }
+  }
+
+  const menu: ActionMenuItem[] = [
+    ...(item.checkable
+      ? [
+          {
+            label: "Doorgevoerd, niet controleren",
+            hint: "Naar Gedaan zonder live-controle",
+            onSelect: () => setConfirm("done" as const),
+          },
+        ]
+      : []),
+    { label: "Tekst aanpassen", hint: "Blijft goedgekeurd, met jouw tekst", onSelect: () => setEditing(true) },
+    { label: "Heropenen", hint: "Terug naar Beoordelen; de goedgekeurde tekst vervalt", onSelect: () => void run("reopen") },
+  ]
+
+  let buttons: React.ReactNode
+  if (!approved) {
+    buttons = (
+      <>
+        <Button size="sm" disabled={disabled} onClick={() => void run("approve")}>
+          <Spinner show={busy === "approve"} /> Goedkeuren
+        </Button>
+        <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEditing(true)}>
+          Tekst aanpassen
+        </Button>
+        <Button size="sm" variant="outline" disabled={disabled} onClick={() => setConfirm("reject")}>
+          Afwijzen
+        </Button>
+      </>
+    )
+  } else if (concept) {
+    buttons = (
+      <>
+        <Button
+          size="sm"
+          disabled={disabled || !page}
+          onClick={() => page?.startWrite({ kind: "publish", url: page.pageUrl, path: page.pagePath })}
+        >
+          Publiceren
+        </Button>
+        {page && <PreviewButton customerId={customerId} url={page.pageUrl} />}
+        <Button size="sm" variant="outline" disabled={disabled || !page} onClick={() => setConfirm("discard")}>
+          Concept weggooien
+        </Button>
+      </>
+    )
+  } else {
+    const selfCheck = item.checkable ? (
+      <Button
+        size="sm"
+        variant={showApply ? "outline" : "default"}
+        disabled={disabled || checking || !page}
+        onClick={() => page?.runCheck()}
+      >
+        <Spinner show={checking} />
+        {checking ? "Controleren…" : item.verified === false ? "Opnieuw controleren" : "Zelf doorgevoerd – controleer live"}
+      </Button>
+    ) : (
+      <Button size="sm" variant={showApply ? "outline" : "default"} disabled={disabled} onClick={() => setConfirm("done")}>
+        Zelf doorgevoerd
+      </Button>
+    )
+    buttons = (
+      <>
+        {showApply && (
+          <Button
+            size="sm"
+            disabled={disabled || checking || !applyReady}
+            title={blockedReason ?? undefined}
+            onClick={() => page?.startWrite({ kind: "apply", items: [item], selectable: false })}
+          >
+            {item.applied?.error ? "Opnieuw proberen" : applyButtonLabel(mode ?? (LENGTH_TOPICS.has(item.topic) ? "rankmath" : "elementor"))}
+          </Button>
+        )}
+        {selfCheck}
+        <ActionMenu disabled={disabled || checking} className="w-72" items={menu} />
+      </>
+    )
+  }
+
   return (
     <li className="space-y-2 px-5 py-4 text-[13px]">
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+        {selectable && (
+          <Checkbox
+            className="mt-0.5"
+            label={`${item.title} kiezen om door te voeren`}
+            checked={page.selected.has(item.key)}
+            onChange={() => page.toggle(item.key)}
+          />
+        )}
         <p className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{item.title}</p>
-        {status && <span className="text-xs text-muted-foreground">{status}</span>}
+        {editing ? (
+          <span className="text-xs text-muted-foreground">Tekst aanpassen</span>
+        ) : (
+          <StepLine item={item} checking={checking} />
+        )}
       </div>
+      {origin && <p className="text-xs text-muted-foreground">{origin}</p>}
 
       <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-2">
         {item.current_value && valueRow("Huidig", item.current_value, false)}
@@ -348,6 +550,7 @@ export function ProposalRow({ customerId, item, onChanged }: RowProps) {
               <ValueEditor
                 topic={item.topic}
                 initial={shownValue ?? ""}
+                approved={approved}
                 onDone={() => setEditing(false)}
                 onSave={(value) =>
                   // Ongewijzigd t.o.v. het voorstel: gewoon goedkeuren, zodat het niet als bewerkt telt.
@@ -361,7 +564,7 @@ export function ProposalRow({ customerId, item, onChanged }: RowProps) {
         )}
         {approved && item.edited && item.proposed_value && !editing && (
           <>
-            <dt className={LABEL}>Voorstel</dt>
+            <dt className={LABEL}>AI-voorstel</dt>
             <dd className="col-span-2 min-w-0 text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
               {item.proposed_value}
             </dd>
@@ -379,24 +582,27 @@ export function ProposalRow({ customerId, item, onChanged }: RowProps) {
         <div className="space-y-2 pl-[calc(5.5rem+1rem)]">
           <RefLink href={item.ref} />
           {approved && <NotLiveBox item={item} />}
-          {approved && !item.checkable && (
-            <p className="text-xs text-muted-foreground">
-              Niet automatisch te controleren; vink af met &ldquo;Gedaan zonder controle&rdquo;.
+          {approved && !concept && item.applied?.error && (
+            <p role="alert" className="text-xs text-red-700 dark:text-red-400">
+              Doorvoeren is mislukt: {item.applied.error}
             </p>
           )}
-          {approved && item.reviewed_by && (
+          {approved && !item.checkable && !concept && (
             <p className="text-xs text-muted-foreground">
-              Goedgekeurd door {item.reviewed_by}
-              {reviewedAt ? ` op ${reviewedAt}` : ""}
+              Niet automatisch te controleren: een lange tekst kan het dashboard niet betrouwbaar terugvinden.
             </p>
           )}
           {confirm ? (
             <ConfirmBox
               kind={confirm}
               issue={false}
-              busy={busy !== null}
+              busy={busy !== null || discarding}
               onCancel={() => setConfirm(null)}
               onConfirm={(note) => {
+                if (confirm === "discard") {
+                  void discard()
+                  return
+                }
                 void run(confirm, note ? { note } : {}).then((ok) => {
                   if (ok) setConfirm(null)
                 })
@@ -404,34 +610,12 @@ export function ProposalRow({ customerId, item, onChanged }: RowProps) {
             />
           ) : (
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {approved ? (
-                <>
-                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEditing(true)}>
-                    Bewerken
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => setConfirm("done")}>
-                    Gedaan zonder controle
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => void run("reopen")}>
-                    <Spinner show={busy === "reopen"} /> Heropenen
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button size="sm" disabled={disabled} onClick={() => void run("approve")}>
-                    <Spinner show={busy === "approve"} /> Goedkeuren
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEditing(true)}>
-                    Bewerken
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => setConfirm("reject")}>
-                    Afwijzen
-                  </Button>
-                </>
-              )}
+              {buttons}
               {shownValue && <CopyButton value={shownValue} onError={setError} />}
             </div>
           )}
+          {showApply && blockedReason && !confirm && <p className="text-xs text-muted-foreground">{blockedReason}</p>}
+          {!confirm && <NextStep>{proposalNextStep(item, wordpressReady)}</NextStep>}
           <ErrorLine error={error} />
         </div>
       )}
@@ -440,11 +624,36 @@ export function ProposalRow({ customerId, item, onChanged }: RowProps) {
   )
 }
 
-/** Actiepunt uit een scan: ernst, code, titel en aanpak; menu ⋯ met Gedaan zonder controle en Negeren. */
+/** "Preview bekijken ↗" (alleen lezen) met daarna de link "Open in Elementor". */
+function PreviewButton({ customerId, url }: { customerId: string; url: string }) {
+  const preview = usePreview(customerId, url)
+  return (
+    <>
+      <Button size="sm" variant="outline" disabled={preview.busy} onClick={() => void preview.open()}>
+        <Spinner show={preview.busy} /> Preview bekijken <ArrowUpRight aria-hidden="true" />
+      </Button>
+      {preview.editUrl && (
+        <a
+          href={preview.editUrl}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
+        >
+          Open in Elementor <ArrowUpRight className="size-3" aria-hidden="true" />
+        </a>
+      )}
+      {preview.error && <span className="text-xs text-red-700 dark:text-red-400">{preview.error}</span>}
+    </>
+  )
+}
+
+/** Actiepunt uit een scan: ernst, code, titel en aanpak; menu ⋯ met Opgelost – controleer live, Opgelost, niet controleren en Negeren. */
 export function IssueRow({ customerId, item, onChanged }: RowProps) {
   const { busy, error, run } = useChangeAction(customerId, item, onChanged)
-  const [confirm, setConfirm] = useState<ConfirmKind | null>(null)
+  const page = usePageActions()
+  const [confirm, setConfirm] = useState<"done" | "reject" | null>(null)
   const origin = sourceLabel(item)
+  const checking = page?.checking ?? false
 
   return (
     <li className="flex items-start gap-4 px-5 py-4 text-[13px]">
@@ -458,18 +667,13 @@ export function IssueRow({ customerId, item, onChanged }: RowProps) {
         {item.rationale && (
           <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">Aanpak: {item.rationale}</p>
         )}
-        {!item.checkable && (
-          <p className="text-xs text-muted-foreground/80">
-            Niet automatisch te controleren; vink af met &ldquo;Gedaan zonder controle&rdquo; in het menu ⋯.
-          </p>
-        )}
         <RefLink href={item.ref} />
         {item.verified === false && (
           <div className="pt-1">
             <NotLiveBox item={item} />
           </div>
         )}
-        {confirm && (
+        {confirm ? (
           <div className="pt-2">
             <ConfirmBox
               kind={confirm}
@@ -483,17 +687,40 @@ export function IssueRow({ customerId, item, onChanged }: RowProps) {
               }}
             />
           </div>
+        ) : (
+          <div className="pt-1">
+            {checking && item.checkable ? (
+              <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="size-3 animate-spin" aria-hidden="true" /> Controleren…
+              </p>
+            ) : (
+              <NextStep>{issueNextStep(item)}</NextStep>
+            )}
+          </div>
         )}
         <ErrorLine error={error} />
       </div>
       <div className="-mt-1.5 flex shrink-0 items-center gap-3">
         {origin && <span className="hidden text-xs text-muted-foreground sm:inline">{origin}</span>}
         <ActionMenu
-          disabled={busy !== null || confirm !== null}
-          className="w-56"
+          disabled={busy !== null || confirm !== null || checking}
+          className="w-72"
           items={[
-            { label: "Gedaan zonder controle", onSelect: () => setConfirm("done") },
-            { label: "Negeren", onSelect: () => setConfirm("reject") },
+            {
+              label: "Opgelost – controleer live",
+              hint: item.checkable
+                ? "Controleert de pagina; staat het goed, dan naar Gedaan"
+                : "Niet automatisch te controleren",
+              disabled: !item.checkable || !page,
+              onSelect: () => page?.runCheck(),
+            },
+            {
+              label: "Opgelost, niet controleren",
+              hint: "Naar Gedaan, met een notitie als je wilt",
+              onSelect: () => setConfirm("done"),
+            },
+            { separator: true },
+            { label: "Negeren", hint: "Naar Afgewezen, met een reden als je wilt", onSelect: () => setConfirm("reject") },
           ]}
         />
       </div>
@@ -504,11 +731,26 @@ export function IssueRow({ customerId, item, onChanged }: RowProps) {
 /** Hoe een afgevinkt punt is afgerond (grijze regel in het logboek). */
 function doneHow(item: ChangeItem): string[] {
   const issue = isIssueItem(item)
-  const by = (prefix: string, name: string | null) => (name ? `${prefix} ${name}` : "")
+  const who = item.done_by ?? item.reviewed_by
+  const tail = (parts: (string | null | undefined)[]) => parts.filter(Boolean).join(" · ")
+  const client = clientApproval(item)
+  const clientShort = client ? client.replace(/^akkoord klant via voorstel van/i, "akkoord klant").trim() : null
+
+  if (item.applied?.via) {
+    const via = APPLY_VIA_LABELS[item.applied.via] ?? "WordPress"
+    const lead = item.verified === false ? `Doorgevoerd via ${via}` : `Live gezet via ${via}`
+    const lines = [tail([lead, clientShort, item.applied.by ?? who])]
+    if (item.verified === false) {
+      const checked = shortDate(item.verify_detail?.checked_at)
+      const message = item.verify_detail?.message || "niet teruggezien op de live pagina"
+      lines.unshift(checked ? `Gecontroleerd ${checked}: ${message}` : `Gecontroleerd: ${message}`)
+    }
+    return lines
+  }
   if (item.verified === true) {
     return issue
-      ? [`Opgelost bij Controleer pagina${by(" ·", item.done_by)}`]
-      : [`Goedgekeurd en doorgevoerd${by(" door", item.reviewed_by ?? item.done_by)}`]
+      ? [tail(["Opgelost · live gecontroleerd", who])]
+      : [tail(["Doorgevoerd en live gecontroleerd", clientShort, who])]
   }
   if (item.verified === false) {
     const checked = shortDate(item.verify_detail?.checked_at)
@@ -517,14 +759,14 @@ function doneHow(item: ChangeItem): string[] {
     if (item.reviewed_by) lines.push(`Goedgekeurd door ${item.reviewed_by}`)
     return lines
   }
-  return [`Gedaan zonder controle${by(" ·", item.done_by)}`]
+  return [tail([issue ? "Opgelost zonder controle" : "Doorgevoerd zonder controle", who])]
 }
 
 function DoneStatus({ verified }: { verified: boolean | null }) {
   return (
     <span className="inline-flex items-center gap-2 text-[13px] whitespace-nowrap">
       {verified === true ? <Dot tone="green" /> : verified === false ? <Dot tone="amber" /> : <HollowDot />}
-      {verified === true ? "Live teruggezien" : verified === false ? "Niet teruggezien" : "Zonder controle"}
+      {verified === true ? "Live gecontroleerd" : verified === false ? "Nog niet live" : "Doorgevoerd, niet gecontroleerd"}
     </span>
   )
 }
@@ -532,21 +774,24 @@ function DoneStatus({ verified }: { verified: boolean | null }) {
 /** Regel in het logboek Gedaan: datum, onderwerp · titel, oud → nieuw, hoe het is gedaan en de status. */
 export function DoneRow({ customerId, item, onChanged }: RowProps) {
   const { busy, error, run } = useChangeAction(customerId, item, onChanged)
+  const page = usePageActions()
   const newValue = item.approved_value ?? item.proposed_value
+  const oldValue = item.applied?.previous_value ?? item.current_value
   const how = doneHow(item)
+  const note = item.note && !clientApproval(item) ? item.note : null
 
   return (
     <li className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-x-4 gap-y-2 px-5 py-4 text-[13px] sm:grid-cols-[4.5rem_minmax(0,1fr)_auto_auto]">
-      <p className="text-muted-foreground">{shortDate(item.done_at) ?? "—"}</p>
+      <p className="text-muted-foreground">{shortDate(item.done_at ?? item.applied?.at) ?? "—"}</p>
       <div className="min-w-0 space-y-0.5">
         <p className="[overflow-wrap:anywhere]">
           {topicLabel(item.topic)} <span className="text-muted-foreground">·</span> {item.title}
         </p>
         {newValue && (
           <p className="flex flex-wrap items-baseline gap-x-2 text-xs [overflow-wrap:anywhere]">
-            {item.current_value && (
+            {oldValue && (
               <>
-                <span className="text-muted-foreground line-through">{item.current_value}</span>
+                <span className="text-muted-foreground line-through">{oldValue}</span>
                 <span className="text-muted-foreground" aria-label="wordt">
                   →
                 </span>
@@ -555,7 +800,7 @@ export function DoneRow({ customerId, item, onChanged }: RowProps) {
             <span className="min-w-0 whitespace-pre-wrap">{newValue}</span>
           </p>
         )}
-        {item.note && <p className="text-xs">Notitie: {item.note}</p>}
+        {note && <p className="text-xs">Notitie: {note}</p>}
         {how.map((line) => (
           <p key={line} className="text-xs text-muted-foreground">
             {line}
@@ -566,7 +811,17 @@ export function DoneRow({ customerId, item, onChanged }: RowProps) {
       <div className="col-start-2 sm:col-start-auto">
         <DoneStatus verified={item.verified} />
       </div>
-      <div className="col-start-3 row-start-1 -mt-1.5 sm:col-start-auto sm:row-start-auto">
+      <div className="col-start-3 row-start-1 -mt-1.5 flex flex-wrap justify-end gap-1 sm:col-start-auto sm:row-start-auto">
+        {item.applied?.can_revert && page && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy !== null}
+            onClick={() => page.startWrite({ kind: "revert", item })}
+          >
+            Terugdraaien
+          </Button>
+        )}
         <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void run("reopen")}>
           <Spinner show={busy !== null} /> Heropenen
         </Button>

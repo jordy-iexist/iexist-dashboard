@@ -513,6 +513,15 @@ class SiteChangesApiTest(unittest.TestCase):
         user = self.db.query(User).first()
         self.user_id = user.id if user else "test-user"
         self.user_name = user.email.split("@")[0] if user else None
+        # Geen echte WordPress-site benaderen voor de WordPress-regel (probe van Rank Math en MCP).
+        from app.features.site_changes.services import wp_target
+
+        wp_target.clear_cache()
+        probe_patch = patch("app.features.site_changes.services.wp_target._probe_uncached",
+                            return_value=wp_target.Probe(rank_math=False, elementor_v4=False))
+        probe_patch.start()
+        self.addCleanup(probe_patch.stop)
+        self.addCleanup(wp_target.clear_cache)
         self.app = app
         app.dependency_overrides[require_user_id] = lambda: self.user_id
         app.dependency_overrides[get_db] = lambda: self.db

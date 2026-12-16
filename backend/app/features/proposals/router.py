@@ -11,6 +11,9 @@ een fout alles terug voordat hij antwoordt. Klanten zijn team-globaal: geen eige
   taak niet in de wachtrij kon). 503 als Claude niet gekoppeld is, vóór elke wijziging.
 - `GET    /{id}`, `PATCH /{id}` (`intro`, `reply_by`), `DELETE /{id}`.
 - `POST   /{id}/rewrite`, `POST /{id}/share` (`{shared, reply_by?}`).
+- `POST   /{id}/cards` (`{card_ids}`): Kans-kaarten als nieuwe onderdelen toevoegen aan een
+  voorstel in `concept` (bijv. "Toevoegen aan voorstel" vanaf de pagina); Claude schrijft alleen
+  die onderdelen, de inleiding en de andere onderdelen blijven staan.
 - `PATCH  /{id}/items/{item_id}` (teksten, ook `points`), `DELETE /{id}/items/{item_id}`.
 - `PATCH  /{id}/items/{item_id}/points` (`{point_keys}`): de gekozen punten van een paginakaart.
 - `POST   /{id}/items/{item_id}/rewrite`: alleen dit onderdeel opnieuw laten schrijven.
@@ -61,6 +64,7 @@ from app.features.proposals.mappers import (
     to_summaries,
 )
 from app.features.proposals.schemas import (
+    AddCardsBody,
     ExtendBody,
     ExtendCardOption,
     ExtendOptions,
@@ -165,6 +169,7 @@ MESSAGES: dict[str, str] = {
     "extend_card_in_proposal": "Een of meer kansen zaten al in dit voorstel. Maak er een nieuw voorstel voor.",
     "extend_too_many": f"Een aanvulling kan hooguit {MAX_CARDS} onderdelen bevatten.",
     "withdraw_state": "Er is geen aanvulling om in te trekken.",
+    "add_state": "Kansen toevoegen kan alleen bij een voorstel dat klaar is en niet gedeeld.",
     "points_earlier_missing": "De punten die de klant eerder heeft afgesproken blijven in het onderdeel. "
                               "Ververs het voorstel.",
 }
@@ -632,6 +637,66 @@ def share_proposal(
         db.commit()
     except _HANDLED as exc:
         raise _fail(db, exc) from exc
+    return _detail(db, proposal_id)
+
+
+@router.post("/{proposal_id}/cards", response_model=ProposalDetail)
+def add_cards(
+    proposal_id: str,
+    payload: AddCardsBody,
+    _user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Kans-kaarten van dezelfde klant als nieuwe onderdelen achteraan in een voorstel in
+    `concept` (in de huidige ronde). De kaarten gaan naar In voorstel (een paginakaart krijgt
+    alle punten van nu als scope, zoals bij aanmaken), het voorstel naar `writing`, en de taak
+    schrijft alleen de nieuwe onderdelen; de inleiding en de andere onderdelen blijven staan.
+    Mislukt het inplannen, dan gaat het voorstel terug naar `concept` met een waarschuwing."""
+    proposal = _get_proposal(db, proposal_id)
+    _require_claude()
+    ids = _card_ids(payload.card_ids)
+    if proposal.status != STATUS_CONCEPT:
+        raise HTTPException(status_code=409, detail=MESSAGES["add_state"])
+    items = load_items(db, proposal_id)
+    in_proposal = {item.work_item_id for item in items if item.work_item_id}
+    if any(card_id in in_proposal for card_id in ids):
+        raise HTTPException(status_code=409, detail=MESSAGES["extend_card_in_proposal"])
+    _check_cards(db, proposal.customer_website_id, ids)
+    if len(items) + len(ids) > MAX_CARDS:
+        raise HTTPException(status_code=422, detail=MESSAGES["too_many"])
+
+    now = _now()
+    new_item_ids: list[str] = []
+    try:
+        # Zet het voorstel vast tot de commit; alleen vanaf `concept`.
+        state.set_status(
+            db, proposal_id, (STATUS_CONCEPT,),
+            {"status": STATUS_WRITING, "error_message": None},
+            now=now, message=MESSAGES["add_state"],
+        )
+        locked = load_items(db, proposal_id)
+        if len(locked) + len(ids) > MAX_CARDS:
+            raise ProposalError(422, MESSAGES["too_many"])
+        number = state.round_of(proposal.round)
+        position = max([int(item.position or 0) for item in locked] or [0])
+        for card in state.claim_cards(db, proposal.customer_website_id, ids, now=now):
+            # Paginakaart: de punten van nu vormen de scope; nieuwe punten komen er niet vanzelf bij.
+            if state.is_page_card(card):
+                card.scope_keys = state.card_point_keys(card) or None
+            position += 1
+            item_id = str(uuid.uuid4())
+            db.add(ProposalItemRow(
+                id=item_id, proposal_id=proposal_id, work_item_id=card.id, position=position,
+                category=card.kind, title=(card.title or "")[:TITLE_MAX], card_fingerprint=card.fingerprint,
+                round=number, created_at=now, updated_at=now,
+            ))
+            new_item_ids.append(item_id)
+        db.flush()
+        db.commit()
+    except _HANDLED as exc:
+        raise _fail(db, exc) from exc
+
+    _enqueue_or_fail(db, proposal_id, new_item_ids)
     return _detail(db, proposal_id)
 
 
