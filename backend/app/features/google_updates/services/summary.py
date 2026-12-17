@@ -149,6 +149,9 @@ def _doc_pages(notes: list[dict[str, Any]], fetch: Fetch) -> list[tuple[str, str
         if not is_doc_url(final_url or ""):
             logger.info("Google-updates: pagina %s verwijst door naar %s; overgeslagen", url, final_url)
             continue
+        # Twee links kunnen op dezelfde pagina uitkomen; die pagina telt één keer.
+        if any(final_url == seen for seen, _ in pages):
+            continue
         text = _main_text(text or "")
         if text:
             pages.append((final_url, _clip(text)))

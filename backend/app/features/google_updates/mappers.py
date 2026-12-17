@@ -144,7 +144,7 @@ def to_summary(update: GoogleUpdate) -> UpdateSummary:
             state="ok",
             about=_str(stored.get("about")),
             guidance=_strings(stored.get("guidance")),
-            sources=_strings(stored.get("sources")),
+            sources=list(dict.fromkeys(_strings(stored.get("sources")))),
             generated_at=_time(stored.get("generated_at")),
         )
     state = update.summary_state
