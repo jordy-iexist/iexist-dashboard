@@ -78,6 +78,7 @@ FUNCTIONS: tuple[AIFunction, ...] = (
     ),
     AIFunction("competitor_overview", "Concurrenten (domeinen en zoekwoorden indelen)", "Zoekwoorden"),
     AIFunction("keyword_detail", "Zoekwoorddetail", "Zoekwoorden"),
+    AIFunction("keyword_suggestions", "Posities: zoekwoordvoorstellen ordenen", "Zoekwoorden"),
     # Concurrentie en vindbaarheid
     AIFunction("competitor_analysis", "Concurrentieanalyse", "Concurrentie en vindbaarheid"),
     AIFunction("competitor_monitor", "Advies bij wijzigingen (Monitoring)", "Concurrentie en vindbaarheid"),

@@ -269,6 +269,16 @@ class FinalizeTest(unittest.TestCase):
         self.assertEqual(rc.choose_position(item), (4, "https://k/g"))  # afgerond, eigen pagina
         self.assertEqual(rc.choose_position(CollectedKeyword(keyword="y", key="y")), (None, None))
 
+    def test_gsc_position_needs_enough_impressions(self):
+        # 11.000 zoekopdrachten per maand, 5 vertoningen in 28 dagen: lokaal gemiddelde, geen positie.
+        item = CollectedKeyword(keyword="seo", key="seo", volume=11000, impressions=5, gsc_position=3.0,
+                                gsc_url="https://k/")
+        self.assertEqual(rc.choose_position(item), (None, None))
+        item.impressions = 2000
+        self.assertEqual(rc.choose_position(item), (3, "https://k/"))
+        self.assertEqual(rc.choose_position(CollectedKeyword(keyword="z", key="z", impressions=5, gsc_position=3.0,
+                                                             gsc_url="https://k/")), (3, "https://k/"))  # geen volume
+
     def test_best_competitor_and_order(self):
         items = {
             "a": CollectedKeyword(keyword="A", key="a", volume=10, competitor_positions={"b.nl": 2, "a.nl": 2, "c.nl": 1},

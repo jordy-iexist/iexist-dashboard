@@ -24,8 +24,14 @@ export type ChartBand = {
   label?: string
 }
 
-/** Verticale markering vóór het punt met `x` (bijv. een regelset-wissel). */
-export type ChartMarker = { x: string; label: string }
+/** Verticale markering vóór het punt met `x` (bijv. een regelset-wissel); `color` standaard grijs. */
+export type ChartMarker = { x: string; label: string; color?: string }
+
+/** Horizontale vlakband over de hele breedte, van `from` tot `to` op de y-as (bijv. "top 3"). */
+export type ChartYBand = { from: number; to: number; label?: string; color: string }
+
+/** Losse stip met label op één punt (bijv. een URL-wissel). */
+export type ChartPointMarker = { x: string; y: number; label: string }
 
 /** Exacte waarde met eenheid, voor tooltips en directe labels. */
 export type ValueFormatter = (value: number, seriesKey: string) => string

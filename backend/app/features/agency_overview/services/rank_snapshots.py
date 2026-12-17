@@ -10,6 +10,12 @@ Regel "Daling": een organisch zoekwoord dat een maand geleden in de top 20 stond
 plekken lager staat, of dat een maand geleden in de top 10 stond en daar nu uit is. "NTH" (niet
 in de top 100) en een lege positie tellen als 101. Een zoekwoord dat meerdere keren gevolgd wordt
 (andere locatie of zoekmachine) telt voor een daling één keer: de grootste daling.
+
+Dezelfde ronde slaat daarna per klant met state `ok` de posities per zoekwoord op voor het scherm
+Posities (`features/customers/services/position_history.py`). Een fout daarbij wordt gelogd en
+raakt de momentopnamen niet. `refresh_customer` doet hetzelfde voor één klant (knop op Posities).
+Een klant waarvan de posities opgeslagen zijn maar die nog geen backfill-rijen heeft, wordt daarna
+één keer teruggevuld uit de geschiedenis van ProRankTracker (Celery-taak, `_start_backfills`).
 """
 from __future__ import annotations
 
@@ -28,6 +34,11 @@ from app.features.customers.rankings import (
     keyword_key,
     organic_rows,
     position,
+)
+from app.features.customers.services.position_history import (
+    local_today,
+    rows_to_positions,
+    store_positions,
 )
 
 logger = logging.getLogger(__name__)
@@ -160,6 +171,85 @@ def _store(db: Session, results: dict[str, dict[str, Any]], now: datetime) -> No
     db.commit()
 
 
+def _store_snapshots(db: Session, results: dict[str, dict[str, Any]], now: datetime) -> None:
+    try:
+        _store(db, results, now)
+    except IntegrityError:
+        # Tegelijk aangemaakt door een andere ronde (taak en knop): nog één keer, nu als update.
+        db.rollback()
+        _store(db, results, now)
+
+
+def _store_history(db: Session, rows_by_customer: dict[str, list[dict[str, Any]]], now: datetime) -> int:
+    """Slaat de posities per zoekwoord op voor het scherm Posities. Commit; gooit nooit.
+
+    Elke klant krijgt een eigen savepoint: een fout bij één klant wordt gelogd en de andere
+    klanten (en de al opgeslagen momentopnamen) blijven staan. Antwoord: het aantal klanten
+    waarvoor het lukte.
+    """
+    day = local_today(now)
+    stored = 0
+    for customer_id, rows in rows_by_customer.items():
+        try:
+            with db.begin_nested():
+                store_positions(db, customer_id, rows_to_positions(rows), day, tracker="prt", source="daily")
+            stored += 1
+        except Exception:
+            logger.exception("Posities: geschiedenis van klant %s niet opgeslagen", customer_id)
+        # Ook de lijst met gevolgde zoekwoorden bijwerken (nieuw in PRT → gevolgd, "in afwachting"
+        # → actief). Eigen savepoint: een fout hier laat de posities hierboven staan.
+        try:
+            from app.features.rank_tracking.services.tracked import sync_prt_keywords
+
+            with db.begin_nested():
+                sync_prt_keywords(db, customer_id, rows, state="ok", now=now)
+        except Exception:
+            logger.exception("Posities: gevolgde zoekwoorden van klant %s niet bijgewerkt", customer_id)
+    try:
+        db.commit()
+    except Exception:
+        logger.exception("Posities: geschiedenis niet opgeslagen")
+        db.rollback()
+        return stored
+    _start_backfills(db, list(rows_by_customer))
+    return stored
+
+
+def _start_backfills(db: Session, customer_ids: list[str]) -> None:
+    """Start het terugvullen voor klanten zonder backfill-rijen (één keer; zie
+    customers/worker/backfill.py). Gooit nooit."""
+    if not customer_ids:
+        return
+    try:
+        from app.features.customers.worker.backfill import schedule_missing_backfills
+
+        started = schedule_missing_backfills(db, customer_ids)
+        if started:
+            logger.info("Posities: terugvullen gestart voor %d klant(en).", len(started))
+    except Exception:
+        logger.exception("Posities: terugvullen niet gestart")
+
+
+def refresh_customer(db: Session, customer_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+    """Haalt de posities van één klant op: momentopname + positiegeschiedenis. Commit.
+
+    Voor de knop "Vernieuwen" op het scherm Posities. Antwoord: `{"state", "message"}` zoals in
+    de momentopname; een onbekende klant geeft `state = "error"`.
+    """
+    now = now or _now()
+    customer = db.query(CustomerWebsite.id, CustomerWebsite.base_url).filter(
+        CustomerWebsite.id == customer_id
+    ).first()
+    if customer is None:
+        return {"state": "error", "message": "Klant niet gevonden."}
+    state, rows, message = _fetch(str(customer.base_url or ""))
+    values = _values(state, rows, message)
+    _store_snapshots(db, {customer_id: values}, now)
+    if state == "ok" and values["state"] == "ok":
+        _store_history(db, {customer_id: rows}, now)
+    return {"state": values["state"], "message": values["message"]}
+
+
 def refresh_all(db: Session, *, now: datetime | None = None) -> dict[str, int]:
     """Haalt de posities van alle klanten op en slaat per klant de momentopname op. Commit.
 
@@ -174,12 +264,12 @@ def refresh_all(db: Session, *, now: datetime | None = None) -> dict[str, int]:
     results = {
         customer_id: _values(*result) for (customer_id, _base_url), result in zip(customers, fetched)
     }
-    try:
-        _store(db, results, now)
-    except IntegrityError:
-        # Tegelijk aangemaakt door een andere ronde (taak en knop): nog één keer, nu als update.
-        db.rollback()
-        _store(db, results, now)
+    _store_snapshots(db, results, now)
+    _store_history(db, {
+        customer_id: rows
+        for (customer_id, _base_url), (state, rows, _message) in zip(customers, fetched)
+        if state == "ok" and results[customer_id]["state"] == "ok"
+    }, now)
     counts = {state: 0 for state in STATES}
     for values in results.values():
         counts[values["state"]] = counts.get(values["state"], 0) + 1
@@ -192,5 +282,6 @@ __all__ = [
     "NOT_RANKED",
     "is_token_error",
     "refresh_all",
+    "refresh_customer",
     "snapshot_from_rows",
 ]

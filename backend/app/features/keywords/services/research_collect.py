@@ -486,8 +486,11 @@ def apply_facts(items: dict[str, CollectedKeyword], facts: dict[str, Any]) -> No
 
 def choose_position(item: CollectedKeyword) -> tuple[int | None, str | None]:
     """Positie van de klant (≤ 50) met pagina: eerst Ahrefs, dan Kansen/PRT, dan Search Console
-    (afgerond). Zonder pagina bij die bron de eerstvolgende bekende pagina."""
+    (afgerond; alleen bij genoeg vertoningen voor het zoekvolume). Zonder pagina bij die bron de eerstvolgende bekende pagina."""
     gsc_position = int(round(item.gsc_position)) if item.gsc_position is not None else None
+    # Een gemiddelde uit een handvol lokale vertoningen is geen positie (zie `gsc_position_credible`).
+    if gsc_position is not None and not rankings.gsc_position_credible(item.impressions, item.volume, GSC_DAYS):
+        gsc_position = None
     options = [
         (item.ahrefs_position, item.ahrefs_url),
         (item.tracked_position, item.tracked_url),

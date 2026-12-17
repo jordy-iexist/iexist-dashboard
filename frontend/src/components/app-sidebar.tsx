@@ -45,6 +45,7 @@ import {
   Hammer,
   Send,
   Route,
+  TrendingUp,
   type LucideIcon,
 } from "lucide-react";
 
@@ -131,6 +132,8 @@ const CONNECTIONS_INACTIVE_URL = "#koppelingen";
 // Past op geen enkel pad: de items Search Console, Clusters, Omzetpotentieel, Top 10-analyse en
 // Kansen kiezen zijn dan niet actief.
 const SEARCH_CONSOLE_INACTIVE_URL = "#search-console";
+// Past op geen enkel pad: het menu-item "Posities" (Nulmeting) is dan niet actief.
+const POSITIONS_INACTIVE_URL = "#posities";
 const CLUSTERS_INACTIVE_URL = "#clusters";
 const POTENTIAL_INACTIVE_URL = "#omzetpotentieel";
 const ANALYSES_INACTIVE_URL = "#top10-analyse";
@@ -518,6 +521,8 @@ export function AppSidebar({
   // Top 10-analyse (lijst, wizard en resultaat).
   const onAnalyses = pathSection === "analyses";
   const onSearchConsole = pathSection === "searchConsole";
+  // Posities (Gevolgd en Voorstellen).
+  const onPositions = pathSection === "posities";
   const onClusters = pathSection === "clusters";
   // Omzetpotentieel (ook de offerteversie).
   const onPotential = pathSection === "potentieel";
@@ -547,6 +552,7 @@ export function AppSidebar({
           !onWerkwijze &&
           !onAnalyses &&
           !onSearchConsole &&
+          !onPositions &&
           !onClusters &&
           !onPotential &&
           !onMonitoring &&
@@ -634,6 +640,12 @@ export function AppSidebar({
           href: hrefFor("seoGeo", SEO_GEO_URL),
           // Gewone link: de subpagina's (fases, Monitor, Aanpassingen) staan in de fasebalk op de pagina.
           icon: Search,
+        },
+        {
+          title: "Posities",
+          url: onPositions ? pathname : POSITIONS_INACTIVE_URL,
+          href: hrefFor("posities", CUSTOMERS_URL),
+          icon: TrendingUp,
         },
         {
           title: "Search Console",

@@ -72,6 +72,8 @@ celery_app.conf.update(
         "app.worker.tasks.run_work_queue_gsc_task": {"queue": "default"},
         # Bureau-overzicht: posities van alle klanten, een paar GET's per klant naar ProRankTracker.
         "agency_overview.refresh_rank_snapshots": {"queue": "default"},
+        # Posities: één klant terugvullen uit de PRT-geschiedenis (een handvol GET's).
+        "customers.backfill_positions": {"queue": "default"},
         # Google-updates: de feed, een paar Claude-aanroepen en Search Console per klant.
         "google_updates.refresh": {"queue": "default"},
         # Monitoring: per klant tot ±500 pagina's ophalen (lang, zoals de concurrentieanalyse);
@@ -86,6 +88,13 @@ celery_app.conf.update(
         "app.worker.tasks.run_page_rewrite_task": {"queue": "default"},
         # Automatische scans: de planner start alleen de scans (die lopen in hun eigen rij).
         "app.worker.tasks.run_scan_schedules_dispatch_task": {"queue": "default"},
+        # Posities: voorstellen (bewaarde data, Search Console en één Claude-aanroep) en de controles
+        # via DataForSEO (posten + pollen met retries) en Ahrefs (een paar aanroepen per klant).
+        "app.worker.tasks.run_keyword_suggestions_task": {"queue": "default"},
+        "app.worker.tasks.run_rank_tracking_dataforseo_task": {"queue": "default"},
+        "app.worker.tasks.run_rank_tracking_dataforseo_dispatch_task": {"queue": "default"},
+        "app.worker.tasks.run_rank_tracking_ahrefs_task": {"queue": "default"},
+        "app.worker.tasks.run_rank_tracking_ahrefs_dispatch_task": {"queue": "default"},
     },
     # Celery beat (service `beat`, precies één instantie). Tijden in `timezone` hierboven.
     beat_schedule={
@@ -141,6 +150,27 @@ celery_app.conf.update(
         # Automatische scans per klant: elk kwartier kijkt de planner welke geplande scans aan de
         # beurt zijn en of eerder gestarte runs klaar zijn. De taak kijkt zelf naar
         # SCAN_SCHEDULES_ENABLED (noodrem) en de schakelaars per klant en per scan.
+        # Posities: wekelijkse controle van de zoekwoorden die via DataForSEO gevolgd worden
+        # (standaard maandag 06:00). De taak kijkt zelf naar RANK_TRACKING_DATAFORSEO_ENABLED
+        # (noodrem) en of DataForSEO gekoppeld is.
+        "posities-dataforseo-wekelijks": {
+            "task": "app.worker.tasks.run_rank_tracking_dataforseo_dispatch_task",
+            "schedule": crontab(
+                day_of_week=settings.rank_tracking_dataforseo_weekday,
+                hour=settings.rank_tracking_dataforseo_hour,
+                minute=0,
+            ),
+        },
+        # Posities: maandelijkse controle van de zoekwoorden die via Ahrefs gevolgd worden
+        # (standaard de 1e van de maand 06:00). Noodrem RANK_TRACKING_AHREFS_ENABLED.
+        "posities-ahrefs-maandelijks": {
+            "task": "app.worker.tasks.run_rank_tracking_ahrefs_dispatch_task",
+            "schedule": crontab(
+                day_of_month=settings.rank_tracking_ahrefs_day,
+                hour=settings.rank_tracking_ahrefs_hour,
+                minute=0,
+            ),
+        },
         "automatische-scans-elk-kwartier": {
             "task": "app.worker.tasks.run_scan_schedules_dispatch_task",
             "schedule": crontab(minute="*/15"),
@@ -160,8 +190,10 @@ celery_app.autodiscover_tasks([
     "app.features.keywords.worker",
     "app.features.work_queue.worker",
     "app.features.agency_overview.worker",
+    "app.features.customers.worker",
     "app.features.google_updates.worker",
     "app.features.competitor_monitor.worker",
     "app.features.proposals.worker",
     "app.features.scan_schedules.worker",
+    "app.features.rank_tracking.worker",
 ])

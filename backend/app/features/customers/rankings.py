@@ -69,6 +69,25 @@ def keyword_key(keyword: Any) -> str:
     return " ".join(str(keyword or "").split()).casefold()
 
 
+# Een positie uit Search Console is een gemiddelde over alle vertoningen. Staat de site echt in de
+# top 10, dan krijgt hij bij (bijna) elke zoekopdracht een vertoning. Haalt hij maar een fractie
+# daarvan, dan komen de vertoningen uit lokale of gepersonaliseerde uitslagen (kaartresultaten,
+# zoekers in de buurt) en zegt het gemiddelde niets over de gewone uitslag. Voorbeeld iexist.nl
+# (2026-12-17): "seo", 11.000 zoekopdrachten per maand, 17 vertoningen in 90 dagen op gemiddeld 3.
+GSC_MIN_IMPRESSION_SHARE = 0.1
+
+
+def gsc_position_credible(impressions: Any, monthly_volume: Any, days: int) -> bool:
+    """Of een gemiddelde positie uit Search Console als positie mag gelden: de vertoningen moeten
+    minstens 10% zijn van de zoekopdrachten in die periode (`monthly_volume` × dagen / 30).
+    Zonder volume valt het niet te beoordelen en telt de positie wel."""
+    volume = _int(monthly_volume)
+    if volume is None or volume <= 0:
+        return True
+    shown = _int(impressions) or 0
+    return shown >= GSC_MIN_IMPRESSION_SHARE * volume * days / 30
+
+
 def is_organic(row: dict[str, Any]) -> bool:
     """Alleen gewone organische zoekwoorden; AI-termen tellen niet mee."""
     term_type = str(row.get("term_type") or "").strip().lower()

@@ -27,4 +27,13 @@ export {
   seriesColor,
   type StatusTone,
 } from "./theme"
-export type { ChartBand, ChartDatum, ChartMarker, ChartSeries, TickFormatter, ValueFormatter } from "./types"
+export type {
+  ChartBand,
+  ChartDatum,
+  ChartMarker,
+  ChartPointMarker,
+  ChartSeries,
+  ChartYBand,
+  TickFormatter,
+  ValueFormatter,
+} from "./types"

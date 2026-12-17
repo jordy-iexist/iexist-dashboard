@@ -386,6 +386,53 @@ class Settings(BaseSettings):
         validation_alias="COMPETITOR_MONITOR_MIN_CHANGE_PCT",
     )
 
+    # Posities › zoekwoorden volgen via DataForSEO (features/rank_tracking): wekelijkse controle
+    # (Celery beat, standaard maandag 06:00) van de zoekwoorden met tracker "dataforseo". Globale
+    # noodrem; de eerste controle direct na toevoegen gebeurt ook als deze uit staat.
+    rank_tracking_dataforseo_enabled: bool = Field(
+        default=True, validation_alias="RANK_TRACKING_DATAFORSEO_ENABLED"
+    )
+    # Dag van de week zoals celery `crontab(day_of_week=...)`: 0 = zondag, 1 = maandag.
+    rank_tracking_dataforseo_weekday: int = Field(
+        default=1, ge=0, le=6, validation_alias="RANK_TRACKING_DATAFORSEO_WEEKDAY"
+    )
+    rank_tracking_dataforseo_hour: int = Field(
+        default=6, ge=0, le=23, validation_alias="RANK_TRACKING_DATAFORSEO_HOUR"
+    )
+    # Plafond: hooguit zoveel zoekopdrachten per wekelijkse ronde (alle klanten samen) en per
+    # losse controle na toevoegen.
+    rank_tracking_dataforseo_max_keywords: int = Field(
+        default=500, ge=1, le=10_000, validation_alias="RANK_TRACKING_DATAFORSEO_MAX_KEYWORDS"
+    )
+    # Hoe diep DataForSEO zoekt (10–100 resultaten). Elke 10 resultaten extra kost een extra
+    # zoekopdracht; met 100 is "niet in de top 100" gelijk aan ProRankTracker.
+    rank_tracking_dataforseo_depth: int = Field(
+        default=100, ge=10, le=100, validation_alias="RANK_TRACKING_DATAFORSEO_DEPTH"
+    )
+    # Prijs per zoekopdracht van 10 resultaten in de standaardwachtrij, met resolve_poisoned_results
+    # (zie services/dataforseo/client.py). Omgerekend met AHREFS_USD_EUR_RATE.
+    rank_tracking_dataforseo_price_usd: float = Field(
+        default=0.0012, ge=0, le=1, validation_alias="RANK_TRACKING_DATAFORSEO_PRICE_USD"
+    )
+    # Posities › zoekwoorden volgen via Ahrefs: maandelijkse controle (Celery beat, standaard de 1e
+    # van de maand 06:30) met site-explorer/organic-keywords. Noodrem en unit-plafond per ronde.
+    rank_tracking_ahrefs_enabled: bool = Field(
+        default=True, validation_alias="RANK_TRACKING_AHREFS_ENABLED"
+    )
+    rank_tracking_ahrefs_day: int = Field(
+        default=1, ge=1, le=28, validation_alias="RANK_TRACKING_AHREFS_DAY"
+    )
+    rank_tracking_ahrefs_hour: int = Field(
+        default=6, ge=0, le=23, validation_alias="RANK_TRACKING_AHREFS_HOUR"
+    )
+    rank_tracking_ahrefs_max_units: int = Field(
+        default=5000, ge=50, le=100_000, validation_alias="RANK_TRACKING_AHREFS_MAX_UNITS"
+    )
+    # Posities › Voorstellen: hooguit zoveel voorstellen gaan naar Claude (en worden bewaard).
+    rank_tracking_suggestions_max: int = Field(
+        default=60, ge=5, le=200, validation_alias="RANK_TRACKING_SUGGESTIONS_MAX"
+    )
+
     # Automatische scans per klant (features/scan_schedules): de planner draait elk kwartier
     # (Celery beat) en start de scans die aan de beurt zijn. Globale noodrem; per klant en per
     # scan staan er daarnaast eigen schakelaars (standaard uit).
@@ -543,6 +590,12 @@ class Settings(BaseSettings):
     )
     proranktracker_request_timeout_seconds: float = Field(
         default=30.0, validation_alias="PRORANKTRACKER_REQUEST_TIMEOUT_SECONDS"
+    )
+    # Posities › zoekwoorden toevoegen: met akkoord direct in ProRankTracker zetten (POST, kost
+    # termen). Uit (false): het zoekwoord krijgt status "in afwachting" en de specialist zet het
+    # zelf in PRT.
+    proranktracker_add_terms_enabled: bool = Field(
+        default=True, validation_alias="PRORANKTRACKER_ADD_TERMS_ENABLED"
     )
 
     # Google Search Console (livegang fase 4): één Google-account met alle klanten als

@@ -7,6 +7,7 @@ from app.features.blogs.router import router as blogs_router
 from app.features.competitor_analysis.brief_router import router as competitor_analysis_brief_router
 from app.features.competitor_analysis.router import router as competitor_analysis_router
 from app.features.competitor_monitor.router import router as competitor_monitor_router
+from app.features.customers.positions_router import router as customer_positions_router
 from app.features.customers.router import router as customers_router
 from app.features.customers.sheet_router import router as customer_sheet_router
 from app.features.google_updates.router import router as google_updates_router
@@ -30,6 +31,7 @@ from app.features.monthly_report.public_router import router as monthly_report_p
 from app.features.monthly_report.router import router as monthly_report_router
 from app.features.proposals.public_router import router as proposals_public_router
 from app.features.proposals.router import router as proposals_router
+from app.features.rank_tracking.router import router as rank_tracking_router
 from app.features.scan_schedules.notifications_router import router as notifications_router
 from app.features.scan_schedules.router import router as scan_schedules_router
 from app.features.settings.router import router as settings_router
@@ -44,6 +46,8 @@ router = APIRouter()
 router.include_router(auth_router)
 router.include_router(blogs_router)
 router.include_router(customers_router)
+router.include_router(customer_positions_router)
+router.include_router(rank_tracking_router)
 router.include_router(customer_sheet_router)
 router.include_router(landing_pages_router)
 router.include_router(settings_router)

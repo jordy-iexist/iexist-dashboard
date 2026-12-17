@@ -52,6 +52,8 @@ class AgencyOverviewRouterTest(unittest.TestCase):
                          return_value=[{"site_url": "sc-domain:klant.nl", "permission": "siteOwner"}]),
             patch.object(rank_snapshots, "organic_rows",
                          return_value=("ok", [_term("advocaat", "11", "4"), _term("b", "2", "3")], None)),
+            # Het automatisch terugvullen van posities nooit echt inplannen (Redis/Celery).
+            patch.object(rank_snapshots, "_start_backfills"),
         ]
         for p in patches:
             p.start()

@@ -115,6 +115,10 @@ class RefreshAllTest(unittest.TestCase):
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(engine)
         self.Session = sessionmaker(bind=engine, autoflush=False)
+        # Het automatisch terugvullen nooit echt inplannen (Redis/Celery); zie test_position_backfill.
+        backfills = patch.object(rank_snapshots, "_start_backfills")
+        self.start_backfills = backfills.start()
+        self.addCleanup(backfills.stop)
         self.ids = {}
         with self.Session() as db:
             for name, url in (("Ok", "https://ok.nl/"), ("Fout", "https://fout.nl/"),

@@ -6,6 +6,8 @@ import {
   ComposedChart,
   Line,
   LineChart,
+  ReferenceArea,
+  ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -16,7 +18,16 @@ import {
 
 import { ChartTooltip } from "./ChartTooltip"
 import { AXIS_TICK, AXIS_TICK_COUNT, CHART, niceAxisMax } from "./theme"
-import type { ChartBand, ChartDatum, ChartMarker, ChartSeries, TickFormatter, ValueFormatter } from "./types"
+import type {
+  ChartBand,
+  ChartDatum,
+  ChartMarker,
+  ChartPointMarker,
+  ChartSeries,
+  ChartYBand,
+  TickFormatter,
+  ValueFormatter,
+} from "./types"
 
 export type TrendLineChartProps = {
   data: ChartDatum[]
@@ -33,6 +44,12 @@ export type TrendLineChartProps = {
   markers?: ChartMarker[]
   /** Optionele band achter de lijnen (bijv. een meetmarge), van `lowKey` tot `highKey`. */
   band?: ChartBand
+  /** Horizontale vlakbanden achter de lijnen (bijv. top 3 en top 10 bij posities). */
+  yBands?: ChartYBand[]
+  /** Losse stippen met label (bijv. een URL-wissel). */
+  pointMarkers?: ChartPointMarker[]
+  /** Punten op de lijn tekenen; uit bij veel metingen (bijv. een positie per dag). Standaard aan. */
+  showDots?: boolean
   /** Toegankelijke omschrijving van de grafiek. */
   description?: string
 }
@@ -53,6 +70,9 @@ export default function TrendLineChart({
   integerTicks = false,
   markers = [],
   band,
+  yBands = [],
+  pointMarkers = [],
+  showDots = true,
   description,
 }: TrendLineChartProps) {
   const labels = new Map(data.map((d) => [d.x, d.xLabel]))
@@ -98,13 +118,29 @@ export default function TrendLineChart({
           isAnimationActive={false}
           content={(props) => <ChartTooltip {...props} formatValue={formatValue} keyShape="line" />}
         />
+        {yBands.map((b) => (
+          <ReferenceArea
+            key={`${b.from}-${b.to}`}
+            y1={b.from}
+            y2={b.to}
+            fill={b.color}
+            fillOpacity={0.08}
+            stroke="none"
+            ifOverflow="hidden"
+            label={
+              b.label
+                ? { value: b.label, position: "insideBottomRight", fill: b.color, fontSize: CHART.fontSize }
+                : undefined
+            }
+          />
+        ))}
         {markers.map((m) => (
           <ReferenceLine
             key={m.x}
             x={m.x}
-            stroke={CHART.reference}
+            stroke={m.color ?? CHART.reference}
             strokeWidth={1}
-            label={{ value: m.label, position: "insideTopLeft", fill: CHART.text, fontSize: CHART.fontSize }}
+            label={{ value: m.label, position: "insideTopLeft", fill: m.color ?? CHART.text, fontSize: CHART.fontSize }}
           />
         ))}
         {band && (
@@ -134,10 +170,23 @@ export default function TrendLineChart({
             strokeLinecap="round"
             strokeLinejoin="round"
             connectNulls={false}
-            dot={{ r: CHART.dotRadius, fill: s.color, stroke: CHART.surface, strokeWidth: 2 }}
+            dot={showDots ? { r: CHART.dotRadius, fill: s.color, stroke: CHART.surface, strokeWidth: 2 } : false}
             activeDot={{ r: CHART.dotRadius + 1, fill: s.color, stroke: CHART.surface, strokeWidth: 2 }}
             isAnimationActive={false}
             label={single ? (props: LabelProps) => endLabel(props, lastIndex, (v) => formatValue(v, s.key)) : false}
+          />
+        ))}
+        {pointMarkers.map((p) => (
+          <ReferenceDot
+            key={`${p.x}-${p.y}`}
+            x={p.x}
+            y={p.y}
+            r={CHART.dotRadius}
+            fill={CHART.surface}
+            stroke={CHART.ink}
+            strokeWidth={1.5}
+            ifOverflow="extendDomain"
+            label={{ value: p.label, position: "bottom", fill: CHART.ink, fontSize: CHART.fontSize }}
           />
         ))}
       </Chart>

@@ -17,6 +17,7 @@ export type CustomerSection =
   | "analyses"
   | "contentBriefs"
   | "searchConsole"
+  | "posities"
   | "clusters"
   | "potentieel"
   | "monitoring"
@@ -109,6 +110,8 @@ export function customerHref(
       return `/dashboard/klanten/${id}/content-briefs`
     case "searchConsole":
       return `/dashboard/klanten/${id}/search-console`
+    case "posities":
+      return `/dashboard/klanten/${id}/posities`
     case "clusters":
       return `/dashboard/klanten/${id}/clusters`
     case "potentieel":
@@ -162,6 +165,8 @@ export function sectionFromPathname(pathname: string): CustomerSection | null {
     if (second === "analyses" && fourth === "brief") return "contentBriefs"
     // Search Console-inzichten; klant wisselen blijft op dit scherm.
     if (second === "search-console") return "searchConsole"
+    // Posities (Gevolgd en Voorstellen); klant wisselen blijft op dit scherm.
+    if (second === "posities") return "posities"
     // Zoekwoordclusters; klant wisselen blijft op dit scherm (het gekozen cluster vervalt).
     if (second === "clusters") return "clusters"
     // Omzetpotentieel (ook de offerteversie); klant wisselen blijft op het scherm zelf.

@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -1328,6 +1329,214 @@ class CustomerRankSnapshot(Base):
     )
     # Tijdstip van de laatste ophaalpoging (ook bij een fout).
     fetched_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordPosition(Base):
+    """Positie van één zoekwoord van een klant op één dag (scherm Posities).
+
+    Eén rij per klant, `keyword_key`, `location`, `engine` en `date` (dag in Europe/Amsterdam).
+    `tracker`: prt | dataforseo | ahrefs; `source`: daily (dagelijkse ronde of knop) | backfill
+    (terugvullen uit ProRankTracker, overschrijft niets) | check (losse controle via DataForSEO of
+    Ahrefs). `position` leeg = niet in de top 100. `week_ago_position` en `month_ago_position` zijn
+    de waarden die ProRankTracker zelf meegeeft (terugval voor de delta's). De regels staan in
+    `features/customers/services/position_history.py`.
+    """
+
+    __tablename__ = "customer_keyword_positions"
+    __table_args__ = (
+        UniqueConstraint(
+            "customer_website_id", "keyword_key", "location", "engine", "date",
+            name="uq_customer_keyword_positions_day",
+        ),
+        Index("ix_customer_keyword_positions_customer_date", "customer_website_id", "date"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    keyword_key: Mapped[str] = mapped_column(Text, nullable=False)
+    keyword: Mapped[str] = mapped_column(Text, nullable=False)
+    location: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    engine: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    tracker: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="prt", server_default=text("'prt'")
+    )
+    prt_url_term_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    position: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    volume: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    week_ago_position: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    month_ago_position: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="daily", server_default=text("'daily'")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerTrackedKeyword(Base):
+    """Een gevolgd zoekwoord van een klant (scherm Posities › Gevolgd).
+
+    `tracker`: prt | dataforseo | ahrefs. `status`: active | pending (wacht tot het zoekwoord in
+    ProRankTracker opduikt) | failed (laatste controle mislukt, zie `last_error`) | removed (niet
+    meer volgen; blijft bewaard). `origin`: prt (vanzelf uit ProRankTracker), manual, of de bron
+    van het voorstel (search_console, ahrefs, competitor_monitor, content_gap, opportunities,
+    research, competitors). `location` is de weergavenaam ("Nederland"), `device` desktop | mobile.
+    Uniek per klant, `keyword_key`, `location` en `device` zolang de status niet removed is
+    (partiële index). `approved_by`/`approved_at`: wie akkoord gaf voor termen in ProRankTracker.
+    De regels staan in `features/rank_tracking/services/tracked.py`.
+    """
+
+    __tablename__ = "customer_tracked_keywords"
+    __table_args__ = (
+        Index(
+            "uq_customer_tracked_keywords_live",
+            "customer_website_id", "keyword_key", "location", "device",
+            unique=True,
+            postgresql_where=text("status <> 'removed'"),
+            sqlite_where=text("status <> 'removed'"),
+        ),
+        Index("ix_customer_tracked_keywords_tracker", "tracker", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    keyword: Mapped[str] = mapped_column(Text, nullable=False)
+    keyword_key: Mapped[str] = mapped_column(Text, nullable=False)
+    location: Mapped[str] = mapped_column(
+        Text, nullable=False, default="Nederland", server_default=text("'Nederland'")
+    )
+    device: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="desktop", server_default=text("'desktop'")
+    )
+    tracker: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="active", server_default=text("'active'")
+    )
+    origin: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="manual", server_default=text("'manual'")
+    )
+    prt_url_term_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Laatste geslaagde controle via DataForSEO of Ahrefs (leeg bij PRT: die meet dagelijks).
+    last_checked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    approved_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordSuggestion(Base):
+    """Een voorgesteld zoekwoord om te volgen (scherm Posities › Voorstellen).
+
+    `group`: found (de site wordt er al op gevonden) | opportunities (kans uit de zoekwoordschermen).
+    `sources` is een lijst bronlabels ("Search Console", "Ahrefs", ...). `priority`: high | medium |
+    low; `reason` en `service` komen van Claude (leeg als Claude niet meedeed). `status`: open |
+    added | dismissed (Niet volgen: komt nooit terug). Eén rij per klant en `keyword_key`; Vernieuwen
+    vervangt de open voorstellen. De regels staan in `features/rank_tracking/services/suggestions.py`.
+    """
+
+    __tablename__ = "customer_keyword_suggestions"
+    __table_args__ = (
+        UniqueConstraint("customer_website_id", "keyword_key", name="uq_customer_keyword_suggestions_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    keyword: Mapped[str] = mapped_column(Text, nullable=False)
+    keyword_key: Mapped[str] = mapped_column(Text, nullable=False)
+    group: Mapped[str] = mapped_column(String(20), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    service: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    priority: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="medium", server_default=text("'medium'")
+    )
+    sources: Mapped[Any] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    volume: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    position: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    position_source: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="open", server_default=text("'open'")
+    )
+    generated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class CustomerKeywordSuggestionRun(Base):
+    """Staat van de laatste keer Vernieuwen van de voorstellen, één rij per klant.
+
+    `status`: running | ok | error. `warnings` is een lijst `{source, message}` (bronnen die niet
+    gelezen konden worden, of Claude die niet meedeed). `ai`: Claude heeft de voorstellen geordend.
+    `updated_at` is het levensteken van de worker.
+    """
+
+    __tablename__ = "customer_keyword_suggestion_runs"
+
+    customer_website_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("customer_websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="running", server_default=text("'running'")
+    )
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    warnings: Mapped[Any] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    ai: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    ai_usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    generated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    started_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -3017,6 +3226,9 @@ __all__ = [
     "MonthlyReport",
     "WorkItem",
     "CustomerRankSnapshot",
+    "CustomerTrackedKeyword",
+    "CustomerKeywordSuggestion",
+    "CustomerKeywordSuggestionRun",
     "GoogleUpdate",
     "CustomerCompetitorOverview",
     "CompetitorMonitorSettings",

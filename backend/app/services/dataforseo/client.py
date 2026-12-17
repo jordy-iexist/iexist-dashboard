@@ -204,9 +204,14 @@ def post_tasks(
     tag: str,
     location_code: int = DEFAULT_LOCATION_CODE,
     language_code: str = DEFAULT_LANGUAGE_CODE,
+    device: str = DEVICE,
+    depth: int = DEPTH,
     client: httpx.Client | None = None,
 ) -> list[PostedTask]:
     """Post één SERP-taak per zoekwoord (standaardwachtrij), in porties van hooguit 100.
+
+    `device` ("desktop" of "mobile") en `depth` (aantal resultaten; elke 10 extra kost een extra
+    zoekopdracht) hebben de waarden van Concurrentmonitoring als standaard; Posities volgt dieper.
 
     Geeft per zoekwoord (in de volgorde van de invoer) het taak-id en de kosten terug; een taak
     met een foutstatus (niet 20100) krijgt `error` en geen id. Een fout van het hele verzoek
@@ -221,8 +226,8 @@ def post_tasks(
                 "location_code": location_code,
                 "language_code": language_code,
                 "se_domain": SE_DOMAIN,
-                "device": DEVICE,
-                "depth": DEPTH,
+                "device": device,
+                "depth": depth,
                 # Verplicht: zonder deze instelling geeft Google rommelresultaten (getest 7-12-2026).
                 "resolve_poisoned_results": True,
                 "tag": tag,

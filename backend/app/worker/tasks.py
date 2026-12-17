@@ -9,6 +9,7 @@ from app.features.blogs.worker.image_generation import (
 from app.features.blogs.worker.wordpress_publish import publish_blog_to_wordpress_task
 from app.features.competitor_analysis.worker.analysis import run_competitor_analysis_task
 from app.features.competitor_analysis.worker.brief import run_content_brief_task
+from app.features.customers.worker.backfill import backfill_positions_task
 from app.features.competitor_monitor.worker.run import (
     run_competitor_monitor_dispatch_task,
     run_competitor_monitor_task,
@@ -40,6 +41,13 @@ from app.features.keywords.worker.theme_map import run_keyword_theme_map_task
 from app.features.landing_pages.worker.landing_page_generation import generate_landing_page_task
 from app.features.monthly_report.worker.report import run_monthly_report_task
 from app.features.proposals.worker.write import write_proposal_task
+from app.features.rank_tracking.worker.tasks import (
+    run_keyword_suggestions_task,
+    run_rank_tracking_ahrefs_dispatch_task,
+    run_rank_tracking_ahrefs_task,
+    run_rank_tracking_dataforseo_dispatch_task,
+    run_rank_tracking_dataforseo_task,
+)
 from app.features.scan_schedules.worker.dispatch import run_scan_schedules_dispatch_task
 from app.features.seo_meta.worker.seo_meta import run_website_meta_optimization_task
 from app.features.seo_tracker.worker.seo_scans import scan_website_keywords_task
@@ -50,6 +58,12 @@ from app.features.work_queue.worker.search_console import (
 )
 
 __all__ = [
+    "backfill_positions_task",
+    "run_keyword_suggestions_task",
+    "run_rank_tracking_ahrefs_dispatch_task",
+    "run_rank_tracking_ahrefs_task",
+    "run_rank_tracking_dataforseo_dispatch_task",
+    "run_rank_tracking_dataforseo_task",
     "enqueue_blog_image_generation",
     "generate_blog_image_task",
     "generate_blog_task",

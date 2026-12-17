@@ -3,6 +3,7 @@ import { KpiCard, type KpiTone } from "@/components/klanten/dashboard/KpiCard"
 import { QuickWinsCard } from "@/components/klanten/dashboard/QuickWinsCard"
 import { RecentAnalysesCard } from "@/components/klanten/dashboard/RecentAnalysesCard"
 import { formatDecimal, roundTo, TrendArrow } from "@/components/klanten/dashboard/trend"
+import { customerHref } from "@/lib/active-customer"
 import { fetchRecentAnalyses } from "@/lib/competitor-analysis.server"
 import {
   fetchCustomerImprovements,
@@ -78,6 +79,8 @@ export async function CustomerPerformance({
   const avg = ok ? monthHint(rankings.avg_position_delta, 1) : null
   const top3 = ok ? monthHint(rankings.top3_delta, 0) : null
   const quickWinsOk = quickWins.state === "ok"
+  // Beide positietegels openen het scherm Posities (verloop per zoekwoord).
+  const positionsHref = customerHref("posities", customerId)
 
   return (
     <>
@@ -87,12 +90,14 @@ export async function CustomerPerformance({
           value={ok && rankings.avg_position != null ? formatDecimal(rankings.avg_position, 1) : "—"}
           hint={avg?.hint ?? notTracked}
           tone={avg?.tone}
+          href={positionsHref}
         />
         <KpiCard
           label="Zoekwoorden in top 3"
           value={ok ? String(rankings.top3) : "—"}
           hint={top3?.hint ?? notTracked}
           tone={top3?.tone}
+          href={positionsHref}
         />
         <KpiCard
           label="Quick wins (positie 4–20)"
