@@ -40,7 +40,7 @@ from app.features.proposals.services.state import (
     round_of,
     rounds_of,
 )
-from app.features.work_queue.mappers import display_name, user_name_map
+from app.features.work_queue.mappers import content_page_ids, display_name, item_type_key, user_name_map
 
 # Categorie (soort van de kaart) → label voor de klant.
 CATEGORY_LABELS: dict[str, str] = {
@@ -137,17 +137,54 @@ def to_summaries(db: Session, proposals: list[Proposal], *, now: datetime | None
     ]
 
 
-def _card(card: WorkItem | None, item: ProposalItemRow, user_names: dict[str, str]) -> ProposalItemCard | None:
+def _page_url(card: WorkItem) -> str | None:
+    """URL van de pagina op een paginakaart, uit het eerste item (zoals `source_link`)."""
+    first = next((row for row in card.items or [] if isinstance(row, dict)), {})
+    ref = first.get("ref") if isinstance(first.get("ref"), dict) else {}
+    return str(ref.get("page_url") or first.get("url") or "") or None
+
+
+def _card(
+    db: Session,
+    card: WorkItem | None,
+    item: ProposalItemRow,
+    user_names: dict[str, str],
+    page_ids: dict[str, dict[str, str]] | None = None,
+) -> ProposalItemCard | None:
+    """`page_ids`: cache klant → (`url_key` → contentpagina-id), gevuld binnen één mapping."""
     if card is None or card.status not in CARD_STATUSES:
         return None
     changed = bool(item.card_fingerprint and card.fingerprint and item.card_fingerprint != card.fingerprint)
+    page_id = page_url = None
+    if is_page_card(card):
+        cache = page_ids if page_ids is not None else {}
+        customer_id = card.customer_website_id
+        if customer_id not in cache:
+            cache[customer_id] = content_page_ids(db, customer_id)
+        page_id = cache[customer_id].get(card.group_key) if card.group_key else None
+        page_url = _page_url(card)
     return ProposalItemCard(
         status=card.status,
         title=card.title or "",
         assignee_name=user_names.get(card.assignee_id) if card.assignee_id else None,
         resolved_by_source=bool(card.resolved_by_source),
         changed=changed,
+        content_page_id=page_id,
+        page_url=page_url,
     )
+
+
+def point_type_keys(card: WorkItem | None) -> dict[str, str]:
+    """Itemsleutel → c3-sleutel (`ref.type`) op een paginakaart; leeg bij een andere kaart."""
+    if not is_page_card(card):
+        return {}
+    result: dict[str, str] = {}
+    for row in card.items or []:
+        if isinstance(row, dict) and row.get("key"):
+            type_key = item_type_key(row)
+            if type_key:
+                result.setdefault(str(row["key"]), type_key)
+    return result
 
 
 POINT_GROUPS = frozenset({"scan", "suggestion", "section"})
@@ -202,6 +239,7 @@ def _point_texts(
     options: list[ProposalPointOption] | None,
     proposal_round: int = 1,
     done: set[str] | None = None,
+    type_keys: dict[str, str] | None = None,
 ) -> list[ProposalPointText] | None:
     points = clean_points(item.points)
     if points is None:
@@ -219,6 +257,7 @@ def _point_texts(
             locked=locked,
             done=locked and point["key"] in (done or set()),
             group=groups.get(point["key"]),
+            type_key=(type_keys or {}).get(point["key"]),
             choice=entry.get("choice"),
             comment=entry.get("comment"),
             chosen_at=_stamp(entry.get("chosen_at")),
@@ -229,11 +268,13 @@ def _point_texts(
 
 
 def to_item(
+    db: Session,
     item: ProposalItemRow,
     card: WorkItem | None,
     user_names: dict[str, str],
     proposal_round: int = 1,
     done: set[str] | None = None,
+    page_ids: dict[str, dict[str, str]] | None = None,
 ) -> ProposalItem:
     options = available_points(card)
     locked = round_of(item.round) < proposal_round
@@ -254,10 +295,10 @@ def to_item(
         resolution=_resolution(item.resolution),
         resolved_by_name=user_names.get(item.resolved_by) if item.resolved_by else None,
         resolved_at=as_utc(item.resolved_at),
-        card=_card(card, item, user_names),
+        card=_card(db, card, item, user_names, page_ids),
         available_points=options,
         point_keys=effective_point_keys(item, card),
-        points=_point_texts(item, options, proposal_round, done),
+        points=_point_texts(item, options, proposal_round, done, point_type_keys(card)),
         points_changed=points_changed(item, card),
         round=round_of(item.round),
         locked=locked,
@@ -293,6 +334,7 @@ def to_detail(db: Session, proposal: Proposal, *, now: datetime | None = None) -
     customer = db.get(CustomerWebsite, proposal.customer_website_id)
     form = customer.form_of_address if customer is not None else None
     done = done_keys(db, proposal, items)
+    page_ids: dict[str, dict[str, str]] = {}
     return ProposalDetail(
         **_summary_fields(proposal, customer_names, user_names, items, today_local(now)),
         intro=proposal.intro or "",
@@ -302,8 +344,8 @@ def to_detail(db: Session, proposal: Proposal, *, now: datetime | None = None) -
         warning=proposal.warning,
         updated_at=as_utc(proposal.updated_at) or datetime.now(timezone.utc),
         form_of_address=form if form in ("je", "u") else "je",
-        items=[to_item(item, cards.get(item.work_item_id) if item.work_item_id else None, user_names,
-                       round_of(proposal.round), done)
+        items=[to_item(db, item, cards.get(item.work_item_id) if item.work_item_id else None, user_names,
+                       round_of(proposal.round), done, page_ids)
                for item in items],
         rounds=to_rounds(proposal),
     )

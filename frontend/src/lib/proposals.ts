@@ -4,7 +4,15 @@
 // Vrij van React. Importeert uit `work-queue.ts` (niet andersom, behalve types).
 
 import type { PublicProposal } from "@/lib/proposal-share"
-import { BOARD_PARAMS, STATUS_LABELS, WORK_BOARD_URL, type PointGroup, type WorkKind } from "@/lib/work-queue"
+import {
+  BOARD_PARAMS,
+  pointHref,
+  STATUS_LABELS,
+  WORK_BOARD_URL,
+  workBoardHref,
+  type PointGroup,
+  type WorkKind,
+} from "@/lib/work-queue"
 
 export type { PointGroup, WorkKind }
 
@@ -61,6 +69,10 @@ export type ProposalItemCard = {
   resolved_by_source: boolean
   /** Vingerafdruk van de kaart wijkt af van die bij het schrijven. */
   changed: boolean
+  /** Alleen bij een paginakaart: de pagina in fase 3 (contentpagina); null = niet gevonden. */
+  content_page_id?: string | null
+  /** Alleen bij een paginakaart: de volledige URL van de pagina. */
+  page_url?: string | null
 }
 
 /** Eén punt op de paginakaart, om te kiezen (vinkje). */
@@ -79,6 +91,8 @@ export type ProposalPointText = {
   approach: string
   /** Uit de kaart; null als het punt niet meer op de kaart staat. */
   group: PointGroup | null
+  /** c3-sleutel van het punt (bijv. `c3_meta_title`), voor `?punt=` op de contentpagina; null = onbekend. */
+  type_key?: string | null
   /** Keuze van de klant voor dit punt, en de afhandeling van een vraag. */
   choice?: ProposalChoice | null
   comment?: string | null
@@ -249,6 +263,26 @@ export function proposalsHref(customerId?: string | null): string {
 
 export function proposalHref(id: string): string {
   return `${PROPOSALS_URL}/${encodeURIComponent(id)}`
+}
+
+/**
+ * Snelkoppeling naar één punt van een onderdeel (paginakaart): de contentpagina op het punt, of
+ * Aanpassingen; null als de pagina onbekend is (bijv. de kaart bestaat niet meer).
+ */
+export function proposalPointHref(
+  customerId: string,
+  item: Pick<ProposalItem, "card">,
+  point: Pick<ProposalPointText, "group" | "type_key">
+): string | null {
+  const card = item.card
+  if (!card) return null
+  return pointHref(point, { customerId, contentPageId: card.content_page_id ?? null, url: card.page_url ?? null })
+}
+
+/** De kaart van een onderdeel op de werkvoorraad, of null als die niet (meer) op het bord staat. */
+export function proposalCardHref(customerId: string, item: Pick<ProposalItem, "card" | "work_item_id">): string | null {
+  if (!item.work_item_id || !item.card || item.card.status === "removed") return null
+  return workBoardHref({ customerId, cardId: item.work_item_id })
 }
 
 /** Pad van de openbare klantpagina. */

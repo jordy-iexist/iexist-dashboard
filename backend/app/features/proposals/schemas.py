@@ -61,6 +61,10 @@ class ProposalItemCard(BaseModel):
     resolved_by_source: bool
     # Vingerafdruk van de kaart wijkt af van die bij het aanmaken van het voorstel.
     changed: bool
+    # Alleen bij een paginakaart (bron site_changes); anders null. `content_page_id`: de pagina in
+    # de laatste voltooide fase 3-scan (null als die er niet is); `page_url`: de URL van de pagina.
+    content_page_id: str | None = None
+    page_url: str | None = None
 
 
 class ProposalPointOption(BaseModel):
@@ -82,6 +86,9 @@ class ProposalPointText(BaseModel):
     approach: str = ""
     # Uit de kaart; null als het punt niet meer op de kaart staat.
     group: PointGroup | None = None
+    # c3-sleutel (`issue_type` of `item_key`) uit de kaart, voor `?punt=` op de contentpagina;
+    # null als het punt niet meer op de kaart staat of de kaart nog geen `ref.type` heeft.
+    type_key: str | None = None
     # Keuze van de klant voor dit punt, en de afhandeling van een vraag (zoals bij een onderdeel).
     choice: ProposalChoice | None = None
     comment: str | None = None

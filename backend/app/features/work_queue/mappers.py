@@ -216,23 +216,41 @@ def to_card_item(item: dict[str, Any]) -> CardItem:
         path=path_of(url) if url else None,
         severity=severity if severity in SEVERITIES else None,
         group=item_group(item),
+        type_key=item_type_key(item),
     )
 
 
-def content_page_id(db: Session, customer_id: str, ukey: str | None) -> str | None:
-    """Id van de `LaunchContentPage` met deze `url_key` in de laatste voltooide fase 3-scan."""
-    if not ukey:
-        return None
+def item_type_key(item: dict[str, Any]) -> str | None:
+    """`ref.type` (c3-sleutel) van een item op een paginakaart; anders None."""
+    ref = item.get("ref") if isinstance(item.get("ref"), dict) else {}
+    value = ref.get("type")
+    return str(value) if isinstance(value, str) and value else None
+
+
+def content_page_ids(db: Session, customer_id: str) -> dict[str, str]:
+    """`url_key` → id van de `LaunchContentPage` in de laatste voltooide fase 3-scan (bij
+    dubbele URL-sleutels de eerst aangemaakte pagina)."""
     scan = latest_completed_scan(db, customer_id, 3)
     if scan is None:
-        return None
+        return {}
     rows = (
         db.query(LaunchContentPage.id, LaunchContentPage.url)
         .filter(LaunchContentPage.scan_id == scan.id)
         .order_by(LaunchContentPage.created_at, LaunchContentPage.id)
         .all()
     )
-    return next((page_id for page_id, url in rows if url and url_key(url) == ukey), None)
+    result: dict[str, str] = {}
+    for page_id, url in rows:
+        if url:
+            result.setdefault(url_key(url), page_id)
+    return result
+
+
+def content_page_id(db: Session, customer_id: str, ukey: str | None) -> str | None:
+    """Id van de `LaunchContentPage` met deze `url_key` in de laatste voltooide fase 3-scan."""
+    if not ukey:
+        return None
+    return content_page_ids(db, customer_id).get(ukey)
 
 
 def source_link(

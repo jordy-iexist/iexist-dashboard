@@ -631,8 +631,10 @@ class SiteChangesTests(_Base):
         self.assertEqual(len(group.items), 2)
         self.assertIn("Meta title herschrijven", [item.title for item in group.items])
         for item in group.items:
-            self.assertEqual((item.url, item.severity, item.ref),
-                             (PAGE_A, None, {"page_url": PAGE_A, "group": "suggestion"}))
+            self.assertEqual((item.url, item.severity), (PAGE_A, None))
+        # `ref.type` = de c3-sleutel (`item_key`), voor de link naar het punt op de contentpagina.
+        self.assertEqual(sorted((item.ref["group"], item.ref["type"], item.ref["page_url"]) for item in group.items),
+                         [("suggestion", "c3_faq", PAGE_A), ("suggestion", "c3_meta_title", PAGE_A)])
         self.assertEqual({item.key for item in group.items},
                          {e.key for e in self.entries() if e.url_key == url_key(PAGE_A)})
 
@@ -730,7 +732,8 @@ class SiteChangesTests(_Base):
         scan_item = group.items[0]
         self.assertEqual(scan_item.key, issue_source_key("c3_faq", url_key(PAGE_A)))
         self.assertEqual((scan_item.url, scan_item.severity), (PAGE_A, "hoog"))
-        self.assertEqual(scan_item.ref, {"page_url": PAGE_A, "group": "scan"})
+        self.assertEqual(scan_item.ref, {"page_url": PAGE_A, "group": "scan", "type": "c3_faq"})
+        self.assertEqual([item.ref["type"] for item in group.items[1:]], ["c3_meta_title", "c3_section_rewrite"])
         # Dezelfde sleutels als in Aanpassingen.
         with self.Session() as db:
             keys = {e.key for e in content_entries(db, self.customer)[1]}

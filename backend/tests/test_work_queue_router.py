@@ -323,7 +323,8 @@ class DetailTests(_Base):
         detail = self.client.get(f"{API}/cards/{card['id']}").json()
 
         self.assertEqual(detail["items"], [{"key": "klant.nl/a?x=1", "title": "/a?x=1", "url": "https://klant.nl/a?x=1",
-                                            "path": "/a?x=1", "severity": "middel", "group": None}])
+                                            "path": "/a?x=1", "severity": "middel", "group": None,
+                                            "type_key": None}])
         self.assertIsNone(detail["scope_keys"])
         self.assertEqual(detail["source_link"],
                          {"source": "scan", "customer_id": self.customer, "phase": 1, "issue_type": "title_too_long"})
@@ -348,7 +349,8 @@ class DetailTests(_Base):
             page_id = db.query(LaunchContentPage.id).scalar()
         self.assertEqual(changes["source_link"], {"source": "site_changes", "customer_id": self.customer, "url": PAGE_A,
                                                   "content_page_id": page_id})
-        self.assertEqual((changes["items"][0]["path"], changes["items"][0]["group"]), ("/diensten/seo/", "suggestion"))
+        self.assertEqual((changes["items"][0]["path"], changes["items"][0]["group"], changes["items"][0]["type_key"]),
+                         ("/diensten/seo/", "suggestion", "c3_meta_title"))
 
         gsc = self.add_card(source="search_console", group_key="ctr",
                             items=[{"key": "k", "title": "seo", "url": PAGE_A, "ref": {}}])

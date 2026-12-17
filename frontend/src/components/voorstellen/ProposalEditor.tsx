@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { EditableField, type FieldSaveState } from "@/components/voorstellen/EditableField"
 import { PointPicker } from "@/components/voorstellen/PointPicker"
+import { QuickLink } from "@/components/werkvoorraad/parts"
 import {
   CARD_STATUS_LABELS,
   currentPoints,
@@ -16,6 +17,7 @@ import {
   earlierPoints,
   isPageItem,
   PROPOSAL_LIMITS,
+  proposalPointHref,
   proposalRound,
   type EarlierOutcome,
   type ProposalDetail,
@@ -35,8 +37,16 @@ export function pointFieldKey(itemId: string, pointKey: string, field: ProposalP
   return `${itemId}:punt:${pointKey}:${field}`
 }
 
-/** "/diensten/seo/" uit de kaarttitel "Content verbeteren /diensten/seo/". */
+/** "/diensten/seo/": het pad van `card.page_url`, anders uit de kaarttitel "Content verbeteren /diensten/seo/". */
 function pagePathOf(item: ProposalItem): string | null {
+  const url = item.card?.page_url?.trim()
+  if (url) {
+    try {
+      return decodeURI(new URL(url).pathname) || "/"
+    } catch {
+      // Geen geldige URL: terugvallen op de titel.
+    }
+  }
   const title = item.card?.title?.trim()
   if (!title) return null
   return title.replace(/^Content verbeteren\s+/i, "") || null
@@ -175,7 +185,7 @@ export function ProposalEditor({
         />
       </section>
 
-      {round > 1 && <EarlierAgreedPanel items={sorted} round={round} />}
+      {round > 1 && <EarlierAgreedPanel items={sorted} round={round} customerId={proposal.customer_id} />}
 
       <ol className="space-y-4">
         {items.map((item, index) => {
@@ -313,7 +323,15 @@ export function earlierRoundsText(round: number): string {
  * uitkomst (Akkoord, Niet akkoord, Doorgevoerd) en de opmerking van de klant. Ingeklapt en
  * alleen-lezen; er valt niets meer te kiezen of te bewerken.
  */
-export function EarlierAgreedPanel({ items, round }: { items: ProposalItem[]; round: number }) {
+export function EarlierAgreedPanel({
+  items,
+  round,
+  customerId,
+}: {
+  items: ProposalItem[]
+  round: number
+  customerId: string
+}) {
   const [open, setOpen] = useState(false)
   const Chevron = open ? ChevronDown : ChevronRight
   const groups = items
@@ -358,7 +376,12 @@ export function EarlierAgreedPanel({ items, round }: { items: ProposalItem[]; ro
                   {points.map((point) => (
                     <li key={point.key} className="border-l-2 pl-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="min-w-0 text-[13px] break-words">{point.label}</span>
+                        <QuickLink
+                          href={proposalPointHref(customerId, item, point)}
+                          className="min-w-0 text-[13px] break-words"
+                        >
+                          {point.label}
+                        </QuickLink>
                         <OutcomePill outcome={earlierOutcome(point)} />
                       </div>
                       {point.comment?.trim() && (

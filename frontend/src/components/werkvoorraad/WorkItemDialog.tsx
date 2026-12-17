@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { AssigneeAvatar, KindBadge } from "@/components/werkvoorraad/parts"
+import { AssigneeAvatar, KindBadge, QuickLink } from "@/components/werkvoorraad/parts"
 import type { DeleteResult } from "@/components/werkvoorraad/use-work-board"
 import type { IssueSeverity } from "@/lib/launch-checklist"
 import { PROPOSAL_STATUS_LABELS, proposalHref } from "@/lib/proposals"
@@ -29,6 +29,8 @@ import {
   fetchCard,
   groupPoints,
   POINT_GROUP_LABELS,
+  pointHref,
+  pointPageOf,
   formatDayMonth,
   KINDS,
   scoreOf,
@@ -44,6 +46,7 @@ import {
   type WorkCardDetail,
   type WorkCardItem,
   type WorkCardPatch,
+  type PointPage,
   type WorkCardProposal,
   type WorkEffort,
   type WorkKind,
@@ -982,8 +985,14 @@ function pendingState(proposal: WorkCardProposal | null | undefined): { label: s
   }
 }
 
-/** Lijst met punten per groep (scan, tekstvoorstel, sectie). */
-function PointGroups({ items }: { items: WorkCardItem[] }) {
+/** Snelkoppeling naar één punt: de contentpagina op het punt, anders Aanpassingen (zie `pointHref`). */
+function itemHref(item: WorkCardItem, page: PointPage | null): string | null {
+  if (!page) return null
+  return pointHref(item, { ...page, url: item.url || page.url })
+}
+
+/** Lijst met punten per groep (scan, tekstvoorstel, sectie); de titel van een punt is een link. */
+function PointGroups({ items, page }: { items: WorkCardItem[]; page: PointPage | null }) {
   return groupPoints(items).map((group) => (
     <div key={group.group ?? "overig"} className="space-y-1.5">
       <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
@@ -992,7 +1001,9 @@ function PointGroups({ items }: { items: WorkCardItem[] }) {
       <ul className="space-y-1">
         {group.items.map((item) => (
           <li key={item.key} className="flex items-start gap-3 rounded-md bg-muted/60 px-3 py-2">
-            <p className="min-w-0 flex-1 text-sm break-words">{item.title}</p>
+            <p className="min-w-0 flex-1 text-sm break-words">
+              <QuickLink href={itemHref(item, page)}>{item.title}</QuickLink>
+            </p>
             {isIssueSeverity(item.severity) && (
               <span className="shrink-0">
                 <SeverityBadge severity={item.severity} />
@@ -1016,6 +1027,7 @@ function PointGroups({ items }: { items: WorkCardItem[] }) {
 function PageCardSection({ detail }: { detail: WorkCardDetail }) {
   const pageHref = contentPageHrefOf(detail.source_link)
   const changesHref = sourceHref(detail.source_link)
+  const page = pointPageOf(detail.source_link)
   const scope = detail.scope_keys && detail.scope_keys.length > 0 ? new Set(detail.scope_keys) : null
   const pendingKeys = new Set(detail.pending_keys ?? [])
   const pending = detail.items.filter((item) => pendingKeys.has(item.key))
@@ -1071,7 +1083,7 @@ function PageCardSection({ detail }: { detail: WorkCardDetail }) {
         {inScope.length === 0 ? (
           <p className="text-sm text-muted-foreground">Er staan geen punten meer open.</p>
         ) : (
-          <PointGroups items={inScope} />
+          <PointGroups items={inScope} page={page} />
         )}
 
         {pending.length > 0 && (
@@ -1080,7 +1092,7 @@ function PageCardSection({ detail }: { detail: WorkCardDetail }) {
               In aanvulling bij de klant ({pending.length.toLocaleString("nl-NL")})
               <Pill tone={pendingPill.tone}>{pendingPill.label}</Pill>
             </h4>
-            <PointGroups items={pending} />
+            <PointGroups items={pending} page={page} />
           </div>
         )}
 
@@ -1094,7 +1106,9 @@ function PageCardSection({ detail }: { detail: WorkCardDetail }) {
               {outOfScope.map((item) => (
                 <li key={item.key} className="flex gap-2">
                   <span aria-hidden="true">–</span>
-                  <span className="min-w-0 break-words">{item.title}</span>
+                  <QuickLink href={itemHref(item, page)} className="min-w-0 break-words hover:text-foreground">
+                    {item.title}
+                  </QuickLink>
                 </li>
               ))}
             </ul>

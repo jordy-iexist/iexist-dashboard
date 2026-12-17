@@ -1,7 +1,9 @@
 // Kleine bouwstenen van de werkvoorraad, gedeeld door het bord en de kaartmodal. Geen hooks, dus
 // zonder "use client": `BoardSkeleton` kan zo ook als Suspense-fallback in de servercomponent.
 
-import { Info, TriangleAlert, X } from "lucide-react"
+import type { ReactNode } from "react"
+import Link from "next/link"
+import { ArrowRight, Info, TriangleAlert, X } from "lucide-react"
 
 import { Pill } from "@/components/livegang/shared"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -16,6 +18,40 @@ const KIND_TONES: Record<WorkKind, string> = {
   links: "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300",
   update: "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300",
   rapport: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
+}
+
+/**
+ * Snelkoppeling als tekstlink (bijv. naar een punt op de contentpagina of een kaart op het bord),
+ * met een klein pijltje dat bij hover of focus verschijnt. Zonder `href` gewone tekst.
+ */
+export function QuickLink({
+  href,
+  children,
+  className,
+  title,
+}: {
+  href: string | null
+  children: ReactNode
+  className?: string
+  title?: string
+}) {
+  if (!href) return <span className={className}>{children}</span>
+  return (
+    <Link
+      href={href}
+      title={title}
+      className={cn(
+        "group/quick rounded-sm underline-offset-2 outline-none hover:underline focus-visible:underline focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        className
+      )}
+    >
+      {children}
+      <ArrowRight
+        aria-hidden="true"
+        className="ml-1 inline size-3 align-[-1px] opacity-0 transition-opacity group-hover/quick:opacity-100 group-focus-visible/quick:opacity-100"
+      />
+    </Link>
+  )
 }
 
 /** Soort van een kaart als gekleurde pil (CTR blauw, Techniek grijs, Content paars, …). */

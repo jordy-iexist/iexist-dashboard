@@ -655,6 +655,35 @@ class PageCardTests(_PageBase):
         self.assertEqual(self.card(card).scope_keys, ["k-title", "k-faq"])
         self.assertEqual(self.item(item).point_keys, ["k-title", "k-faq"])
 
+    def test_page_card_link_fields_and_point_type_keys(self):
+        from app.db.models import LaunchContentPage, LaunchScan
+        from app.features.launch_checklist.services.discovery import url_key
+
+        page_url = "https://klant.nl/seo/"
+        scan = str(uuid.uuid4())
+        self.add(LaunchScan(id=scan, customer_website_id=self.customer, phase=3, status="completed",
+                            base_url="https://klant.nl/", created_by=USER, created_at=CREATED, updated_at=CREATED,
+                            completed_at=CREATED))
+        page = str(uuid.uuid4())
+        self.add(LaunchContentPage(id=page, scan_id=scan, url=page_url, path="/seo/", title="SEO", created_at=CREATED))
+        # `ref.type` op twee punten; het derde (oude kaart) heeft hem niet.
+        items = [dict(row, ref=dict(row["ref"])) for row in PAGE_ITEMS]
+        items[0]["ref"]["type"] = "c3_faq"
+        items[1]["ref"]["type"] = "c3_meta_title"
+        card = self.add_card(status="voorstel", source="site_changes", items=items, title="Content verbeteren /seo/",
+                             group_key=url_key(page_url))
+        other = self.add_page_card(group_key=url_key("https://klant.nl/weg/"))
+        manual = self.add_card()
+        proposal, _items = self.add_proposal(cards=[{"card": card, "points": POINTS}, other, manual])
+
+        detail = self.client.get(f"{API}/{proposal}").json()
+        page_item, other_item, manual_item = detail["items"]
+        self.assertEqual((page_item["card"]["content_page_id"], page_item["card"]["page_url"]), (page, page_url))
+        self.assertEqual([p["type_key"] for p in page_item["points"]], ["c3_faq", "c3_meta_title", None])
+        # Geen contentpagina voor deze URL in de laatste fase 3-scan.
+        self.assertEqual((other_item["card"]["content_page_id"], other_item["card"]["page_url"]), (None, page_url))
+        self.assertEqual((manual_item["card"]["content_page_id"], manual_item["card"]["page_url"]), (None, None))
+
     def test_choose_points_refusals(self):
         card = self.add_page_card()
         proposal, [item] = self.add_proposal(cards=[card])

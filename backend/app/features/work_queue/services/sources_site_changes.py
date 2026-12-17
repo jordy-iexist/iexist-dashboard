@@ -121,12 +121,18 @@ def _item(entry: Entry, page: PageInfo) -> Item:
     else:
         title = entry.field("title") or entry.field("item_label") or "Voorstel"
         severity = None
+    ref = {"page_url": page.url, "group": group}
+    # c3-sleutel (`issue_type` of `item_key`): de contentpagina opent het punt met `?punt=`. Telt
+    # niet mee in de vingerafdruk (alleen sleutels en ernst).
+    type_key = _type_key(entry)
+    if type_key:
+        ref["type"] = type_key
     return Item(
         key=entry.key,
         title=str(title),
         url=page.url,
         severity=severity,
-        ref={"page_url": page.url, "group": group},
+        ref=ref,
     )
 
 

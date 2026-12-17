@@ -112,6 +112,11 @@ export type WorkCardItem = {
   severity: string | null
   /** Alleen bij een paginakaart: scan, suggestion of section; anders null. */
   group: PointGroup | null
+  /**
+   * Alleen bij een paginakaart: de c3-sleutel van het punt (`issue_type` of `item_key`, bijv.
+   * `c3_meta_title`), voor `?punt=` op de contentpagina. null bij een oud punt (nog niet gesynchroniseerd).
+   */
+  type_key?: string | null
 }
 
 /** Waar een automatische kaart vandaan komt; `null` bij een eigen taak. */
@@ -514,13 +519,64 @@ export function sourceHref(link: SourceLink | null): string | null {
   }
 }
 
+/** Tab en punt op de contentpagina; gelijk aan de opties van `contentPageHref` in `content-page.ts`. */
+type ContentPageOptions = {
+  tab?: "overzicht" | "verbeterpunten" | "concurrenten" | "verbeteren"
+  punt?: string | null
+}
+
+// Gelijk aan `contentPageHref` in `content-page.ts` (niet geïmporteerd, zie bovenaan).
+function contentPagePath(customerId: string, pageId: string, options: ContentPageOptions = {}): string {
+  const query = new URLSearchParams()
+  if (options.tab && options.tab !== "overzicht") query.set("tab", options.tab)
+  if (options.punt) query.set("punt", options.punt)
+  const search = query.toString()
+  return `${SEO_GEO_BASE_URL}/${encodeURIComponent(customerId)}/content/pagina/${encodeURIComponent(pageId)}${
+    search ? `?${search}` : ""
+  }`
+}
+
 /** De contentpagina (fase 3) van een paginakaart, of null als die niet gevonden is. */
-export function contentPageHrefOf(link: SourceLink | null): string | null {
+export function contentPageHrefOf(link: SourceLink | null, options: ContentPageOptions = {}): string | null {
   if (link?.source !== "site_changes" || !link.content_page_id) return null
-  // Gelijk aan `contentPageHref` in `content-page.ts` (niet geïmporteerd, zie bovenaan).
-  return `${SEO_GEO_BASE_URL}/${encodeURIComponent(link.customer_id)}/content/pagina/${encodeURIComponent(
-    link.content_page_id
-  )}`
+  return contentPagePath(link.customer_id, link.content_page_id, options)
+}
+
+/** Waar één punt van een paginakaart staat: de contentpagina, of anders de pagina in Aanpassingen. */
+export type PointPage = {
+  customerId: string
+  /** Pagina in fase 3; null = niet gevonden. */
+  contentPageId?: string | null
+  /** Volledige URL van de pagina, voor Aanpassingen (`?url=`). */
+  url?: string | null
+}
+
+/**
+ * Snelkoppeling naar één punt van een paginakaart. Een verbeterpunt (`scan`) of tekstvoorstel
+ * (`suggestion`) opent de contentpagina op Verbeterpunten met het punt open (`punt` = c3-sleutel,
+ * weggelaten als die onbekend is); een herschreven sectie opent de tab Verbeteren. Zonder
+ * contentpagina: Aanpassingen met `?url=` (zoals `sourceHref`), zonder URL null.
+ */
+export function pointHref(
+  point: { group: PointGroup | null; type_key?: string | null },
+  page: PointPage
+): string | null {
+  if (!page.customerId) return null
+  if (page.contentPageId) {
+    if (point.group === "section") return contentPagePath(page.customerId, page.contentPageId, { tab: "verbeteren" })
+    return contentPagePath(page.customerId, page.contentPageId, {
+      tab: "verbeterpunten",
+      punt: point.type_key?.trim() || null,
+    })
+  }
+  if (!page.url) return null
+  return `${seoGeoSectionHref(page.customerId, "aanpassingen")}?${new URLSearchParams({ url: page.url })}`
+}
+
+/** `PointPage` uit de bronlink van een paginakaart; null bij een andere kaart. */
+export function pointPageOf(link: SourceLink | null): PointPage | null {
+  if (link?.source !== "site_changes") return null
+  return { customerId: link.customer_id, contentPageId: link.content_page_id ?? null, url: link.url || null }
 }
 
 // --- Paginakaart ----------------------------------------------------------------------------

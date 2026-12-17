@@ -541,6 +541,13 @@ class FingerprintTests(unittest.TestCase):
         self.assertNotEqual(fingerprint_of(items, "hoog"), fingerprint_of(items[:1], "hoog"))
         self.assertEqual(len(fingerprint_of(items, None)), 40)
 
+    def test_ref_does_not_count(self):
+        # `ref.type` op een paginakaart kwam later: een kaart in een voorstel mag daardoor niet
+        # als gewijzigd gelden.
+        plain = [Item(key="a", title="A", url=None, severity=None, ref={"group": "scan"})]
+        typed = [Item(key="a", title="A", url=None, severity=None, ref={"group": "scan", "type": "c3_faq"})]
+        self.assertEqual(fingerprint_of(plain, "hoog"), fingerprint_of(typed, "hoog"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,8 +13,11 @@ import { Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ChoicePill } from "@/components/voorstellen/client/ProposalItemCard"
+import { QuickLink } from "@/components/werkvoorraad/parts"
 import {
   pointOutcome,
+  proposalCardHref,
+  proposalPointHref,
   proposalRound,
   roundOf,
   type ProposalChoice,
@@ -110,6 +113,16 @@ function cardLocation(item: Item): string {
   if (!card) return "Kaart bestaat niet meer"
   if (card.status === "removed") return "Kaart verwijderd van het bord"
   return STATUS_LABELS[card.status] ?? card.status
+}
+
+/** Waar de kaart nu staat, als link naar de kaart op de werkvoorraad (als die nog op het bord staat). */
+function CardLocation({ item, customerId }: { item: Item; customerId: string }) {
+  const href = proposalCardHref(customerId, item)
+  return (
+    <QuickLink href={href} title={href ? "Open de kaart op de werkvoorraad" : undefined}>
+      {cardLocation(item)}
+    </QuickLink>
+  )
 }
 
 function ResolveButtons({
@@ -218,10 +231,12 @@ function agreedText(points: ProposalPointText[]): string {
 
 function FollowUp({
   row,
+  customerId,
   busy,
   onResolve,
 }: {
   row: Row
+  customerId: string
   busy: boolean
   onResolve: (itemId: string, resolution: Resolution) => void
 }) {
@@ -247,11 +262,15 @@ function FollowUp({
               {at ? ` · ${at}` : ""}
             </p>
           )}
-          <p className="text-xs text-muted-foreground">Kaart: {cardLocation(item)}</p>
+          <p className="text-xs text-muted-foreground">
+            Kaart: <CardLocation item={item} customerId={customerId} />
+          </p>
         </div>
       )
     }
-    return <span className={cn(!item.card && "text-muted-foreground")}>{cardLocation(item)}</span>
+    return <span className={cn(!item.card && "text-muted-foreground")}>
+        <CardLocation item={item} customerId={customerId} />
+      </span>
   }
 
   if (item.done) return <span className="font-medium">Doorgevoerd</span>
@@ -272,12 +291,16 @@ function FollowUp({
             {at ? ` · ${at}` : ""}
           </p>
         )}
-        <p className="text-xs text-muted-foreground">Kaart: {cardLocation(item)}</p>
+        <p className="text-xs text-muted-foreground">
+            Kaart: <CardLocation item={item} customerId={customerId} />
+          </p>
       </div>
     )
   }
 
-  return <span className={cn(!item.card && "text-muted-foreground")}>{cardLocation(item)}</span>
+  return <span className={cn(!item.card && "text-muted-foreground")}>
+        <CardLocation item={item} customerId={customerId} />
+      </span>
 }
 
 /** Vervolg van één punt: knoppen bij een open vraag, anders de afhandeling of de uitkomst. */
@@ -353,6 +376,7 @@ export function ProposalResults({ proposal, busyId, onResolve, onResolvePoint }:
           }
           meta={multiple ? metaText(section.sharedAt, section.submittedAt, section.submittedName) : ""}
           footer={sectionIndex === sections.length - 1}
+          customerId={proposal.customer_id}
           busyId={busyId}
           onResolve={onResolve}
           onResolvePoint={onResolvePoint}
@@ -367,6 +391,7 @@ function RoundTable({
   title,
   meta,
   footer,
+  customerId,
   busyId,
   onResolve,
   onResolvePoint,
@@ -376,6 +401,7 @@ function RoundTable({
   meta: string
   /** "Vastgelegd" onder de laatste tabel. */
   footer: boolean
+  customerId: string
   busyId: string | null
   onResolve: (itemId: string, resolution: Resolution) => void
   onResolvePoint: (itemId: string, pointKey: string, resolution: Resolution) => void
@@ -436,7 +462,7 @@ function RoundTable({
                       )}
                     </td>
                     <td className={td}>
-                      <FollowUp row={row} busy={busyId === item.id} onResolve={onResolve} />
+                      <FollowUp row={row} customerId={customerId} busy={busyId === item.id} onResolve={onResolve} />
                     </td>
                     <td className={cn(td, "font-medium break-words")}>{item.card?.assignee_name?.trim() || dash}</td>
                   </tr>
@@ -449,7 +475,9 @@ function RoundTable({
                         <td className={cn(td, "py-2 text-right text-xs text-muted-foreground tabular-nums")}>
                           {index + 1}.{pointIndex + 1}
                         </td>
-                        <td className={cn(td, "py-2 break-words")}>{point.label}</td>
+                        <td className={cn(td, "py-2 break-words")}>
+                          <QuickLink href={proposalPointHref(customerId, item, point)}>{point.label}</QuickLink>
+                        </td>
                         <td className={cn(td, "py-2")}>
                           <ChoicePill choice={point.choice ?? null} />
                         </td>

@@ -80,6 +80,9 @@ class CardItem(BaseModel):
     severity: str | None = None
     # Alleen bij een paginakaart: scan, suggestion of section (`ref.group`); anders null.
     group: Literal["scan", "suggestion", "section"] | None = None
+    # Alleen bij een paginakaart: de c3-sleutel (`issue_type` of `item_key`, `ref.type`) voor
+    # `?punt=` op de contentpagina; null bij een oude kaart of een andere bron.
+    type_key: str | None = None
 
 
 class ScanLink(BaseModel):
