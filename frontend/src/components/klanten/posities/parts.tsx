@@ -45,10 +45,19 @@ export function SoftPill({
 }
 
 /**
- * Verschuiving in plekken: ▲ groen (gestegen = lagere positie), ▼ rood, — gelijk. `isNew` = het
- * zoekwoord stond toen nog niet in de top 100 en nu wel ("nieuw").
+ * Verschuiving in plekken: ▲ groen (gestegen = lagere positie), ▼ rood, — gelijk of niet te zeggen.
+ * `isNew` = het zoekwoord werd toen niet gevonden en nu wel ("nieuw"). `atLeast` = de delta is een
+ * ondergrens omdat één kant niet gevonden werd ("▼ 19+", minstens 19 plekken).
  */
-export function DeltaCell({ value, isNew = false }: { value: number | null; isNew?: boolean }) {
+export function DeltaCell({
+  value,
+  isNew = false,
+  atLeast = false,
+}: {
+  value: number | null
+  isNew?: boolean
+  atLeast?: boolean
+}) {
   if (isNew) return <span className="text-[13px] font-medium text-[#0b8a0b] dark:text-green-400">nieuw</span>
   if (value == null || value === 0) {
     return (
@@ -58,18 +67,22 @@ export function DeltaCell({ value, isNew = false }: { value: number | null; isNe
     )
   }
   const up = value > 0
+  const size = Math.abs(value)
+  const places = `${size} ${size === 1 ? "plek" : "plekken"}`
+  const direction = up ? "gestegen" : "gedaald"
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1 text-[13px] font-medium tabular-nums",
         up ? "text-[#0b8a0b] dark:text-green-400" : "text-[#d03b3b] dark:text-red-400"
       )}
-      aria-label={`${up ? "gestegen" : "gedaald"} ${Math.abs(value)} ${Math.abs(value) === 1 ? "plek" : "plekken"}`}
+      aria-label={atLeast ? `minstens ${places} ${direction}` : `${direction} ${places}`}
     >
       <span aria-hidden="true" className="text-[10px]">
         {up ? "▲" : "▼"}
       </span>
-      {Math.abs(value)}
+      {size}
+      {atLeast && "+"}
     </span>
   )
 }

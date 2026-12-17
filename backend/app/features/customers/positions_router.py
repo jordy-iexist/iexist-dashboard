@@ -6,6 +6,11 @@ haalt eerst de posities van die ene klant opnieuw op uit ProRankTracker (alleen 
 daarna hetzelfde antwoord met `days = 30`. `POST …/positions/backfill` start het terugvullen uit
 de PRT-geschiedenis (Celery-taak; gebeurt ook automatisch één keer na de eerste ophaalronde). De
 regels staan in `services/position_history.py`.
+
+`GET …/positions/search-console` geeft per gevolgd zoekwoord de gemiddelde positie uit Search
+Console (laatste 28 dagen) als schatting voor zoekwoorden zonder gemeten positie ("30+": sinds
+2026-12-16 zien de trackers niet verder dan plek 30). Alleen lezen, start niets; regels in
+`services/position_gsc.py`.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -14,7 +19,12 @@ from app.core.dependencies import require_user_id
 from app.db.models import CustomerWebsite
 from app.db.session import get_db
 from app.features.agency_overview.services.rank_snapshots import refresh_customer
-from app.features.customers.positions_schemas import BackfillResponse, PositionsResponse
+from app.features.customers.positions_schemas import (
+    BackfillResponse,
+    PositionsResponse,
+    PositionsSearchConsoleResponse,
+)
+from app.features.customers.services.position_gsc import positions_search_console
 from app.features.customers.services.position_history import PERIODS, positions_payload
 
 router = APIRouter(tags=["customers"])
@@ -39,6 +49,20 @@ def get_positions(
     if days not in PERIODS:
         raise HTTPException(status_code=422, detail="Kies een periode van 30, 90 of 365 dagen.")
     return PositionsResponse(**positions_payload(db, customer_id, days=days))
+
+
+@router.get(
+    "/api/customers/{customer_id}/positions/search-console", response_model=PositionsSearchConsoleResponse
+)
+def get_positions_search_console(
+    customer_id: str,
+    user_id: str = Depends(require_user_id),
+    db: Session = Depends(get_db),
+):
+    """Gemiddelde positie uit Search Console (28 dagen) per gevolgd zoekwoord. Alleen lezen.
+    Zonder koppeling of property, of bij een fout van Google: HTTP 200 met een `state`."""
+    website = _customer_or_404(db, customer_id)
+    return PositionsSearchConsoleResponse(**positions_search_console(db, website))
 
 
 @router.post("/api/customers/{customer_id}/positions/refresh", response_model=PositionsResponse)

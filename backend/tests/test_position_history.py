@@ -23,7 +23,10 @@ from app.db.models import (
 from app.features.agency_overview.services import rank_snapshots
 from app.features.customers.services import position_history
 from app.features.customers.services.position_history import (
+    DEPTH_LIMIT,
+    DEPTH_LIMIT_SINCE,
     PositionRow,
+    depth_on,
     local_today,
     positions_payload,
     rows_to_positions,
@@ -139,6 +142,29 @@ class StorePositionsTest(unittest.TestCase):
             self.assertEqual(store_positions(db, self.customer, [PositionRow("  ", 1)], DAY), 0)
 
 
+class DepthTest(unittest.TestCase):
+    def test_depth_on(self):
+        self.assertEqual(DEPTH_LIMIT_SINCE, date(2026, 12, 16))
+        self.assertEqual(DEPTH_LIMIT, 30)
+        self.assertEqual(depth_on(date(2026, 12, 15)), 100)
+        self.assertEqual(depth_on(date(2026, 12, 16)), 30)
+        self.assertEqual(depth_on(date(2027, 1, 1)), 30)
+
+    def test_delta_rules(self):
+        before, after = date(2026, 12, 10), date(2026, 12, 17)
+        delta = position_history._delta
+        self.assertEqual(delta(12, before, 4, after), (8, False))
+        self.assertEqual(delta(None, before, None, after), (0, False))
+        self.assertEqual(delta(12, before, None, after), (-19, True))
+        self.assertEqual(delta(45, before, None, after), (None, False))
+        self.assertEqual(delta(30, before, None, after), (-1, True))
+        self.assertEqual(delta(None, before, 25, after), (76, True))
+        self.assertEqual(delta(None, after, 25, after), (6, True))
+        self.assertEqual(delta(None, after, 44, after), (None, False))
+        # Vóór 16 dec verandert niets: leeg telt als 101.
+        self.assertEqual(delta(8, date(2026, 11, 1), None, before), (8 - 101, True))
+
+
 class PayloadTest(unittest.TestCase):
     def setUp(self):
         self.Session = _session()
@@ -188,6 +214,10 @@ class PayloadTest(unittest.TestCase):
         self.store(DAY, PositionRow("een", 4, week_ago_position=50, month_ago_position=60))
         item = self.keyword(self.payload(), "een")
         self.assertEqual((item["delta_7"], item["delta_30"], item["delta_source"]), (5, 8, "own"))
+        self.assertEqual((item["delta_7_min"], item["delta_30_min"]), (False, False))
+        # De vergelijking is de gevonden rij (6 dagen terug), niet de PRT-waarde.
+        self.assertEqual(item["ago_7"], {"date": (DAY - timedelta(days=6)).isoformat(), "position": 9})
+        self.assertEqual(item["ago_30"], {"date": (DAY - timedelta(days=30)).isoformat(), "position": 12})
 
     def test_delta_falls_back_to_prt(self):
         self.store(DAY, PositionRow("een", 4, week_ago_position=6, month_ago_position=10),
@@ -195,8 +225,11 @@ class PayloadTest(unittest.TestCase):
         payload = self.payload()
         een = self.keyword(payload, "een")
         self.assertEqual((een["delta_7"], een["delta_30"], een["delta_source"]), (2, 6, "prt"))
-        # Uit de top 100 gevallen: telt als 101.
-        self.assertEqual(self.keyword(payload, "twee")["delta_30"], 8 - 101)
+        # Na 16 dec niet meer gezien: telt als 31, dus minstens 23 gedaald.
+        twee = self.keyword(payload, "twee")
+        self.assertEqual((twee["delta_30"], twee["delta_30_min"]), (8 - 31, True))
+        self.assertEqual(twee["ago_30"], {"date": (DAY - timedelta(days=30)).isoformat(), "position": 8})
+        self.assertIsNone(twee["ago_7"])
         drie = self.keyword(payload, "drie")
         self.assertEqual((drie["delta_7"], drie["delta_30"], drie["delta_source"]), (None, None, None))
         summary = payload["summary"]
@@ -204,6 +237,79 @@ class PayloadTest(unittest.TestCase):
         # Paren met een positie nu én toen: alleen "een" (10 → 4).
         self.assertEqual(summary["avg_position_delta"], 6.0)
         self.assertEqual((summary["top3"], summary["top3_delta"]), (1, 1))
+
+    def test_depth_limit_always_in_payload(self):
+        limit = {"since": "2026-12-16", "depth": 30}
+        self.assertEqual(self.payload()["depth_limit"], limit)  # lege tabel
+        self.store(DAY, PositionRow("een", 3))
+        self.assertEqual(self.payload()["depth_limit"], limit)
+
+    def test_dropped_out_within_depth_is_lower_bound(self):
+        # 12 → niet gezien na 16 dec: 12 − 31 = −19, minstens.
+        self.store(DAY - timedelta(days=7), PositionRow("een", 12))
+        self.store(DAY, PositionRow("een", None))
+        item = self.keyword(self.payload(), "een")
+        self.assertEqual((item["delta_7"], item["delta_7_min"]), (-19, True))
+        self.assertEqual(item["ago_7"], {"date": (DAY - timedelta(days=7)).isoformat(), "position": 12})
+        self.assertIsNone(item["ago_30"])
+        self.assertEqual(self.payload()["summary"]["down"], 0)  # down volgt delta_30 (geen vergelijking)
+
+    def test_dropped_out_beyond_depth_is_unknown(self):
+        # 45 → niet gezien na 16 dec: was al buiten de 30, dus niet te zeggen.
+        self.store(DAY - timedelta(days=7), PositionRow("een", 45))
+        self.store(DAY, PositionRow("een", None))
+        item = self.keyword(self.payload(), "een")
+        self.assertEqual((item["delta_7"], item["delta_7_min"]), (None, False))
+        self.assertEqual(item["ago_7"], {"date": (DAY - timedelta(days=7)).isoformat(), "position": 45})
+
+    def test_new_entry_before_limit_counts_from_101(self):
+        # Niet in de top 100 vóór 16 dec → 25: 101 − 25 = +76, minstens.
+        self.store(DAY - timedelta(days=30), PositionRow("een", None))
+        self.store(DAY, PositionRow("een", 25))
+        item = self.keyword(self.payload(), "een")
+        self.assertEqual((item["delta_30"], item["delta_30_min"]), (76, True))
+        self.assertEqual(item["ago_30"], {"date": (DAY - timedelta(days=30)).isoformat(), "position": None})
+        self.assertEqual(self.payload()["summary"]["up"], 1)
+
+    def test_new_entry_after_limit_beyond_depth_is_unknown(self):
+        # Niet gezien na 16 dec → 44 (PRT geeft het nog door): niet te zeggen.
+        self.store(DAY - timedelta(days=1), PositionRow("een", None))
+        self.store(DAY + timedelta(days=6), PositionRow("een", 44))
+        item = self.keyword(self.payload(), "een")
+        self.assertEqual((item["position"], item["delta_7"], item["delta_7_min"]), (44, None, False))
+
+    def test_both_empty_is_zero_and_both_known_plain(self):
+        self.store(DAY - timedelta(days=30), PositionRow("leeg", None), PositionRow("ver", 80))
+        self.store(DAY, PositionRow("leeg", None), PositionRow("ver", 69))
+        payload = self.payload()
+        leeg = self.keyword(payload, "leeg")
+        self.assertEqual((leeg["delta_30"], leeg["delta_30_min"]), (0, False))
+        # Beide bekend: gewoon het verschil, ook boven de 30.
+        ver = self.keyword(payload, "ver")
+        self.assertEqual((ver["delta_30"], ver["delta_30_min"]), (11, False))
+        summary = payload["summary"]
+        self.assertEqual((summary["up"], summary["down"], summary["avg_position_delta"]), (1, 0, 11.0))
+
+    def test_summary_skips_unknown_deltas(self):
+        self.store(DAY - timedelta(days=30), PositionRow("weg", 3), PositionRow("ver", 45))
+        self.store(DAY, PositionRow("weg", None), PositionRow("ver", None))
+        payload = self.payload()
+        self.assertEqual(self.keyword(payload, "weg")["delta_30"], 3 - 31)
+        self.assertIsNone(self.keyword(payload, "ver")["delta_30"])
+        summary = payload["summary"]
+        self.assertEqual((summary["up"], summary["down"]), (0, 1))
+        self.assertEqual(summary["top3_delta"], -1)
+
+    def test_prt_fallback_uses_date_minus_days(self):
+        # PRT-waarden bij de laatste rij: de vergelijkingsdag is laatste rij − 7 / − 30.
+        self.store(DAY, PositionRow("een", None, week_ago_position=20, month_ago_position=40))
+        item = self.keyword(self.payload(), "een")
+        self.assertEqual(item["delta_source"], "prt")
+        self.assertEqual((item["delta_7"], item["delta_7_min"]), (20 - 31, True))
+        self.assertEqual(item["ago_7"], {"date": (DAY - timedelta(days=7)).isoformat(), "position": 20})
+        # 40 ligt buiten de 30 van vandaag: niet te zeggen.
+        self.assertEqual((item["delta_30"], item["delta_30_min"]), (None, False))
+        self.assertEqual(item["ago_30"], {"date": (DAY - timedelta(days=30)).isoformat(), "position": 40})
 
     def test_delta_ignores_rows_more_than_a_day_off(self):
         self.store(DAY - timedelta(days=9), PositionRow("een", 20))

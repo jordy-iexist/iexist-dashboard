@@ -18,11 +18,14 @@ import {
   PERIOD_LABELS,
   POSITIONS_PERIODS,
   fetchPositions,
+  fetchPositionsSearchConsole,
   formatDayYear,
   formatMoment,
+  isBeyondDepthLimit,
   refreshPositions,
   type PositionsPeriod,
   type PositionsResponse,
+  type PositionsSearchConsoleResponse,
   type Tracker,
   type TrackedKeywordsResponse,
   needsPrtApproval,
@@ -139,6 +142,12 @@ export function GevolgdTab({
   const [refresh, setRefresh] = useState<RefreshState>({ kind: "idle" })
   // Antwoorden per periode, gedeeld met de opengeklapte rijen (die een eigen periode kiezen).
   const cache = useRef(new Map<PositionsPeriod, Promise<PositionsResponse>>())
+  // Schatting uit Search Console voor "30+": één keer per klant; `data` null = mislukt.
+  const [searchConsole, setSearchConsole] = useState<{
+    customerId: string
+    data: PositionsSearchConsoleResponse | null
+  } | null>(null)
+  const searchConsoleRequested = useRef<string | null>(null)
 
   const loadPeriod = useCallback(
     (days: PositionsPeriod) => {
@@ -167,6 +176,25 @@ export function GevolgdTab({
       ignore = true
     }
   }, [period, attempt, loadPeriod])
+
+  // Search Console pas ophalen als er een zoekwoord is zonder positie bij een meting met beperkte
+  // diepte ("30+"); niet opnieuw bij een andere periode.
+  const current = data?.response ?? null
+  const needsSearchConsole =
+    current?.keywords.some((k) => isBeyondDepthLimit(k.position, k.checked_at, current.depth_limit)) ?? false
+
+  useEffect(() => {
+    if (!needsSearchConsole || searchConsoleRequested.current === customerId) return
+    searchConsoleRequested.current = customerId
+    // Geen afbreken bij een periodewissel: het antwoord hoort bij de klant, niet bij de periode.
+    fetchPositionsSearchConsole(customerId)
+      .then((result) => setSearchConsole({ customerId, data: result }))
+      // Mislukt: geen schatting en geen foutscherm.
+      .catch(() => setSearchConsole({ customerId, data: null }))
+  }, [needsSearchConsole, customerId])
+
+  const searchConsoleData = searchConsole?.customerId === customerId ? searchConsole.data : null
+  const searchConsoleLoading = needsSearchConsole && searchConsole?.customerId !== customerId
 
   async function fetchNow() {
     setRefresh({ kind: "running", startedAt: new Date() })
@@ -378,6 +406,23 @@ export function GevolgdTab({
   }
 
   const { summary } = response
+  // Melding over de meetdiepte (sinds 16 dec 2026 nog 30 resultaten); alleen als er posities zijn.
+  const depthLimit = response.depth_limit ?? null
+  const depthCard =
+    depthLimit && response.state === "ok" && hasRows ? (
+      <StatusCard
+        tone="blue"
+        title={`Sinds ${formatDayYear(depthLimit.since) ?? depthLimit.since} toont Google zonder inloggen nog ${depthLimit.depth} resultaten`}
+      >
+        Buiten de top {depthLimit.depth} staat er &quot;{depthLimit.depth}+&quot;, met waar mogelijk de gemiddelde
+        positie uit Search Console.
+      </StatusCard>
+    ) : null
+  // Niet in Search Console (of niet gekoppeld): een gewone regel onder de tabel, geen fout.
+  const searchConsoleNote =
+    searchConsoleData && searchConsoleData.state !== "ok"
+      ? searchConsoleData.message || "Er is geen schatting uit Search Console beschikbaar voor deze klant."
+      : null
   const chartData = toChartData(response.average_series, "avg", (p) => p.avg_position)
   const measuredDays = response.average_series.filter((p) => p.avg_position != null).length
   const aiHref = customerHref("aiZichtbaarheid", customerId)
@@ -386,6 +431,7 @@ export function GevolgdTab({
     <div className="space-y-6">
       {sourceCard}
       {failedCard}
+      {depthCard}
 
       <div className="space-y-3">
         <PanelTabs
@@ -395,7 +441,7 @@ export function GevolgdTab({
         />
         <p className="text-[13px] text-muted-foreground">
           Positie per dag in Google. ProRankTracker meet elke dag; DataForSEO en Ahrefs tonen de laatste controle. Een
-          lagere positie is beter; &quot;niet in top 100&quot; telt niet mee in het gemiddelde. AI-termen staan op{" "}
+          lagere positie is beter; een zoekwoord zonder gemeten positie (30+) telt niet mee in het gemiddelde. AI-termen staan op{" "}
           <Link href={aiHref} className="underline underline-offset-4 hover:text-foreground">
             AI-zichtbaarheid
           </Link>
@@ -431,7 +477,7 @@ export function GevolgdTab({
         <Card flush>
           <CardHeader
             title="Gemiddelde positie"
-            description="Alle gevolgde zoekwoorden in de top 100, per dag"
+            description="Alle gevolgde zoekwoorden met een gemeten positie, per dag"
             aside={
               <ul className="flex items-center gap-4 text-xs text-muted-foreground">
                 <li className="flex items-center gap-1.5">
@@ -461,7 +507,7 @@ export function GevolgdTab({
                 invertY
                 showDots={chartData.length <= 31}
                 markers={updateMarkers(chartData, response.updates)}
-                description="Gemiddelde positie van alle gevolgde zoekwoorden in de top 100, per dag"
+                description="Gemiddelde positie van alle gevolgde zoekwoorden met een gemeten positie, per dag"
               />
             </div>
           )}
@@ -478,7 +524,10 @@ export function GevolgdTab({
           onRetry={onRetry}
           onAdd={() => onAdd()}
           loadPeriod={loadPeriod}
+          searchConsole={searchConsoleData}
+          searchConsoleLoading={searchConsoleLoading}
         />
+        {searchConsoleNote && <p className="px-1 text-[13px] text-muted-foreground">{searchConsoleNote}</p>}
       </div>
     </div>
   )

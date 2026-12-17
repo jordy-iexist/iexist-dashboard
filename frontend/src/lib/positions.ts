@@ -24,6 +24,15 @@ export type PositionPoint = { date: string; position: number | null }
 
 export type UrlChange = { date: string; from_url: string | null; to_url: string | null }
 
+/**
+ * Hoe diep er gemeten wordt: vanaf `since` (YYYY-MM-DD) nog `depth` resultaten, daarvoor 100.
+ * Sinds 16 dec 2026 toont Google zonder inloggen nog 30 resultaten.
+ */
+export type DepthLimit = { since: string; depth: number }
+
+/** De meting waarmee een delta vergeleken is (`position` null = toen niet gevonden). */
+export type PositionAgo = { date: string; position: number | null }
+
 export type PositionKeyword = {
   key: string
   keyword: string
@@ -39,6 +48,15 @@ export type PositionKeyword = {
   delta_7: number | null
   delta_30: number | null
   delta_source: "own" | "prt" | null
+  /**
+   * Vergelijkingsmeting van 7 / 30 dagen geleden; `null` = geen vergelijking. Ontbreekt bij een
+   * oudere backend (`undefined`).
+   */
+  ago_7?: PositionAgo | null
+  ago_30?: PositionAgo | null
+  /** De delta is een ondergrens ("minstens zoveel plekken"): één kant was niet gevonden. */
+  delta_7_min?: boolean
+  delta_30_min?: boolean
   series: PositionPoint[]
   url_changes: UrlChange[]
 }
@@ -64,6 +82,29 @@ export type PositionsResponse = {
   average_series: { date: string; avg_position: number | null }[]
   updates: { date: string; name: string }[]
   keywords: PositionKeyword[]
+  /** Ontbreekt bij een oudere backend: dan geldt overal diepte 100. */
+  depth_limit?: DepthLimit | null
+}
+
+// --- Gevolgd: schatting uit Search Console --------------------------------------------------
+
+export type PositionsSearchConsoleState =
+  | "ok"
+  | "not_configured"
+  | "token_expired"
+  | "no_property"
+  | "property_inaccessible"
+  | "error"
+
+export type SearchConsoleEstimate = { position: number; impressions: number; clicks: number }
+
+export type PositionsSearchConsoleResponse = {
+  state: PositionsSearchConsoleState
+  message: string | null
+  /** Periode in dagen (28). */
+  days: number
+  /** Per `key` van een zoekwoord; zonder bruikbare gegevens staat het er niet in. */
+  keywords: Record<string, SearchConsoleEstimate>
 }
 
 // --- Gevolgd: beheer van de zoekwoordenlijst ------------------------------------------------
@@ -290,6 +331,14 @@ export function removeKeyword(customerId: string, keywordId: string) {
   })
 }
 
+/**
+ * Gemiddelde positie uit Search Console (laatste 28 dagen) per zoekwoord, als schatting naast "30+".
+ * Altijd HTTP 200; een andere `state` dan "ok" is een gewone toestand (bv. niet in Search Console).
+ */
+export function fetchPositionsSearchConsole(customerId: string) {
+  return apiFetch<PositionsSearchConsoleResponse>(customerId, "/search-console")
+}
+
 export function fetchSuggestions(customerId: string) {
   return apiFetch<SuggestionsResponse>(customerId, "/suggestions")
 }
@@ -306,9 +355,37 @@ export function dismissSuggestions(customerId: string, ids: string[]) {
 
 // --- Notaties -------------------------------------------------------------------------------
 
-/** Positie of "> 100" als het zoekwoord niet in de top 100 staat. */
-export function formatPosition(position: number | null | undefined) {
-  return position == null ? "> 100" : String(position)
+/** Zonder `depth_limit` (oudere backend) of vóór de datum werd er tot 100 gemeten. */
+const FULL_DEPTH = 100
+
+/** Meetdiepte op een dag (YYYY-MM-DD of ISO-tijdstip): `limit.depth` vanaf `limit.since`, anders 100. */
+export function depthOn(day: string | null | undefined, limit: DepthLimit | null | undefined) {
+  if (!limit || !day) return FULL_DEPTH
+  return day.slice(0, 10) >= limit.since ? limit.depth : FULL_DEPTH
+}
+
+/** Lege positie bij een meting met beperkte diepte ("30+"): dan kan Search Console een schatting geven. */
+export function isBeyondDepthLimit(
+  position: number | null | undefined,
+  day: string | null | undefined,
+  limit: DepthLimit | null | undefined
+) {
+  return position == null && depthOn(day, limit) < FULL_DEPTH
+}
+
+/** Positie, of bij een lege positie "> 100" (diepte 100) of "30+" (diepte 30). */
+export function formatPosition(position: number | null | undefined, depth = FULL_DEPTH) {
+  if (position != null) return String(position)
+  return depth >= FULL_DEPTH ? "> 100" : `${depth}+`
+}
+
+/** Schatting uit Search Console voor dit zoekwoord, alleen bij state "ok". */
+export function searchConsoleEstimate(
+  data: PositionsSearchConsoleResponse | null | undefined,
+  key: string
+): SearchConsoleEstimate | null {
+  if (!data || data.state !== "ok") return null
+  return data.keywords?.[key] ?? null
 }
 
 const dayFormat = new Intl.DateTimeFormat("nl-NL", { day: "numeric", month: "short", timeZone: "UTC" })

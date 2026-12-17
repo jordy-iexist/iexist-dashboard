@@ -12,7 +12,12 @@ Regels:
   uit ProRankTracker) overschrijft nooit iets.
 - Dubbele zoekwoorden (zelfde `keyword_key`, locatie en zoekmachine) worden één rij met de beste
   positie.
-- Delta's zijn oud − nieuw (positief = gestegen); "niet in de top 100" telt als 101.
+- Meetdiepte per dag (`depth_on`): vóór 2026-12-16 keek een meting tot plek 100, vanaf die dag tot
+  plek 30 (Google toont zonder inloggen sindsdien nog maar 30 resultaten; trackers zien 31–100 niet
+  meer). Een lege positie betekent "slechter dan de diepte van die dag". Een getal boven de 30 dat
+  ProRankTracker nog wel doorgeeft, blijft gewoon staan.
+- Delta's zijn oud − nieuw (positief = gestegen); zie `_delta` voor een lege kant (ondergrens of
+  niet te zeggen).
 
 Terugvullen (`backfill_customer`, Celery-taak `customers.backfill_positions`): uit
 `GET urls/history/{url_id}?from=&to=` (officiële PRT-docs; vastgesteld 2026-12-17: per term
@@ -43,7 +48,14 @@ from sqlalchemy.orm import Session
 import httpx
 
 from app.db.models import CustomerKeywordPosition, CustomerRankSnapshot, CustomerWebsite, GoogleUpdate
-from app.features.customers.rankings import STATE_MESSAGES, is_organic, keyword_key, organic_rows, position
+from app.features.customers.rankings import (
+    MAX_POSITION,
+    STATE_MESSAGES,
+    is_organic,
+    keyword_key,
+    organic_rows,
+    position,
+)
 from app.services.proranktracker import client as prt
 
 logger = logging.getLogger(__name__)
@@ -51,8 +63,12 @@ logger = logging.getLogger(__name__)
 TIMEZONE = ZoneInfo("Europe/Amsterdam")
 TRACKERS: tuple[str, ...] = ("prt", "dataforseo", "ahrefs")
 SOURCES: tuple[str, ...] = ("daily", "backfill", "check")
-# Positie voor "niet in de top 100" bij delta's.
+# Rangorde bij ontdubbelen: een lege positie is slechter dan elke gemeten positie.
 NOT_RANKED = 101
+# Sinds deze dag toont Google zonder inloggen nog maar DEPTH_LIMIT resultaten; daarvóór keken de
+# metingen tot MAX_POSITION (top 100).
+DEPTH_LIMIT_SINCE = date(2026, 12, 16)
+DEPTH_LIMIT = 30
 # Rijen per INSERT-statement.
 CHUNK_SIZE = 500
 
@@ -60,7 +76,7 @@ CHUNK_SIZE = 500
 @dataclass(frozen=True)
 class PositionRow:
     keyword: str                 # weergave; de sleutel is keyword_key(keyword)
-    position: int | None         # None = niet in top 100
+    position: int | None         # None = niet gevonden binnen de meetdiepte (zie depth_on)
     location: str = ""
     engine: str = ""
     url: str | None = None
@@ -94,6 +110,11 @@ def _text(value: Any) -> str:
 def _url(value: Any) -> str | None:
     text = str(value or "").strip()
     return None if not text or text.lower() in ("none", "null") else text
+
+
+def depth_on(day: date) -> int:
+    """Tot welke plek een meting op `day` keek: 30 vanaf DEPTH_LIMIT_SINCE, daarvóór 100."""
+    return DEPTH_LIMIT if day >= DEPTH_LIMIT_SINCE else MAX_POSITION
 
 
 def _rank_key(value: int | None) -> int:
@@ -365,9 +386,24 @@ NO_HISTORY_MESSAGE = (
 )
 
 
-def _rank(value: int | None) -> int:
-    """Positie voor een delta: "niet in de top 100" telt als 101."""
-    return value if value is not None else NOT_RANKED
+def _delta(old: int | None, old_day: date, new: int | None, new_day: date) -> tuple[int | None, bool]:
+    """Delta oud − nieuw (positief = gestegen): `(delta, ondergrens)`.
+
+    Een lege kant telt als de diepte van die dag + 1 (101 of 31):
+    - beide bekend → het verschil; beide leeg → 0;
+    - één kant leeg en de bekende positie ligt binnen de diepte van de lege kant → het verschil
+      is een ondergrens ("minstens 19 gedaald");
+    - één kant leeg en de bekende positie ligt erbuiten (was 45, nu 30+) → `None` (niet te zeggen).
+    """
+    if old is not None and new is not None:
+        return old - new, False
+    if old is None and new is None:
+        return 0, False
+    if new is None:
+        depth = depth_on(new_day)
+        return (old - (depth + 1), True) if old <= depth else (None, False)
+    depth = depth_on(old_day)
+    return ((depth + 1) - new, True) if new <= depth else (None, False)
 
 
 def _iso(value: date | datetime | None) -> str | None:
@@ -398,19 +434,29 @@ def _row_near(by_date: dict[date, CustomerKeywordPosition], target: date) -> Cus
 
 def _old_position(
     by_date: dict[date, CustomerKeywordPosition], current: CustomerKeywordPosition, days: int
-) -> tuple[bool, int | None, str | None]:
-    """Positie van `days` dagen vóór de laatste rij: `(gevonden, positie, bron)`.
+) -> tuple[bool, int | None, str | None, date | None]:
+    """Positie van `days` dagen vóór de laatste rij: `(gevonden, positie, bron, dag)`.
 
-    Eerst de eigen reeks (bron "own"), anders de waarde die ProRankTracker bij de laatste rij
-    meegaf (bron "prt"; alleen als die er is). Niet gevonden: `(False, None, None)`.
+    Eerst de eigen reeks (bron "own", dag van de gevonden rij), anders de waarde die
+    ProRankTracker bij de laatste rij meegaf (bron "prt", dag = laatste rij − `days`; alleen als
+    die er is). Niet gevonden: `(False, None, None, None)`.
     """
     old = _row_near(by_date, current.date - timedelta(days=days))
     if old is not None:
-        return True, old.position, "own"
+        return True, old.position, "own", old.date
     fallback = current.week_ago_position if days == 7 else current.month_ago_position
     if fallback is not None:
-        return True, fallback, "prt"
-    return False, None, None
+        return True, fallback, "prt", current.date - timedelta(days=days)
+    return False, None, None, None
+
+
+def _compare(current: CustomerKeywordPosition, found: bool, old: int | None,
+             old_day: date | None) -> tuple[dict[str, Any] | None, int | None, bool]:
+    """`(ago, delta, ondergrens)` voor één vergelijking; zonder vergelijkingsrij `(None, None, False)`."""
+    if not found or old_day is None:
+        return None, None, False
+    delta, at_least = _delta(old, old_day, current.position, current.date)
+    return {"date": old_day.isoformat(), "position": old}, delta, at_least
 
 
 def _url_changes(series: list[CustomerKeywordPosition]) -> list[dict[str, Any]]:
@@ -431,8 +477,10 @@ def _keyword_item(series: list[CustomerKeywordPosition], period_start: date) -> 
     current = series[-1]
     by_date = {row.date: row for row in series}
     in_period = [row for row in series if row.date >= period_start]
-    found_7, old_7, source_7 = _old_position(by_date, current, 7)
-    found_30, old_30, source_30 = _old_position(by_date, current, 30)
+    found_7, old_7, source_7, day_7 = _old_position(by_date, current, 7)
+    found_30, old_30, source_30, day_30 = _old_position(by_date, current, 30)
+    ago_7, delta_7, min_7 = _compare(current, found_7, old_7, day_7)
+    ago_30, delta_30, min_30 = _compare(current, found_30, old_30, day_30)
     best = None
     for row in in_period:
         # Beste positie; bij gelijke positie de meest recente dag.
@@ -450,9 +498,15 @@ def _keyword_item(series: list[CustomerKeywordPosition], period_start: date) -> 
         "position": current.position,
         "best_position": best.position if best else None,
         "best_date": best.date.isoformat() if best else None,
-        "delta_7": _rank(old_7) - _rank(current.position) if found_7 else None,
-        "delta_30": _rank(old_30) - _rank(current.position) if found_30 else None,
+        "delta_7": delta_7,
+        "delta_30": delta_30,
+        # True: de delta is een ondergrens (één kant leeg, zie `_delta`).
+        "delta_7_min": min_7,
+        "delta_30_min": min_30,
         "delta_source": source_30 or source_7,
+        # De vergelijking zelf: `{date, position}` of None zonder vergelijkingsrij.
+        "ago_7": ago_7,
+        "ago_30": ago_30,
         "series": [{"date": row.date.isoformat(), "position": row.position} for row in in_period],
         "url_changes": _url_changes(in_period),
         # Alleen intern, voor de samenvatting; valt weg in het antwoord.
@@ -461,6 +515,8 @@ def _keyword_item(series: list[CustomerKeywordPosition], period_start: date) -> 
 
 
 def _summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Kerncijfers. Gemiddelde en top 3 alleen over gemeten posities; gestegen/gedaald volgt
+    `delta_30` (ook een ondergrens telt; `None` = niet te zeggen telt niet mee)."""
     now = [item["position"] for item in items if item["position"] is not None]
     pairs = [
         (item["_old_30"][1], item["position"]) for item in items
@@ -490,7 +546,7 @@ def _empty_summary() -> dict[str, Any]:
 
 
 def _average_series(rows: list[CustomerKeywordPosition], period_start: date, last_day: date) -> list[dict[str, Any]]:
-    """Gemiddelde positie per dag (posities in de top 100), van de eerste dag met rijen in de
+    """Gemiddelde positie per dag (alleen gemeten posities), van de eerste dag met rijen in de
     periode t/m de laatste dag; een dag zonder rijen of zonder posities heeft `null`."""
     by_day: dict[date, list[int]] = {}
     for row in rows:
@@ -529,9 +585,11 @@ def positions_payload(db: Session, customer_id: str, *, days: int = 30) -> dict[
 
     De periode loopt t/m de laatste dag met rijen (`days` dagen); een zoekwoord staat erin als
     zijn laatste rij in die periode valt. Zonder rijen komt de state uit de momentopname.
+    `depth_limit` zegt altijd sinds wanneer de meetdiepte beperkt is (zie `depth_on`).
     """
     snapshot = db.get(CustomerRankSnapshot, customer_id)
     base = {"state": "ok", "message": None, "fetched_at": None, "first_date": None, "days": days,
+            "depth_limit": {"since": DEPTH_LIMIT_SINCE.isoformat(), "depth": DEPTH_LIMIT},
             "summary": _empty_summary(), "average_series": [], "updates": [], "keywords": []}
     last_day = db.query(func.max(CustomerKeywordPosition.date)).filter(
         CustomerKeywordPosition.customer_website_id == customer_id
@@ -596,12 +654,15 @@ def positions_payload(db: Session, customer_id: str, *, days: int = 30) -> dict[
 
 __all__ = [
     "BACKFILL_DAYS",
+    "DEPTH_LIMIT",
+    "DEPTH_LIMIT_SINCE",
     "NOT_RANKED",
     "PERIODS",
     "PositionRow",
     "SOURCES",
     "TRACKERS",
     "backfill_customer",
+    "depth_on",
     "has_backfill",
     "history_to_positions",
     "local_today",

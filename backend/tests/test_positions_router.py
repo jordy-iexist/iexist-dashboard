@@ -18,7 +18,7 @@ from app.db.models import Base, CustomerKeywordPosition, CustomerWebsite
 from app.db.session import get_db
 from app.features.agency_overview.services import rank_snapshots
 from app.features.customers.positions_router import router
-from app.features.customers.services import position_history
+from app.features.customers.services import position_gsc, position_history
 from app.features.customers.services.position_history import PositionRow, local_today, store_positions
 
 USER = "user-1"
@@ -68,6 +68,7 @@ class PositionsRouterTest(unittest.TestCase):
         self.assertEqual(body["state"], "not_tracked")
         self.assertEqual(body["days"], 30)
         self.assertEqual(body["keywords"], [])
+        self.assertEqual(body["depth_limit"], {"since": "2026-12-16", "depth": 30})
         self.assertEqual(body["summary"], {"keywords": 0, "avg_position": None, "avg_position_delta": None,
                                            "top3": 0, "top3_delta": None, "top10": 0, "up": 0, "down": 0})
 
@@ -83,6 +84,12 @@ class PositionsRouterTest(unittest.TestCase):
         self.assertEqual([k["keyword"] for k in body["keywords"]], ["twee", "een"])
         een = body["keywords"][1]
         self.assertEqual((een["position"], een["delta_30"], een["delta_source"], een["tracker"]), (3, 6, "own", "prt"))
+        self.assertEqual((een["delta_30_min"], een["delta_7_min"]), (False, False))
+        self.assertEqual(een["ago_30"], {"date": "2026-11-17", "position": 9})
+        self.assertIsNone(een["ago_7"])
+        twee = body["keywords"][0]
+        self.assertEqual((twee["position"], twee["delta_30"], twee["ago_30"]), (None, None, None))
+        self.assertEqual(body["depth_limit"], {"since": "2026-12-16", "depth": 30})
         self.assertEqual(een["series"], [{"date": "2026-11-17", "position": 9}, {"date": "2026-12-17", "position": 3}])
         self.assertEqual(body["summary"]["up"], 1)
         self.assertEqual(len(body["average_series"]), 31)
@@ -119,6 +126,27 @@ class PositionsRouterTest(unittest.TestCase):
         self.assertEqual(body["state"], "ok")
         self.assertIn("Timeout", body["message"])
         self.assertEqual(len(body["keywords"]), 1)
+
+    def test_search_console_endpoint(self):
+        answer = {"state": "ok", "message": None, "days": 28,
+                  "keywords": {"een|Nederland|Google.nl": {"position": 45.3, "impressions": 6, "clicks": 0}}}
+        with patch("app.features.customers.positions_router.positions_search_console",
+                   return_value=answer) as fetch:
+            response = self.client.get(f"{self.url}/search-console")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), answer)
+        self.assertEqual(fetch.call_args.args[1].id, self.customer)
+
+    def test_search_console_not_configured_is_200(self):
+        with patch.object(position_gsc.gsc, "is_configured", return_value=False):
+            response = self.client.get(f"{self.url}/search-console")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual((body["state"], body["days"], body["keywords"]), ("not_configured", 28, {}))
+        self.assertIn("GSC_CLIENT_ID", body["message"])
+
+    def test_search_console_unknown_customer(self):
+        self.assertEqual(self.client.get("/api/customers/onbekend/positions/search-console").status_code, 404)
 
     def test_refresh_error_without_history(self):
         with patch.object(rank_snapshots, "organic_rows",

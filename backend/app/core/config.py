@@ -405,9 +405,11 @@ class Settings(BaseSettings):
         default=500, ge=1, le=10_000, validation_alias="RANK_TRACKING_DATAFORSEO_MAX_KEYWORDS"
     )
     # Hoe diep DataForSEO zoekt (10–100 resultaten). Elke 10 resultaten extra kost een extra
-    # zoekopdracht; met 100 is "niet in de top 100" gelijk aan ProRankTracker.
+    # zoekopdracht. Sinds 2026-12-16 toont Google zonder inloggen nog maximaal 30 resultaten, dus
+    # meer vragen levert niets op (en kost wel). Het plafond blijft 100, zodat het terug kan als
+    # Google dat terugdraait.
     rank_tracking_dataforseo_depth: int = Field(
-        default=100, ge=10, le=100, validation_alias="RANK_TRACKING_DATAFORSEO_DEPTH"
+        default=30, ge=10, le=100, validation_alias="RANK_TRACKING_DATAFORSEO_DEPTH"
     )
     # Prijs per zoekopdracht van 10 resultaten in de standaardwachtrij, met resolve_poisoned_results
     # (zie services/dataforseo/client.py). Omgerekend met AHREFS_USD_EUR_RATE.

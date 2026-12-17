@@ -1,7 +1,4 @@
-import type { PositionPoint } from "@/lib/positions"
-
-/** Niet in de top 100 telt in het mini-verloop als 101 (de lijn zakt naar de bodem). */
-const OUT_OF_TOP = 101
+import { depthOn, type DepthLimit, type PositionPoint } from "@/lib/positions"
 
 const TONES = {
   up: "#0ca30c",
@@ -11,20 +8,24 @@ const TONES = {
 
 /**
  * Mini-verloop van een zoekwoord (alleen SVG, geen grafiekbibliotheek): hoger in het vakje is een
- * betere positie. Groen bij gestegen, rood bij gedaald, grijs bij gelijk of onbekend.
+ * betere positie. Groen bij gestegen, rood bij gedaald, grijs bij gelijk of onbekend. Niet gevonden
+ * telt als diepte + 1 van die dag (de lijn zakt naar de bodem): 101 vóór 16 dec 2026, 31 daarna.
+ * Zonder `depthLimit` (oudere backend) altijd 101.
  */
 export function Sparkline({
   points,
   trend,
+  depthLimit,
   width = 120,
   height = 24,
 }: {
   points: PositionPoint[]
   trend: number | null
+  depthLimit?: DepthLimit | null
   width?: number
   height?: number
 }) {
-  const values = points.map((p) => p.position ?? OUT_OF_TOP)
+  const values = points.map((p) => p.position ?? depthOn(p.date, depthLimit) + 1)
   if (values.length < 2) {
     return <span className="text-[13px] text-muted-foreground" aria-label="nog geen verloop">—</span>
   }

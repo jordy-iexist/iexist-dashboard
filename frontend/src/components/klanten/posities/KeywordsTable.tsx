@@ -9,11 +9,16 @@ import { Sparkline } from "@/components/klanten/posities/Sparkline"
 import { Card, FilterSelect } from "@/components/livegang/scan/ui"
 import { Button } from "@/components/ui/button"
 import {
+  depthOn,
   formatPosition,
+  isBeyondDepthLimit,
+  searchConsoleEstimate,
   urlPath,
+  type PositionAgo,
   type PositionKeyword,
   type PositionsPeriod,
   type PositionsResponse,
+  type PositionsSearchConsoleResponse,
   type Tracker,
   type TrackedKeyword,
   needsPrtApproval,
@@ -36,7 +41,7 @@ const FILTER_OPTIONS: { value: Filter; label: string }[] = [
   { value: "down", label: "Gedaald (30 d)" },
   { value: "top3", label: "Top 3" },
   { value: "top10", label: "Top 10" },
-  { value: "out", label: "Niet in top 100" },
+  { value: "out", label: "Niet gevonden (30+)" },
   { value: "tracker:prt", label: "Via ProRankTracker" },
   { value: "tracker:dataforseo", label: "Via DataForSEO" },
   { value: "tracker:ahrefs", label: "Via Ahrefs" },
@@ -51,9 +56,14 @@ export function normalizeKeyword(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, " ")
 }
 
-/** "nieuw": toen niet in de top 100 (oud = nu + delta ≥ 101), nu wel. */
-function isNew(position: number | null, delta: number | null) {
-  return position != null && delta != null && position + delta >= 101
+/**
+ * "nieuw": er is een vergelijking, toen niet gevonden en nu wel. Zonder delta is het niet te zeggen
+ * (toen "30+", nu 44: hij kan er al gestaan hebben). Zonder `ago_*` (oudere backend) de oude
+ * rekensom: toen niet in de top 100 (oud = nu + delta ≥ 101).
+ */
+function isNew(position: number | null, ago: PositionAgo | null | undefined, delta: number | null) {
+  if (ago === undefined) return position != null && delta != null && position + delta >= 101
+  return ago != null && ago.position == null && position != null && delta != null
 }
 
 function matchesFilter(keyword: PositionKeyword, filter: Filter) {
@@ -77,6 +87,11 @@ function matchesFilter(keyword: PositionKeyword, filter: Filter) {
   }
 }
 
+/** "Gemiddelde positie in Search Console, laatste 28 dagen, 6 vertoningen". */
+export function estimateTitle(impressions: number, days = 28) {
+  return `Gemiddelde positie in Search Console, laatste ${days} dagen, ${plural(impressions, "vertoning", "vertoningen")}`
+}
+
 const GRID =
   "grid grid-cols-[minmax(0,1fr)_96px_72px_64px_48px_56px_128px_20px] items-center gap-x-3 px-5"
 
@@ -95,6 +110,8 @@ export function KeywordsTable({
   onRetry,
   onAdd,
   loadPeriod,
+  searchConsole = null,
+  searchConsoleLoading = false,
 }: {
   customerId: string
   data: PositionsResponse
@@ -108,6 +125,9 @@ export function KeywordsTable({
   onRetry: (ids: string[]) => void
   onAdd: () => void
   loadPeriod: (days: PositionsPeriod) => Promise<PositionsResponse>
+  /** Schatting uit Search Console bij "30+"; null = (nog) niet opgehaald of mislukt. */
+  searchConsole?: PositionsSearchConsoleResponse | null
+  searchConsoleLoading?: boolean
 }) {
   const [filter, setFilter] = useState<Filter>("all")
   const [query, setQuery] = useState("")
@@ -199,6 +219,10 @@ export function KeywordsTable({
             {visible.map((keyword) => {
               const open = expanded === keyword.key
               const path = urlPath(keyword.url)
+              const depth = depthOn(keyword.checked_at, data.depth_limit)
+              const estimate = isBeyondDepthLimit(keyword.position, keyword.checked_at, data.depth_limit)
+                ? searchConsoleEstimate(searchConsole, keyword.key)
+                : null
               return (
                 <Fragment key={keyword.key}>
                   <div className={cn("border-b", open && "bg-[#f7f8fd] dark:bg-muted/30")}>
@@ -224,22 +248,37 @@ export function KeywordsTable({
                         {keyword.volume != null ? keyword.volume.toLocaleString("nl-NL") : "—"}
                       </span>
                       <span
-                       
                         className={cn(
-                          "text-right tabular-nums",
+                          "flex flex-col items-end text-right tabular-nums",
                           keyword.position == null ? "text-[13px] text-muted-foreground" : "text-[15px] font-semibold"
                         )}
                       >
-                        {formatPosition(keyword.position)}
+                        {formatPosition(keyword.position, depth)}
+                        {estimate && (
+                          <span
+                            className="text-[11px] leading-tight whitespace-nowrap"
+                            title={estimateTitle(estimate.impressions, searchConsole?.days)}
+                          >
+                            ≈ {Math.round(estimate.position)}
+                          </span>
+                        )}
                       </span>
                       <span className="text-right">
-                        <DeltaCell value={keyword.delta_7} isNew={isNew(keyword.position, keyword.delta_7)} />
+                        <DeltaCell
+                          value={keyword.delta_7}
+                          isNew={isNew(keyword.position, keyword.ago_7, keyword.delta_7)}
+                          atLeast={keyword.delta_7_min ?? false}
+                        />
                       </span>
                       <span className="text-right">
-                        <DeltaCell value={keyword.delta_30} isNew={isNew(keyword.position, keyword.delta_30)} />
+                        <DeltaCell
+                          value={keyword.delta_30}
+                          isNew={isNew(keyword.position, keyword.ago_30, keyword.delta_30)}
+                          atLeast={keyword.delta_30_min ?? false}
+                        />
                       </span>
                       <span>
-                        <Sparkline points={keyword.series} trend={keyword.delta_30} />
+                        <Sparkline points={keyword.series} trend={keyword.delta_30} depthLimit={data.depth_limit} />
                       </span>
                       <span aria-hidden="true" className="text-muted-foreground">
                         {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
@@ -253,7 +292,10 @@ export function KeywordsTable({
                         keyword={keyword}
                         initialPeriod={period}
                         updates={data.updates}
+                        depthLimit={data.depth_limit ?? null}
                         loadPeriod={loadPeriod}
+                        searchConsole={searchConsole}
+                        searchConsoleLoading={searchConsoleLoading}
                       />
                     </div>
                   )}

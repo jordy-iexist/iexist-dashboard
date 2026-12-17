@@ -5,7 +5,7 @@ Concurrentmonitoring. `post_checks` post per zoekwoord een SERP-taak (standaardw
 `resolve_poisoned_results`, diepte `RANK_TRACKING_DATAFORSEO_DEPTH`); `poll_checks` haalt de
 uitslagen op die klaar zijn en bepaalt de positie van de klant (`own_position`: de eerste gewone
 uitslag op het eigen domein of een subdomein, op `rank_group`). Geen positie = niet in de top
-`depth`. De taken staan niet in de database maar gaan mee in de argumenten van de Celery-retry.
+`depth` (standaard 30: sinds 2026-12-16 toont Google zonder inloggen niet meer resultaten). De taken staan niet in de database maar gaan mee in de argumenten van de Celery-retry.
 
 **Ahrefs** (tracker "ahrefs", maandelijks + eerste controle): `check_ahrefs` vraagt
 site-explorer/organic-keywords op met een or-lijst van de zoekwoorden (`top10_keywords` zonder

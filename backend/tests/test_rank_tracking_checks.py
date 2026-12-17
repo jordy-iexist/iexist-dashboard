@@ -71,6 +71,11 @@ class OwnPositionTests(unittest.TestCase):
         self.assertEqual(checks.own_position(serp("https://a.nl/", "https://klant.nl/"), "klant.nl", 1), (None, None))
         self.assertEqual(checks.own_position(None, "klant.nl", 100), (None, None))
 
+    def test_depth_30_ignores_rank_31(self):
+        urls = [f"https://ander{n}.nl/" for n in range(30)] + ["https://klant.nl/"]
+        self.assertEqual(checks.own_position(serp(*urls), "klant.nl", 30), (None, None))
+        self.assertEqual(checks.own_position(serp(*urls), "klant.nl", 100), (31, "https://klant.nl/"))
+
 
 class DataForSeoTests(_Base):
     def test_post_then_poll_stores_positions(self):

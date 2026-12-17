@@ -9,22 +9,35 @@ import { toChartData, updateMarkers } from "@/components/klanten/posities/chart-
 import { FieldRow } from "@/components/livegang/scan/ui"
 import { PanelTabs } from "@/components/livegang/shared"
 import { keywordDetailHref } from "@/lib/keyword-detail"
+import { plural } from "@/components/klanten/posities/parts"
 import {
   PERIOD_LABELS,
   POSITIONS_PERIODS,
+  depthOn,
   formatDay,
   formatPosition,
+  isBeyondDepthLimit,
+  searchConsoleEstimate,
   urlPath,
+  type DepthLimit,
   type PositionKeyword,
   type PositionsPeriod,
   type PositionsResponse,
+  type PositionsSearchConsoleResponse,
 } from "@/lib/positions"
 
-/** Positie van `delta` plekken geleden: oud = nu + delta (101 = niet in top 100). */
-function positionAgo(position: number | null, delta: number | null) {
-  if (delta == null) return null
-  const old = (position ?? 101) + delta
-  return old >= 101 ? "> 100" : String(old)
+/**
+ * Positie 30 dagen geleden uit `ago_30`, met de diepte van die meting ("> 100" vóór 16 dec, "30+"
+ * erna). Oudere backend zonder `ago_30`: teruggerekend uit de delta (oud = nu + delta, 101 = > 100).
+ */
+function positionThirtyDaysAgo(item: PositionKeyword, limit: DepthLimit | null | undefined) {
+  if (item.ago_30 === undefined) {
+    if (item.delta_30 == null) return "—"
+    const old = (item.position ?? 101) + item.delta_30
+    return formatPosition(old >= 101 ? null : old)
+  }
+  if (!item.ago_30) return "—"
+  return formatPosition(item.ago_30.position, depthOn(item.ago_30.date, limit))
 }
 
 const SERIES_KEY = "position"
@@ -38,15 +51,23 @@ export function KeywordExpanded({
   keyword,
   initialPeriod,
   updates: pageUpdates,
+  depthLimit: pageDepthLimit,
   loadPeriod,
+  searchConsole,
+  searchConsoleLoading,
 }: {
   customerId: string
   keyword: PositionKeyword
   initialPeriod: PositionsPeriod
   /** Google-updates uit de periode van de pagina. */
   updates: { date: string; name: string }[]
+  /** Meetdiepte uit het antwoord van de pagina (null bij een oudere backend). */
+  depthLimit: DepthLimit | null
   /** Posities van alle zoekwoorden over een periode (gedeelde cache in de tab). */
   loadPeriod: (days: PositionsPeriod) => Promise<PositionsResponse>
+  /** Schatting uit Search Console bij "30+"; null = niet opgehaald, mislukt of niet gekoppeld. */
+  searchConsole: PositionsSearchConsoleResponse | null
+  searchConsoleLoading: boolean
 }) {
   const [period, setPeriod] = useState<PositionsPeriod>(initialPeriod)
   const [loaded, setLoaded] = useState<{ period: PositionsPeriod; data: PositionsResponse } | null>(null)
@@ -74,6 +95,14 @@ export function KeywordExpanded({
   const pending = period !== initialPeriod && !fromPeriod && !error
   const item = period === initialPeriod ? keyword : (fromPeriod?.keywords.find((k) => k.key === keyword.key) ?? keyword)
   const updates = fromPeriod?.updates ?? pageUpdates
+  const depthLimit = fromPeriod?.depth_limit ?? pageDepthLimit
+  const beyondLimit = isBeyondDepthLimit(item.position, item.checked_at, depthLimit)
+  const estimate = beyondLimit ? searchConsoleEstimate(searchConsole, item.key) : null
+  const estimateText = estimate
+    ? `≈ ${Math.round(estimate.position)} · ${plural(estimate.impressions, "vertoning", "vertoningen")}`
+    : searchConsoleLoading
+      ? "ophalen…"
+      : "geen gegevens"
 
   const data = toChartData(item.series, SERIES_KEY, (p) => p.position)
   const measured = item.series.map((p) => p.position).filter((v): v is number => v != null)
@@ -147,9 +176,12 @@ export function KeywordExpanded({
 
       <div className="rounded-xl border bg-card px-4 py-2">
         <div className="divide-y">
-          <FieldRow label="Nu">{formatPosition(item.position)}</FieldRow>
+          <FieldRow label="Nu">{formatPosition(item.position, depthOn(item.checked_at, depthLimit))}</FieldRow>
+          {beyondLimit && (
+            <FieldRow label={`Search Console (${searchConsole?.days ?? 28} d)`}>{estimateText}</FieldRow>
+          )}
           <FieldRow label={`Beste in ${PERIOD_LABELS[period]}`}>{best}</FieldRow>
-          <FieldRow label="30 dagen geleden">{positionAgo(item.position, item.delta_30) ?? "—"}</FieldRow>
+          <FieldRow label="30 dagen geleden">{positionThirtyDaysAgo(item, depthLimit)}</FieldRow>
           <FieldRow label="Rankende URL">
             {item.url && url ? (
               <a

@@ -319,6 +319,16 @@ class EstimateTests(unittest.TestCase):
             self.assertEqual(tracked.dataforseo_eur_month(10), round(10 * 4.33 * 0.012, 2))
             self.assertEqual(tracked.dataforseo_eur_month(0), 0)
 
+    def test_default_depth_is_30(self):
+        # Sinds 2026-12-16 geeft Google zonder inloggen maximaal 30 resultaten: 3 pagina's.
+        from app.core.config import Settings
+
+        field = Settings.model_fields["rank_tracking_dataforseo_depth"]
+        self.assertEqual(field.default, 30)
+        with patch.multiple(tracked.settings, rank_tracking_dataforseo_depth=30,
+                            rank_tracking_dataforseo_price_usd=0.0012, ahrefs_usd_eur_rate=1.0):
+            self.assertEqual(tracked.dataforseo_eur_month(10), round(10 * 4.33 * 0.0036, 2))
+
     def test_ahrefs_units(self):
         self.assertEqual(tracked.ahrefs_units_per_check(0), 0)
         self.assertEqual(tracked.ahrefs_units_per_check(10), 50)
