@@ -270,16 +270,22 @@ export function KeywordsTable({
                       ? `toevoegen mislukt${item.last_error ? `: ${item.last_error}` : ""}`
                       : needsPrtApproval(item, prtAddSupported)
                         ? "nog niet in ProRankTracker gezet"
-                        : item.tracker === "prt"
-                        ? "wacht tot het in ProRankTracker opduikt"
-                        : "nog geen controle"}
+                        : item.status === "active"
+                          ? item.tracker === "prt"
+                            ? "staat in ProRankTracker; wacht op de eerste meting"
+                            : `eerste controle via ${item.tracker === "ahrefs" ? "Ahrefs" : "DataForSEO"} loopt`
+                          : item.tracker === "prt"
+                            ? "wacht tot het in ProRankTracker opduikt"
+                            : "nog geen controle"}
                   </span>
                 </span>
                 <span>
                   <TrackerBadge tracker={item.tracker} />
                 </span>
                 <span className="col-span-5 flex items-center gap-2">
-                  <SoftPill tone={item.status === "failed" ? "red" : "amber"}>in afwachting</SoftPill>
+                  <SoftPill tone={item.status === "failed" ? "red" : "amber"}>
+                    {item.status === "active" ? "nog geen positie" : "in afwachting"}
+                  </SoftPill>
                   {(item.status === "failed" || needsPrtApproval(item, prtAddSupported)) && (
                     <Button
                       size="sm"

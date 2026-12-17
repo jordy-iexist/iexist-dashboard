@@ -213,7 +213,8 @@ export function GevolgdTab({
   }
 
   const waiting = (list?.keywords ?? []).filter((k) => {
-    if (k.status !== "pending" && k.status !== "failed") return false
+    // Ook actieve zoekwoorden zonder positie (net toegevoegd, eerste controle loopt nog).
+    if (k.status !== "pending" && k.status !== "failed" && k.status !== "active") return false
     const key = normalizeKeyword(k.keyword)
     return !response.keywords.some((p) => normalizeKeyword(p.keyword) === key)
   })

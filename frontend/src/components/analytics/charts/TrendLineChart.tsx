@@ -129,7 +129,7 @@ export default function TrendLineChart({
             ifOverflow="hidden"
             label={
               b.label
-                ? { value: b.label, position: "insideBottomRight", fill: b.color, fontSize: CHART.fontSize }
+                ? { value: b.label, position: "insideBottomRight", fill: b.color, fontSize: CHART.fontSize, ...LABEL_HALO }
                 : undefined
             }
           />
@@ -140,7 +140,13 @@ export default function TrendLineChart({
             x={m.x}
             stroke={m.color ?? CHART.reference}
             strokeWidth={1}
-            label={{ value: m.label, position: "insideTopLeft", fill: m.color ?? CHART.text, fontSize: CHART.fontSize }}
+            label={{
+              value: m.label,
+              position: "insideTopLeft",
+              fill: m.color ?? CHART.text,
+              fontSize: CHART.fontSize,
+              ...LABEL_HALO,
+            }}
           />
         ))}
         {band && (
@@ -186,13 +192,25 @@ export default function TrendLineChart({
             stroke={CHART.ink}
             strokeWidth={1.5}
             ifOverflow="extendDomain"
-            label={{ value: p.label, position: "bottom", fill: CHART.ink, fontSize: CHART.fontSize }}
+            label={{ value: p.label, position: "bottom", fill: CHART.ink, fontSize: CHART.fontSize, ...LABEL_HALO }}
           />
         ))}
       </Chart>
     </ResponsiveContainer>
   )
 }
+
+/**
+ * Labels in de grafiek (Google-update, band, URL-wissel) bovenop de lijnen, met een rand in de
+ * achtergrondkleur: loopt de lijn door de tekst, dan blijft die leesbaar.
+ */
+const LABEL_HALO = {
+  stroke: CHART.surface,
+  strokeWidth: 4,
+  strokeLinejoin: "round",
+  paintOrder: "stroke",
+  zIndex: 2000,
+} as const
 
 /** [laag, hoog] van de band op één punt; null als een van beide ontbreekt (dan een gat). */
 function bandRange(datum: ChartDatum, band: ChartBand): [number, number] | null {
